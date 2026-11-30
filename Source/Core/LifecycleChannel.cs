@@ -21,6 +21,7 @@ namespace LihuatLib.Core
         public Action<Pawn, DestructiveEntry> Completed;
         public Func<Pawn, bool> AllowsRestore;
         public Func<Pawn, bool> AllowsRegistration;
+        public Func<Pawn, Map, IntVec3, bool> AllowsMovement;
         public Func<bool> AllowsGeneration;
         public Action<Pawn> Restored;
         public Func<RegenerationOrigin, bool> AllowsRegeneration;
@@ -114,6 +115,13 @@ namespace LihuatLib.Core
             if (DeveloperExecution.Active) return true;
             if (!admission.AllowsGeneration) return false;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsGeneration?.Invoke() == false) return false;
+            return true;
+        }
+        public bool AllowsMovement(Pawn pawn, Map map, IntVec3 cell)
+        {
+            if (pawn == null || DeveloperExecution.Active) return true;
+            foreach (LifecycleHandler handler in handlers.Items)
+                if (handler.AllowsMovement?.Invoke(pawn, map, cell) == false) return false;
             return true;
         }
         public bool AllowsRegeneration(RegenerationOrigin origin)

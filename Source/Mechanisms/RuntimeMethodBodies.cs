@@ -6,6 +6,14 @@ namespace LihuatLib.Mechanisms
 {
     internal static class RuntimeMethodBodies
     {
+        private delegate void ReplaceCall<TOffset>(MethodBase method, ReadOnlySpan<byte> body, ReadOnlySpan<TOffset> offsets, object keepAlive);
+        private static class Replacement<TOffset>
+        {
+            private static readonly ReplaceCall<TOffset> invoke = updater.GetMethod("ReplaceMethodBody",
+                new[] { typeof(MethodBase), typeof(ReadOnlySpan<byte>), typeof(ReadOnlySpan<TOffset>), typeof(object) })
+                .CreateDelegate<ReplaceCall<TOffset>>();
+            internal static void Invoke(MethodBase method, byte[] body) => invoke(method, body, default, null);
+        }
         [ThreadStatic] private static int writing;
         internal static bool Writing => writing != 0;
         private static readonly Type updater = typeof(object).Assembly.GetType("WaylithClr.MethodBodyUpdater", true);
@@ -35,16 +43,9 @@ namespace LihuatLib.Mechanisms
 
         private static Action<MethodBase, byte[]> CreateReplace()
         {
-            Type offsets = typeof(ReadOnlySpan<>).MakeGenericType(typeof(object).Assembly.GetType("WaylithClr.ILOffsetMapEntry", true));
-            MethodInfo target = updater.GetMethod("ReplaceMethodBody", new[] { typeof(MethodBase), typeof(ReadOnlySpan<byte>), offsets, typeof(object) });
-            var bridge = new DynamicMethod("LihuatReplaceBody", typeof(void), new[] { typeof(MethodBase), typeof(byte[]) }, typeof(RuntimeMethodBodies).Module, true);
-            ILGenerator il = bridge.GetILGenerator();
-            LocalBuilder map = il.DeclareLocal(offsets);
-            il.Emit(OpCodes.Ldloca, map); il.Emit(OpCodes.Initobj, offsets);
-            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, typeof(ReadOnlySpan<byte>).GetMethod("op_Implicit", new[] { typeof(byte[]) }));
-            il.Emit(OpCodes.Ldloc, map); il.Emit(OpCodes.Ldnull); il.Emit(OpCodes.Call, target); il.Emit(OpCodes.Ret);
-            return bridge.CreateDelegate<Action<MethodBase, byte[]>>();
+            Type offset = typeof(object).Assembly.GetType("WaylithClr.ILOffsetMapEntry", true);
+            return typeof(Replacement<>).MakeGenericType(offset).GetMethod("Invoke", BindingFlags.NonPublic | BindingFlags.Static)
+                .CreateDelegate<Action<MethodBase, byte[]>>();
         }
 
         private static Func<MethodBase, byte[]> CreateRead()

@@ -1,5 +1,6 @@
 using LihuatLib.AstralArts;
 using LihuatLib.StarPaths;
+using UnityEngine;
 using Verse;
 
 namespace LihuatLib.Presentation
@@ -13,12 +14,20 @@ namespace LihuatLib.Presentation
         string Title { get; }
         string Status { get; }
         string Rule { get; }
+        bool IsAstral { get; }
+        Texture2D Icon(StarPathNodeDef node);
         string Detail(StarPathNodeDef node);
         string Failure(StarPathNodeDef node);
         bool Upgrade(StarPathNodeDef node);
     }
 
-    internal sealed class StarPathTreeSession : ISkillTreeSession
+    internal interface ISkillTreeRelearn
+    {
+        string RelearnFailure { get; }
+        bool Relearn();
+    }
+
+    internal sealed class StarPathTreeSession : ISkillTreeSession, ISkillTreeRelearn
     {
         private readonly StarPathSubject subject;
         internal StarPathTreeSession(StarPathSubject subject) { this.subject = subject; }
@@ -29,15 +38,13 @@ namespace LihuatLib.Presentation
         public string Title => "Lihuat_StarPathTitle".Translate();
         public string Status => "Lihuat_StarPathStatus".Translate(Account.Level, Account.AvailablePoints, Account.SpentPoints);
         public string Rule => "Lihuat_StarPathRule".Translate();
+        public bool IsAstral => false;
+        public Texture2D Icon(StarPathNodeDef node) => null;
         public string Detail(StarPathNodeDef node) => StarPathDescription.Detail(Account, node, (n, rank) => StarPathDescription.Effects(n.ranks[rank]));
         public string Failure(StarPathNodeDef node) => LihuatGame.Current.StarPaths.UpgradeFailure(subject, node);
         public bool Upgrade(StarPathNodeDef node) => LihuatGame.Current.StarPaths.TryUpgrade(subject, node);
-    }
-
-    internal interface ISkillTreeRelearn
-    {
-        string RelearnFailure { get; }
-        bool Relearn();
+        public string RelearnFailure => LihuatGame.Current.StarPaths.RelearnFailure(subject);
+        public bool Relearn() => LihuatGame.Current.StarPaths.TryRelearn(subject);
     }
 
     internal sealed class AstralTreeSession : ISkillTreeSession, ISkillTreeRelearn
@@ -52,6 +59,12 @@ namespace LihuatLib.Presentation
         public string Status => "Lihuat_AstralSkillStatus".Translate(Account.Level, Account.AvailablePoints, Account.SpentPoints,
             entry.Account.Energy.ToString("0"), entry.Capacity.ToString("0"));
         public string Rule => "Lihuat_AstralSkillRule".Translate();
+        public bool IsAstral => true;
+        public Texture2D Icon(StarPathNodeDef node)
+        {
+            AstralSkillNode skill = AstralSkillDefs.Lihuat_AstralSkills.Find(node);
+            return skill?.spell != null ? ContentFinder<Texture2D>.Get(skill.spell.iconPath, false) : null;
+        }
         public string Detail(StarPathNodeDef node) => StarPathDescription.Detail(Account, node, AstralSkillDescription.Effects);
         public string Failure(StarPathNodeDef node) => LihuatGame.Current.AstralArts.SkillUpgradeFailure(entry, node);
         public bool Upgrade(StarPathNodeDef node) => LihuatGame.Current.AstralArts.TryUpgradeSkill(entry, node);

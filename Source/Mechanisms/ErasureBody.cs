@@ -1,38 +1,23 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
-using System.Reflection.Emit;
-using HarmonyLib;
-using RimWorld.Planet;
+using System.Runtime.CompilerServices;
 using Verse;
 
 namespace LihuatLib.Mechanisms
 {
     public static class ErasureBody
     {
-        private static readonly AccessTools.FieldRef<Thing, sbyte> mapIndex = AccessTools.FieldRefAccess<Thing, sbyte>("mapIndexOrState");
-        private static readonly Action<Pawn> commit = BuildCommit();
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "mapIndexOrState")]
+        private static extern ref sbyte MapState(Thing thing);
         public static long Verified { get; private set; }
         public static long Incomplete { get; private set; }
         public static string LastFailure { get; private set; }
 
-        private static Action<Pawn> BuildCommit()
+        private static void Commit(Pawn pawn)
         {
-            var method = new DynamicMethod("LihuatErase_" + Guid.NewGuid().ToString("N"), typeof(void), new[] { typeof(Pawn) }, typeof(Pawn).Module, true);
-            ILGenerator il = method.GetILGenerator();
-            Label noHealth = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, AccessTools.Field(typeof(Pawn), nameof(Pawn.health)));
-            il.Emit(OpCodes.Brfalse, noHealth);
-            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, AccessTools.Field(typeof(Pawn), nameof(Pawn.health)));
-            il.Emit(OpCodes.Ldc_I4, (int)PawnHealthState.Dead); il.Emit(OpCodes.Stfld, AccessTools.Field(typeof(Pawn_HealthTracker), "healthState"));
-            il.MarkLabel(noHealth);
-            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Stfld, AccessTools.Field(typeof(Pawn), nameof(Pawn.markedForDiscard)));
-            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldc_I4, -3); il.Emit(OpCodes.Stfld, AccessTools.Field(typeof(Thing), "mapIndexOrState"));
-            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldnull); il.Emit(OpCodes.Stfld, AccessTools.Field(typeof(Thing), nameof(Thing.holdingOwner)));
-            il.Emit(OpCodes.Ret);
-            return (Action<Pawn>)method.CreateDelegate(typeof(Action<Pawn>));
+            if (pawn.health != null) Core.PawnHealthStateAccess.Write(pawn.health, PawnHealthState.Dead);
+            pawn.markedForDiscard = true;
+            MapState(pawn) = -3;
+            pawn.holdingOwner = null;
         }
 
         public static bool Apply(Pawn pawn) => Remove(pawn, true);
@@ -62,13 +47,14 @@ namespace LihuatLib.Mechanisms
             ErasureCorpse.Retire(corpse);
             ErasureDeparture.Remove(pawn);
             RegistrationStorage.Process(pawn, container, footprint, true);
-            commit(pawn);
+            bool releasedFromContainer = !RegistrationStorage.Holder(container, pawn, false);
+            if (releasedFromContainer) Commit(pawn);
             Find.ColonistBar?.MarkColonistsDirty();
-            bool result = (PawnLife.Dead(pawn) || !stopObservers && pawn.health == null)
-                && mapIndex(pawn) == -3 && pawn.markedForDiscard && pawn.holdingOwner == null
+            bool result = releasedFromContainer && (PawnLife.Dead(pawn) || !stopObservers && pawn.health == null)
+                && MapState(pawn) == -3 && pawn.markedForDiscard && pawn.holdingOwner == null
                 && LihuatGame.Current?.Admission.Contains(pawn) != true
                 && !RegistrationStorage.Process(pawn, container, footprint, false);
-            if (result) Verified++;
+            if (result) { ErasureReferences.Remove(pawn); Verified++; }
             else { LastFailure = "Terminal state or registration retained."; Incomplete++; }
             return result;
         }

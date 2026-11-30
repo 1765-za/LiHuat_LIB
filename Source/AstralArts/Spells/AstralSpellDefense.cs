@@ -1,4 +1,5 @@
 using LihuatLib.Core;
+using RimWorld;
 using Verse;
 
 namespace LihuatLib.AstralArts
@@ -9,9 +10,23 @@ namespace LihuatLib.AstralArts
         {
             if (target is Pawn pawn && info.Def.harmsHealth && !info.Def.consideredHelpful && info.Amount > 0f && !OperationScope.MedicalFor(pawn))
             {
-                float amount = LihuatGame.Current?.AstralArts.SpellRuntime.Absorb(pawn, info.Amount) ?? info.Amount;
-                if (amount <= 0f) return new DamageWorker.DamageResult { deflected = true };
-                info.SetAmount(amount);
+                AstralArtsService service = LihuatGame.Current?.AstralArts;
+                if (service != null)
+                {
+                    float before = service.SpellShield(pawn);
+                    float amount = service.SpellRuntime.Absorb(pawn, info.Amount);
+                    if (before > 0f && service.SpellShield(pawn) <= 0f)
+                    {
+                        AstralEntry holder = service.Find(pawn);
+                        if (holder?.SkillEffects.BarrierBreakStun == true && info.Instigator is Pawn attacker && !attacker.Dead && attacker.Spawned)
+                        {
+                            attacker.stances?.stunner?.StunFor(120, pawn, false);
+                            FleckMaker.ThrowLightningGlow(pawn.Position.ToVector3Shifted(), pawn.Map, 1.8f);
+                        }
+                    }
+                    if (amount <= 0f) return new DamageWorker.DamageResult { deflected = true };
+                    info.SetAmount(amount);
+                }
             }
             return worker.Apply(info, target);
         }

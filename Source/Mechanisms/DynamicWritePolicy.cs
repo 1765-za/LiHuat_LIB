@@ -20,11 +20,18 @@ namespace LihuatLib.Mechanisms
         {
             if (DeveloperExecution.Active || Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving) return true;
             if (changesAuthority) return false;
-            foreach (FieldInfo field in fields) if (GeneratedIntegrity.Owns(field)) return false;
+            foreach (FieldInfo field in fields)
+                if (GeneratedIntegrity.Owns(field) || field.IsStatic && !FieldWriteProtection.AllowsAddress(field, null)) return false;
             return AllowsTarget(Original?.Target);
         }
-        internal bool AllowsTarget(object target) => AllowsNativeTarget(target)
-            && (target is not Thing thing || LihuatGame.Current?.Lifecycle.AllowsGeneratedMutation(thing, fields) != false);
+        internal bool AllowsTarget(object target)
+        {
+            if (!AllowsNativeTarget(target)
+                || target is Thing thing && LihuatGame.Current?.Lifecycle.AllowsGeneratedMutation(thing, fields) == false) return false;
+            foreach (FieldInfo field in fields)
+                if (!field.IsStatic && field.DeclaringType.IsInstanceOfType(target) && !FieldWriteProtection.AllowsAddress(field, target)) return false;
+            return true;
+        }
         internal static bool AllowsNativeFields(bool ownsFields) => DeveloperExecution.Active
             || Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving || !ownsFields;
         internal static bool AllowsNativeTarget(object target)

@@ -20,6 +20,7 @@ namespace LihuatLib.Configuration
     public static class HighMechanismPolicy
     {
         private static bool initialized;
+        private static bool prepared;
         public static HighMechanism Disabled { get; private set; }
         public static bool Scanning => (Disabled & HighMechanism.Scanning) == 0;
         public static bool AstralArts => (Disabled & HighMechanism.AstralArts) == 0;
@@ -34,9 +35,26 @@ namespace LihuatLib.Configuration
             if (initialized || caller is not ConstructorInfo || caller.DeclaringType != typeof(LibraryMod))
                 throw new InvalidOperationException("High mechanisms are fixed by library startup.");
             HighMechanism selected = disabled & HighMechanism.All;
+            if (prepared && selected != Disabled)
+                throw new InvalidOperationException("Mod loading and construction selected different high mechanisms.");
+            if (!prepared) Select(selected);
+            initialized = true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void Prepare(HighMechanism disabled)
+        {
+            MethodBase caller = new StackFrame(1, false).GetMethod();
+            if (prepared || initialized || caller?.DeclaringType != typeof(Loading.ModLoadingBootstrap))
+                throw new InvalidOperationException("High mechanisms require the mod-loading entry.");
+            Select(disabled & HighMechanism.All);
+        }
+
+        private static void Select(HighMechanism selected)
+        {
             Mechanisms.NativeHighMechanisms.Configure(selected);
             Disabled = selected;
-            initialized = true;
+            prepared = true;
         }
     }
 }

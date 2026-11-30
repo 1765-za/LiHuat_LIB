@@ -10,13 +10,23 @@ namespace LihuatLib.Mechanisms
     {
         private static readonly HashSet<MethodInfo> registered = new HashSet<MethodInfo>();
         private static readonly List<Func<FieldInfo, object, object, bool>> handlers = new List<Func<FieldInfo, object, object, bool>>();
+        private static readonly List<Func<FieldInfo, object, bool>> addressHandlers = new();
+        private static bool installed;
+        private static bool protectInfrastructureFields;
 
         internal static void Install()
         {
-            if (!LihuatLib.Configuration.HighMechanismPolicy.NativeProtection) return;
+            Prepare();
+            protectInfrastructureFields = true;
+        }
+
+        internal static void Prepare()
+        {
+            if (installed || !LihuatLib.Configuration.HighMechanismPolicy.NativeProtection) return;
             Type field = typeof(FieldInfo).Assembly.GetType("System.Reflection.RtFieldInfo", true);
             MethodInfo gate = typeof(FieldWriteProtection).GetMethod(nameof(Allows), BindingFlags.NonPublic | BindingFlags.Static);
             NativeIlGuards.Guard(field.GetMethod("SetValue", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly), gate, 0, 1, 2);
+            installed = true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -32,9 +42,27 @@ namespace LihuatLib.Mechanisms
             registered.Add(handler);
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void RegisterAddress(MethodInfo handler)
+        {
+            CodePublicationAuthority.RequireCaller();
+            CodePublicationAuthority.RequireBlueprint(handler);
+            addressHandlers.Add((Func<FieldInfo, object, bool>)GeneratedIntegrity.Create(handler).CreateDelegate(typeof(Func<FieldInfo, object, bool>)));
+        }
+        internal static bool AllowsAddress(FieldInfo field, object target)
+        {
+            foreach (var handler in addressHandlers) if (!handler(field, target)) return false;
+            return true;
+        }
         internal static bool Allows(FieldInfo field, object target, object value)
         {
-            if ((Scribe.mode == LoadSaveMode.Inactive || Scribe.mode == LoadSaveMode.Saving) && GeneratedIntegrity.Owns(field)) return false;
+            if (GeneratedIntegrity.Owns(field))
+            {
+                bool protectedPhase = protectInfrastructureFields
+                    ? Scribe.mode == LoadSaveMode.Inactive || Scribe.mode == LoadSaveMode.Saving
+                    : field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false);
+                if (protectedPhase) return false;
+            }
             for (int i = 0; i < handlers.Count; i++) if (!handlers[i](field, target, value)) return false;
             return true;
         }

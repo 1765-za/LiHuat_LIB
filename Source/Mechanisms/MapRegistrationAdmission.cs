@@ -15,6 +15,8 @@ namespace LihuatLib.Mechanisms
         internal static bool Pawn(MapPawns registry, Pawn pawn) => Allows(pawn, pawnMap(registry));
         internal static bool Grid(ThingGrid registry, Thing thing) => Allows(thing, gridMap(registry));
         internal static bool Draw(DynamicDrawManager registry, Thing thing) => Allows(thing, drawMap(registry));
+        internal static bool Region(Thing thing, Map map) => thing?.def != null && map != null
+            && thing.Spawned && !thing.Destroyed && thing.Map == map && thing.Position.InBounds(map) && Allows(thing, map);
 
         private static bool Allows(Thing thing, Map destination)
         {

@@ -21,8 +21,21 @@ namespace LihuatLib.Presentation
             Bonus(text, "HealingCost", 1f - effect.healingCost); Bonus(text, "EnhanceCost", 1f - effect.enhancementUpkeep);
             Bonus(text, "IsolationCost", 1f - effect.isolationCost); Bonus(text, "IsolationCap", 1f - effect.isolationCap);
             if (effect.healingRange > 0) text.AppendLine("Lihuat_AstralSkillRange".Translate(effect.healingRange));
+
+            if (effect.spellCooldownFactor < 0.999f)
+                text.AppendLine("Lihuat_AstralSkillCooldown".Translate((1f - effect.spellCooldownFactor).ToStringPercent()));
+            if (effect.warpResetsBolt)
+                text.AppendLine("Lihuat_AstralSkillWarpReset".Translate());
+            if (effect.novaStunSeconds > 0f)
+                text.AppendLine("Lihuat_AstralSkillNovaStun".Translate(effect.novaStunSeconds.ToString("0.#")));
+            if (effect.lanceStructureMultiplier > 1.01f)
+                text.AppendLine("Lihuat_AstralSkillLanceBreak".Translate(effect.lanceStructureMultiplier.ToString("0.#")));
+            if (effect.barrierBreakStun)
+                text.AppendLine("Lihuat_AstralSkillBarrierShock".Translate());
+
             return text.ToString().TrimEnd();
         }
+
         private static void Bonus(StringBuilder text, string key, float value)
         {
             if (value <= 0f) return;

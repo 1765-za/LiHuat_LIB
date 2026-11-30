@@ -10,6 +10,13 @@ namespace LihuatLib.AstralArts
         public float capacity, recovery, meditation, repair, enhancementPower, enhancementReduction, isolationReduction, healingEcho;
         public float repairCost = 1f, regrowthCost = 1f, healingCost = 1f, enhancementUpkeep = 1f, isolationCost = 1f, isolationCap = 1f;
         public int healingRange;
+
+        // Spell combo & mechanism modifiers
+        public float spellCooldownFactor = 1f;
+        public bool warpResetsBolt;
+        public float novaStunSeconds;
+        public float lanceStructureMultiplier = 1f;
+        public bool barrierBreakStun;
     }
 
     public sealed class AstralSkillNode
@@ -47,7 +54,7 @@ namespace LihuatLib.AstralArts
                         effect.enhancementReduction, effect.isolationReduction, effect.healingEcho })
                         if (!float.IsFinite(value) || value < 0f || value > 1f) yield return "Astral skill bonuses must be finite fractions.";
                     foreach (float value in new[] { effect.repairCost, effect.regrowthCost, effect.healingCost,
-                        effect.enhancementUpkeep, effect.isolationCost, effect.isolationCap })
+                        effect.enhancementUpkeep, effect.isolationCost, effect.isolationCap, effect.spellCooldownFactor })
                         if (!float.IsFinite(value) || value <= 0f || value > 1f) yield return "Astral skill cost factors must be positive fractions.";
                     if (effect.healingRange < 0 || effect.healingRange > 10) yield return "Astral healing range must be bounded.";
                 }

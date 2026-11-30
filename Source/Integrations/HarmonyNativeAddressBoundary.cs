@@ -11,7 +11,7 @@ namespace LihuatLib.Integrations
         internal static void InstallFor(Assembly assembly)
         {
             Type platform = assembly.GetType("MonoMod.Core.Platforms.PlatformTriple", true);
-            NativeIlGuards.FilterArguments(AccessTools.Method(platform, "GetNativeMethodBody", new[] { typeof(MethodBase) }),
+            NativeIlGuards.FilterArguments(AccessTools.DeclaredMethod(platform, "GetNativeMethodBody"),
                 AccessTools.Method(typeof(DynamicWriteNative), nameof(DynamicWriteNative.Publish)), 1);
         }
     }

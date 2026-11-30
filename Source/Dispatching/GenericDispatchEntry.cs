@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
+using LihuatLib.Integrations;
 using LihuatLib.Mechanisms;
 
 namespace LihuatLib.Dispatching
@@ -27,17 +28,20 @@ namespace LihuatLib.Dispatching
             NativeDispatcher.EmitSource(target, source.IL, handlers, source.EmitRuntimeCall);
             MethodInfo body = source.Complete();
             var wrapper = new GenericMethodEmission(target, module);
-            DispatchCompiler.Emit(target, body, handlers, wrapper.IL);
+            DispatchCompiler.Emit(target, body, handlers, wrapper.IL, wrapper.DeclaringContext);
             MethodInfo control = wrapper.Complete();
             byte[] next = Forward(control);
             GenericBodyPublication.Protect(body);
             try { GenericBodyPublication.Protect(control); }
             catch { GenericBodyPublication.Release(body); throw; }
-            try { GenericBodyPublication.Publish(target, next, current); }
-            catch { GenericBodyPublication.Release(control); GenericBodyPublication.Release(body); throw; }
-            retained.Add(body); retained.Add(control);
-            current = next;
-            Control = control;
+            lock (HarmonyBodyPublication.ProtocolLock)
+            {
+                try { GenericBodyPublication.Publish(target, next, current); }
+                catch { GenericBodyPublication.Release(control); GenericBodyPublication.Release(body); throw; }
+                retained.Add(body); retained.Add(control);
+                current = next;
+                Control = control;
+            }
         }
 
         private byte[] Forward(MethodInfo control)

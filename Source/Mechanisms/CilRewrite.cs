@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using LihuatLib.Core;
+using LihuatLib.Integrations;
 
 namespace LihuatLib.Mechanisms
 {
@@ -27,7 +28,7 @@ namespace LihuatLib.Mechanisms
         {
             method = MethodIdentity.Declaration(method);
             NativeRuntime.Validate(method);
-            MethodBody body = method.GetMethodBody() ?? throw new InvalidOperationException("Missing metadata IL: " + method);
+            MethodBody body = NativeRuntime.SourceBody(method) ?? throw new InvalidOperationException("Missing metadata IL: " + method);
             return (byte[])body.GetILAsByteArray().Clone();
         }
 
@@ -48,8 +49,8 @@ namespace LihuatLib.Mechanisms
             LibraryCapabilities.RequirePublicationThread();
             CodePublicationAuthority.RequireCaller();
             NativeRuntime.Validate(method);
-            MethodBody body = method.GetMethodBody() ?? throw new InvalidOperationException("Missing metadata IL: " + method);
-            byte[] expected = ReadBody(method);
+            MethodBody body = NativeRuntime.SourceBody(method) ?? throw new InvalidOperationException("Missing metadata IL: " + method);
+            byte[] expected = body.GetILAsByteArray();
             if (replacement == null || replacement.Length != expected.Length || replacement.Length == 0 || replacement.Length > 65536)
                 throw new ArgumentException("Runtime CIL must preserve the metadata body length.", nameof(replacement));
             byte[] code = (byte[])replacement.Clone();
@@ -60,6 +61,7 @@ namespace LihuatLib.Mechanisms
             Delegate compiled = IndependentIl.Compile(validation);
             RuntimeMethodAddress.Get(validation);
             CilRewrite result;
+            lock (HarmonyBodyPublication.ProtocolLock)
             lock (rewrites)
             {
                 if (rewrites.ContainsKey(method)) throw new InvalidOperationException("CIL rewrite already registered: " + method);
@@ -78,6 +80,7 @@ namespace LihuatLib.Mechanisms
         {
             CodePublicationAuthority.RequireCaller();
             LibraryCapabilities.RequirePublicationThread();
+            lock (HarmonyBodyPublication.ProtocolLock)
             lock (rewrites)
             {
                 if (!rewrites.TryGetValue(method, out CilRewrite current) || current != this || !NativeRuntime.Remove(method)) return false;

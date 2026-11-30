@@ -8,11 +8,8 @@ namespace LihuatLib.Mechanisms
         internal static void Install()
         {
             if (!LibraryCapabilities.Has(LibraryCapability.IlDispatch)) return;
-            PatchIntegrity.Install();
-            RuntimeBodyBoundary.Install();
-            ExecutableWriteProtection.Install();
+            RuntimeProtectionBootstrap.Install();
             FieldWriteProtection.Install();
-            DynamicWriteBoundary.Install();
             if (LibraryCapabilities.Has(LibraryCapability.StarPaths)) Integrations.StarPathHitBoundary.Install();
             if (!LibraryCapabilities.Has(LibraryCapability.Lifecycle)) return;
             Integrations.HarmonyWorkflowCalls.Install();
@@ -21,6 +18,7 @@ namespace LihuatLib.Mechanisms
             PointerAccessProtection.Install();
             ComponentIntegrity.Install();
             NativeAdmissionGuards.Install();
+            RegionQueryBoundary.Install();
             DepartureBoundary.Install();
             WorldTransferBoundary.Install();
             Integrations.GravshipTransferBoundary.Install();
@@ -31,7 +29,7 @@ namespace LihuatLib.Mechanisms
             KidnapBoundary.Install();
             RestorationBoundary.Install();
             Presentation.RenderLifecycleBoundary.Install();
-            if (LibraryCapabilities.Has(LibraryCapability.Domains) || LibraryCapabilities.Has(LibraryCapability.StarBlood)) MovementBoundary.Install();
+            MovementBoundary.Install();
             if (LibraryCapabilities.Has(LibraryCapability.Domains))
             {
                 ThingRemovalBoundary.Install();

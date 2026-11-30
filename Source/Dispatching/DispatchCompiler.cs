@@ -17,9 +17,9 @@ namespace LihuatLib.Dispatching
             return method;
         }
 
-        internal static void Emit(MethodBase target, MethodInfo body, IReadOnlyList<DispatchHandler> handlers, ILGenerator il)
+        internal static void Emit(MethodBase target, MethodInfo body, IReadOnlyList<DispatchHandler> handlers, ILGenerator il, Type declaringContext = null)
         {
-            var args = new DispatchArguments(target, il, handlers);
+            var args = new DispatchArguments(target, il, handlers, declaringContext);
             LocalBuilder captured = args.Exception == null ? null : il.DeclareLocal(typeof(ExceptionDispatchInfo));
             if (args.Exception != null) il.BeginExceptionBlock();
             foreach (DispatchHandler handler in handlers)

@@ -34,7 +34,7 @@ struct Record {
     lihuat::EntryRoute route;
 };
 struct Snapshot { uint32_t state, publications, sites, intact; void* current; void* control; };
-constexpr size_t MaxRecords = 4096, InitialSites = 16;
+constexpr size_t InitialRecords = 4096, InitialSites = 16;
 SRWLOCK registryLock = SRWLOCK_INIT;
 std::unordered_map<void*, std::unique_ptr<Record>> registry;
 std::atomic<uint32_t> activeEntries{0};
@@ -130,7 +130,7 @@ API int __cdecl LihuatNative_Initialize(uint32_t version) {
     if (!nativeWrite) return 0;
     if (!lihuat::InitializeNativeImage()) return 0;
     Exclusive lock;
-    try { writeEntries.Reserve(MaxRecords * (InitialSites + 5 + lihuat::EntryRoute::MaxObservations)); }
+    try { writeEntries.Reserve(InitialRecords * (InitialSites + 5 + lihuat::EntryRoute::MaxObservations)); }
     catch (...) { return 0; }
     return 1;
 }
@@ -161,7 +161,7 @@ API int __cdecl LihuatNative_Register(uint64_t authority, void* key, void* preco
     if (!writing) return -9;
     Exclusive lock;
     void** slot; uint8_t* current;
-    if (!key || registry.count(key) || registry.size() == MaxRecords) return -1;
+    if (!key || registry.count(key)) return -1;
     if (!lihuat::CodeEntry(precode, slot, current) || current != control || previous == control) return -2;
     if ((reinterpret_cast<uintptr_t>(previous) & 7) || !lihuat::Readable(previous, 8, true)) return -3;
     int64_t observed;

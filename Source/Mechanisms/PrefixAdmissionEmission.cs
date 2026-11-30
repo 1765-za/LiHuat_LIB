@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -12,6 +13,7 @@ namespace LihuatLib.Mechanisms
         private static readonly Type config = typeof(Harmony).Assembly.GetType("HarmonyLib.MethodCreatorConfig");
         private static readonly MethodInfo addCode = AccessTools.Method(config, "AddCodes", new[] { typeof(IEnumerable<CodeInstruction>) });
         private static readonly Func<object, MethodBase> original = OriginalReader();
+        private static readonly Func<object, IEnumerable> prefixes = PrefixReader();
         private static bool installed;
         internal static MethodBase Original(object builder) => original(builder);
 
@@ -22,6 +24,15 @@ namespace LihuatLib.Mechanisms
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Castclass, config);
             il.Emit(OpCodes.Call, AccessTools.PropertyGetter(config, "MethodBase")); il.Emit(OpCodes.Ret);
             return (Func<object, MethodBase>)read.CreateDelegate(typeof(Func<object, MethodBase>));
+        }
+
+        private static Func<object, IEnumerable> PrefixReader()
+        {
+            var read = new DynamicMethod(Guid.NewGuid().ToString("N"), typeof(IEnumerable), new[] { typeof(object) }, typeof(PrefixAdmissionEmission).Module, true);
+            ILGenerator il = read.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Castclass, config);
+            il.Emit(OpCodes.Ldfld, AccessTools.DeclaredField(config, "prefixes")); il.Emit(OpCodes.Ret);
+            return read.CreateDelegate<Func<object, IEnumerable>>();
         }
 
         internal static void Install()
@@ -36,7 +47,7 @@ namespace LihuatLib.Mechanisms
                 sites++;
                 return routedCode;
             });
-            if (sites == 0) throw new InvalidOperationException("Prefix call emission metadata changed.");
+            if (sites != 1) throw new InvalidOperationException("Prefix call emission metadata changed.");
             NativeIlGuards.InstallControls(new[] { prefixes }, new[] { routedPrefixes });
             installed = true;
         }
@@ -55,6 +66,7 @@ namespace LihuatLib.Mechanisms
 
         private static IEnumerable<CodeInstruction> RouteCodes(object builder, IEnumerable<CodeInstruction> codes)
         {
+            PrefixAdmission.Prepare(prefixes(builder), Original(builder));
             foreach (CodeInstruction code in codes)
             {
                 CodeInstruction routed = PrefixAdmission.Route(builder, code);

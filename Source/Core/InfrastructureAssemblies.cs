@@ -22,6 +22,9 @@ namespace LihuatLib.Core
             MethodBase caller = new StackFrame(1, false).GetMethod();
             if (caller is MethodInfo replacement) caller = HarmonyLib.Harmony.GetOriginalMethod(replacement);
             Assembly callerAssembly = caller?.DeclaringType?.Assembly;
+            bool nativeReady = NativeEntryBackend.Initialized;
+            object publication = nativeReady ? Integrations.HarmonyBodyPublication.ProtocolLock : assemblies;
+            lock (publication)
             lock (assemblies)
             {
                 if (assemblies.Contains(assembly)) return;
@@ -32,7 +35,11 @@ namespace LihuatLib.Core
                     throw new System.InvalidOperationException("Infrastructure registration requires a startup consumer declaration.");
                 assemblies.Add(assembly);
                 policyKey = ComputePolicyKey();
-                try { InfrastructureMethodProtection.Register(assembly); }
+                try
+                {
+                    if (nativeReady) PatchIntegrity.RegisterInfrastructure(assembly);
+                    InfrastructureMethodProtection.Register(assembly);
+                }
                 catch { assemblies.Remove(assembly); policyKey = ComputePolicyKey(); throw; }
             }
         }

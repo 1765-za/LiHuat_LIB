@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RimWorld;
 using Verse;
 using LihuatLib.Configuration;
 
@@ -64,6 +65,23 @@ namespace LihuatLib.StarPaths
             return true;
         }
 
+        public string RelearnFailure(StarPathSubject subject)
+        {
+            if (subject == null || !Active(subject) || subject.Pawn.Faction != Faction.OfPlayer || !subject.Pawn.Spawned
+                || subject.Pawn.Downed || subject.Pawn.InMentalState) return "Lihuat_StarPathUnavailable";
+            if (subject.Pawn.Drafted) return "Lihuat_StarPathRelearnDrafted";
+            return subject.Account.SpentPoints == 0 ? "Lihuat_AstralRelearnEmpty" : null;
+        }
+
+        public bool TryRelearn(StarPathSubject subject)
+        {
+            RequireSubject(subject);
+            if (RelearnFailure(subject) != null) return false;
+            subject.Account.ClearInvestments();
+            Rebuild(subject);
+            return true;
+        }
+
         public StarPathDamageSplit Split(Pawn pawn, float amount)
         {
             if (!float.IsFinite(amount) || amount < 0f) throw new ArgumentOutOfRangeException(nameof(amount));
@@ -105,6 +123,11 @@ namespace LihuatLib.StarPaths
         { RequireSubject(subject); subject.ProviderSettlesGlobal = true; }
         internal float InjuryReduction(Pawn pawn, Hediff injury)
         { return Find(pawn)?.ProviderSettlesGlobal == true ? 0f : GlobalReduction(pawn, injury); }
+        internal float PartDamageCap(Pawn pawn)
+        {
+            StarPathSubject subject = Find(pawn);
+            return Active(subject) ? subject.Effects.PartDamageCap : 0f;
+        }
 
         internal void Rebuild(StarPathSubject subject)
         {

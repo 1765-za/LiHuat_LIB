@@ -32,6 +32,7 @@ namespace LihuatLib.Mechanisms
             internal MethodBody Source;
             internal byte[] Body;
             internal bool Applied;
+            internal MethodBase HarmonyOwner;
         }
         private static readonly Dictionary<MethodBase, Entry> entries = new Dictionary<MethodBase, Entry>();
         private static volatile bool initialized;
@@ -74,21 +75,31 @@ namespace LihuatLib.Mechanisms
             method = MethodIdentity.Declaration(method);
             if (!Available && !TryInitialize()) throw new InvalidOperationException(Failure);
             Validate(method);
-            if (entries.ContainsKey(method) || !expected.SequenceEqual(RuntimeMethodBodies.Read(method)))
-                throw new InvalidOperationException("Method identity or metadata body changed: " + method);
-            var entry = new Entry { Source = method.GetMethodBody() };
-            if (destination != null) entry.Target = new RuntimeDelegateBody(method, RuntimePublicationModules.For(method, publications));
-            else
+            lock (Integrations.HarmonyBodyPublication.ProtocolLock)
             {
-                MethodBody body = method.GetMethodBody();
-                entry.Body = MethodBodyBlob.Create(replacement, body.MaxStackSize, body, method);
-            }
-            entries.Add(method, entry);
-            RuntimeBodyBoundary.Track(method);
-            if (destination == null)
-            {
-                try { Publish(method, null); }
-                catch { RuntimeBodyBoundary.Release(method); entries.Remove(method); throw; }
+                if (entries.ContainsKey(method)) throw new InvalidOperationException("Method body already registered: " + method);
+                MethodBase provider = Integrations.HarmonyPatchOwnership.DetachProvider(method);
+                try
+                {
+                    if (!expected.SequenceEqual(RuntimeMethodBodies.Read(method)))
+                        throw new InvalidOperationException("Method identity or metadata body changed: " + method);
+                    var entry = new Entry { Source = method.GetMethodBody(), HarmonyOwner = provider };
+                    if (destination != null) entry.Target = new RuntimeDelegateBody(method, RuntimePublicationModules.For(method, publications));
+                    else entry.Body = MethodBodyBlob.Create(replacement, entry.Source.MaxStackSize, entry.Source, method);
+                    entries.Add(method, entry);
+                    RuntimeBodyBoundary.Track(method);
+                    if (destination == null) Publish(method, null);
+                }
+                catch (Exception failure)
+                {
+                    try
+                    {
+                        if (entries.Remove(method)) RuntimeBodyBoundary.Release(method);
+                        if (provider != null) Integrations.HarmonyPatchOwnership.Restore(method, provider);
+                    }
+                    catch (Exception rollback) { throw new AggregateException("Native method registration and rollback failed.", failure, rollback); }
+                    throw;
+                }
             }
         }
         internal static void Publish(MethodBase method, MethodInfo destination)
@@ -98,12 +109,41 @@ namespace LihuatLib.Mechanisms
             entry.Target?.Publish(destination);
             Apply(method, entry);
         }
+        internal static void PublishShared(MethodBase method, MethodInfo destination, SharedHarmonyEntry shared,
+            Integrations.HarmonyPublishedBody harmony)
+        {
+            method = MethodIdentity.Declaration(method);
+            Entry entry = entries[method];
+            RuntimeDelegateBody previousTarget = entry.Target;
+            byte[] previousBody = entry.Body;
+            RuntimeDelegateBody target = previousTarget;
+            if (previousBody == null)
+            {
+                target = new RuntimeDelegateBody(method, RuntimePublicationModules.For(method, publications));
+                target.Publish(destination);
+            }
+            byte[] combined = SharedHarmonyMethodBody.Compose(method, shared, harmony.Body, target.Body);
+            if (previousBody != null && combined.AsSpan().SequenceEqual(previousBody)) { harmony.Commit(); return; }
+            entry.Target = target;
+            entry.Body = combined;
+            try { Apply(method, entry, true); harmony.Commit(); }
+            catch (Exception failure)
+            {
+                entry.Target = previousTarget;
+                entry.Body = previousBody;
+                try { Apply(method, entry, true); }
+                catch (Exception rollback) { throw new AggregateException("Shared method publication and rollback failed.", failure, rollback); }
+                throw;
+            }
+        }
         internal static MethodBody SourceBody(MethodBase method)
+            => CapturedSourceBody(method) ?? Integrations.HarmonyBodyPublication.ReadSource(MethodIdentity.Declaration(method));
+
+        internal static MethodBody CapturedSourceBody(MethodBase method)
         {
             method = MethodIdentity.Declaration(method);
             return (GenericMethodIdentity.Applies(method) ? GenericBodyPublication.Source((MethodInfo)method) : null)
-                ?? (entries.TryGetValue(method, out Entry entry)
-                && entry.Target != null ? entry.Source : method.GetMethodBody());
+                ?? (entries.TryGetValue(method, out Entry entry) && entry.Target != null ? entry.Source : null);
         }
         internal static void Retain(MethodInfo method, IntPtr address, long expected)
         {
@@ -118,23 +158,26 @@ namespace LihuatLib.Mechanisms
                 catch (InvalidOperationException error) { throw new InvalidOperationException("Snapshot retention failed for " + method, error); }
             });
         }
-        private static void Apply(MethodBase method, Entry entry)
+        private static void Apply(MethodBase method, Entry entry, bool replaceBody = false)
         {
             NativeEntryBackend.Flush(method.MethodHandle.Value);
-            if (entry.Applied && NativeEntryBackend.Status(method.MethodHandle.Value).Intact != 0) return;
+            if (entry.Applied && !replaceBody && NativeEntryBackend.Status(method.MethodHandle.Value).Intact != 0) return;
             using var publication = new ClrCompilationScope(method);
-            Integrations.HarmonyPatchOwnership.Replace(method, entry.Target?.Body ?? entry.Body, out IntPtr previous, out long expected);
-            IntPtr control = CoreClrEntryAddress.Code(method);
-            try
+            lock (Integrations.HarmonyBodyPublication.ProtocolLock)
             {
-                if (entry.Applied) NativeEntryBackend.Publish(method.MethodHandle.Value, previous, expected, control);
-                else NativeEntryBackend.Register(method.MethodHandle.Value, method.MethodHandle.GetFunctionPointer(), previous, expected, control);
-                entry.Applied = true;
-            }
-            catch
-            {
-                if (!entry.Applied) RuntimeMethodBodies.Revert(method);
-                throw;
+                Integrations.HarmonyPatchOwnership.Replace(method, entry.Body ?? entry.Target.Body, out IntPtr previous, out long expected);
+                try
+                {
+                    IntPtr control = CoreClrEntryAddress.Code(method);
+                    if (entry.Applied) NativeEntryBackend.Publish(method.MethodHandle.Value, previous, expected, control);
+                    else NativeEntryBackend.Register(method.MethodHandle.Value, method.MethodHandle.GetFunctionPointer(), previous, expected, control);
+                    entry.Applied = true;
+                }
+                catch
+                {
+                    if (!entry.Applied) RuntimeMethodBodies.Revert(method);
+                    throw;
+                }
             }
         }
         internal static NativeIlStatus Status(MethodBase method)
@@ -151,13 +194,18 @@ namespace LihuatLib.Mechanisms
         {
             method = MethodIdentity.Declaration(method);
             if (!entries.TryGetValue(method, out Entry entry)) return false;
-            if (entry.Applied)
+            lock (Integrations.HarmonyBodyPublication.ProtocolLock)
             {
-                if (!NativeEntryBackend.Remove(method.MethodHandle.Value)) return false;
-                RuntimeMethodBodies.Revert(method);
+                if (entry.Applied)
+                {
+                    if (!NativeEntryBackend.Remove(method.MethodHandle.Value)) return false;
+                    RuntimeMethodBodies.Revert(method);
+                }
+                RuntimeBodyBoundary.Release(method);
+                entries.Remove(method);
+                Integrations.HarmonyPatchOwnership.Restore(method, entry.HarmonyOwner);
+                return true;
             }
-            RuntimeBodyBoundary.Release(method);
-            return entries.Remove(method);
         }
         internal static void FlushCompiled() => NativeEntryBackend.Flush(IntPtr.Zero);
     }

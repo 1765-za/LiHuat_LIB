@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Xml;
+using HarmonyLib;
+using LihuatLib.Mechanisms;
+using Verse;
+
+namespace LihuatLib.Loading
+{
+    internal static class DefinitionLoadBoundary
+    {
+        private sealed class PackWrite(ModContentPack pack, Def definition) : IDisposable
+        {
+            internal readonly ModContentPack Pack = pack;
+            internal readonly Def Definition = definition;
+            private readonly DefinitionWriteScope scope = new(pack);
+            public void Dispose() => scope.Dispose();
+        }
+        private static ModRegistrationSession registration;
+        private static DefinitionRegistry registry;
+        private static Action<XmlDocument, Dictionary<XmlNode, LoadableXmlAsset>, bool> parse;
+        private static Action constructors;
+        [ThreadStatic] private static bool parsing;
+        internal static DefinitionRegistry Registry => registry;
+
+        internal static void Install(ModRegistrationSession session)
+        {
+            registration = session;
+            registry = new DefinitionRegistry();
+            DefinitionDatabaseBoundary.Install();
+            DefinitionCollectionBoundary.Install();
+            LoadingQueryBoundary.Install(session);
+            MethodInfo parser = AccessTools.Method(typeof(LoadedModManager), nameof(LoadedModManager.ParseAndProcessXML));
+            parse = IndependentIl.Clone(parser).CreateDelegate<Action<XmlDocument, Dictionary<XmlNode, LoadableXmlAsset>, bool>>();
+            MethodInfo startup = AccessTools.Method(typeof(StaticConstructorOnStartupUtility), nameof(StaticConstructorOnStartupUtility.CallAll));
+            constructors = IndependentIl.Clone(startup, (method, _) => method.DeclaringType == typeof(GenTypes)
+                && method.Name == nameof(GenTypes.AllTypesWithAttribute) ? AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(StartupTypes)) : method).CreateDelegate<Action>();
+            var controls = new Dictionary<MethodInfo, DynamicMethod>();
+            foreach (string name in new[] { nameof(LoadedModManager.LoadModXML), nameof(LoadedModManager.CombineIntoUnifiedXML), nameof(LoadedModManager.ApplyPatches) })
+            {
+                MethodInfo method = AccessTools.Method(typeof(LoadedModManager), name);
+                controls.Add(method, IndependentIl.Clone(method));
+            }
+            foreach (MethodInfo method in new[] {
+                AccessTools.Method(typeof(ModContentPack), nameof(ModContentPack.LoadDefs)),
+                AccessTools.Method(typeof(DirectXmlLoader), nameof(DirectXmlLoader.XmlAssetsInModFolder)) })
+            {
+                controls.Add(method, IndependentIl.Clone(method));
+                Type iterator = method.GetCustomAttribute<IteratorStateMachineAttribute>()?.StateMachineType;
+                if (iterator != null)
+                {
+                    MethodInfo move = AccessTools.DeclaredMethod(iterator, "MoveNext");
+                    controls.Add(move, IndependentIl.Clone(move));
+                }
+            }
+            controls.Add(parser, Forward(parser, nameof(Parse)));
+            controls.Add(startup, Forward(startup, nameof(StartConstructors)));
+            MethodInfo add = AccessTools.Method(typeof(ModContentPack), nameof(ModContentPack.AddDef));
+            controls.Add(add, IlBoundaryEmitter.Scope(add, IndependentIl.Clone(add),
+                AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(BeginPackAdd)), new[] { 0, 1 },
+                AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(EndPackAdd)), Array.Empty<int>()));
+            MethodInfo clear = AccessTools.Method(typeof(ModContentPack), nameof(ModContentPack.ClearDefs));
+            controls.Add(clear, IndependentIl.Guard(clear, IndependentIl.Clone(clear),
+                AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(AllowClear)), new[] { 0 }));
+            foreach (var control in controls)
+                NativeIlGuards.RegisterLayer(control.Key, typeof(DefinitionLoadBoundary).FullName, NativeIlGuards.BodyOrder,
+                    _ => control.Value, false);
+            MethodInfo readXml = AccessTools.Method(typeof(LoadedModManager), nameof(LoadedModManager.LoadModXML));
+            NativeIlGuards.RegisterLayer(readXml, typeof(LoadingInitializationCallbacks).FullName, NativeIlGuards.ScopeOrder,
+                body => BeforeRead(readXml, body), false);
+            DefinitionMutationBoundary.Install(session.KnownTypes);
+        }
+        private static DynamicMethod BeforeRead(MethodInfo original, MethodInfo body)
+        {
+            DynamicMethod wrapper = IndependentIl.New(original);
+            ILGenerator il = wrapper.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(PrepareRead)));
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, body); il.Emit(OpCodes.Ret);
+            return wrapper;
+        }
+        private static void PrepareRead(bool hotReload)
+        {
+            LoadingInitializationCallbacks.BeforeXml(hotReload);
+            RefreshTypes(registration.RefreshTypes());
+            registration.Restore();
+        }
+        private static DynamicMethod Forward(MethodInfo original, string target)
+        {
+            DynamicMethod result = IndependentIl.New(original);
+            ILGenerator il = result.GetILGenerator();
+            for (short i = 0; i < IndependentIl.Parameters(original).Length; i++) il.Emit(OpCodes.Ldarg, i);
+            il.Emit(OpCodes.Call, AccessTools.Method(typeof(DefinitionLoadBoundary), target));
+            il.Emit(OpCodes.Ret);
+            return result;
+        }
+        private static void Parse(XmlDocument document, Dictionary<XmlNode, LoadableXmlAsset> assets, bool hotReload)
+        {
+            bool previous = parsing;
+            parsing = true;
+            try { registration.Restore(); parse(document, assets, hotReload); }
+            finally { parsing = previous; registry.CapturePacks(registration.Packs); }
+        }
+        private static bool BeginPackAdd(ModContentPack pack, Def definition, out PackWrite state)
+        {
+            state = null;
+            if (!parsing && !registry.CanAdd(pack, definition)) return false;
+            state = new PackWrite(pack, definition);
+            registry.PreparePack(pack, definition, parsing);
+            return true;
+        }
+        private static void EndPackAdd(PackWrite state)
+        {
+            if (state == null) return;
+            try { registry.Remember(state.Definition); registry.RefreshCollection(state.Pack.AllDefs); }
+            finally { state.Dispose(); }
+        }
+        private static bool AllowClear(ModContentPack pack) => DefinitionWriteScope.Allows(pack) || parsing;
+        private static List<Type> StartupTypes() => registration.KnownTypes.Where(type => type.IsDefined(typeof(StaticConstructorOnStartup), false)).ToList();
+        internal static void RefreshTypes(Type[] added)
+        {
+            if (registry == null || added.Length == 0) return;
+            LoadingQueryBoundary.AddTypes(added);
+            DefinitionMutationBoundary.Install(added);
+        }
+        private static void StartConstructors()
+        {
+            RefreshTypes(registration.RefreshTypes());
+            registry.CapturePacks(registration.Packs);
+            constructors();
+        }
+    }
+}

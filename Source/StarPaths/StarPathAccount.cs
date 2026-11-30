@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LihuatLib.SkillTrees;
 using Verse;
 
 namespace LihuatLib.StarPaths
@@ -25,6 +26,8 @@ namespace LihuatLib.StarPaths
     public sealed class StarPathAccount : IExposable
     {
         private int level, highestLevel, spent;
+        private int layoutRevision;
+        private readonly StarPathTreeDef loadingLayout;
         private List<StarPathInvestment> investments = new List<StarPathInvestment>();
         private readonly Dictionary<StarPathNodeDef, StarPathInvestment> byNode = new Dictionary<StarPathNodeDef, StarPathInvestment>();
         private IReadOnlyList<StarPathInvestment> readOnly;
@@ -34,7 +37,20 @@ namespace LihuatLib.StarPaths
         public int SpentPoints => spent;
         public int AvailablePoints => TotalPoints - spent;
         public IReadOnlyList<StarPathInvestment> Investments => readOnly;
-        public StarPathAccount() { readOnly = investments.AsReadOnly(); }
+        public StarPathAccount() : this(null) { }
+        public StarPathAccount(StarPathTreeDef layout)
+        {
+            loadingLayout = layout;
+            readOnly = investments.AsReadOnly();
+        }
+
+        internal static void Look(ref StarPathAccount account, string label, StarPathTreeDef layout)
+        {
+            if (Scribe.mode == LoadSaveMode.Saving && account != null)
+                account.layoutRevision = layout?.saveRevision ?? 0;
+            Scribe_Deep.Look(ref account, label, layout);
+        }
+
         public int Rank(StarPathNodeDef node) => node != null && byNode.TryGetValue(node, out StarPathInvestment investment) ? investment.Rank : 0;
         internal void SetLevel(int value)
         {
@@ -52,6 +68,10 @@ namespace LihuatLib.StarPaths
         {
             Scribe_Values.Look(ref level, "level");
             Scribe_Values.Look(ref highestLevel, "highestLevel");
+            Scribe_Values.Look(ref layoutRevision, "layoutRevision");
+            if (Scribe.mode == LoadSaveMode.LoadingVars && loadingLayout?.saveRevision > layoutRevision
+                && !SkillTreeSaveUpgrade.KeepUnversioned(loadingLayout, layoutRevision, Scribe.loader.curXmlParent["investments"]))
+                return;
             Scribe_Collections.Look(ref investments, "investments", LookMode.Deep);
             if (Scribe.mode != LoadSaveMode.PostLoadInit) return;
             readOnly = investments.AsReadOnly();

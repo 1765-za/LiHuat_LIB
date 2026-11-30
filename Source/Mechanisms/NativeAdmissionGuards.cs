@@ -39,6 +39,8 @@ namespace LihuatLib.Mechanisms
             MethodInfo grid = AccessTools.Method(typeof(MapRegistrationAdmission), nameof(MapRegistrationAdmission.Grid));
             NativeIlGuards.Guard(AccessTools.Method(typeof(ThingGrid), nameof(ThingGrid.Register)), grid, 0, 1);
             NativeIlGuards.Guard(AccessTools.Method(typeof(ThingGrid), "RegisterInCell"), grid, 0, 1);
+            NativeIlGuards.Guard(AccessTools.Method(typeof(RegionListersUpdater), nameof(RegionListersUpdater.RegisterInRegions)),
+                AccessTools.Method(typeof(MapRegistrationAdmission), nameof(MapRegistrationAdmission.Region)), 0, 1);
             NativeIlGuards.Guard(AccessTools.Method(typeof(ListerThings), nameof(ListerThings.Add)), gate, 1);
             NativeIlGuards.Guard(AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.RegisterDrawable)),
                 AccessTools.Method(typeof(MapRegistrationAdmission), nameof(MapRegistrationAdmission.Draw)), 0, 1);
@@ -67,7 +69,8 @@ namespace LihuatLib.Mechanisms
         private static bool BeginSpawn(Thing thing, IntVec3 cell, Map map, bool afterLoad, out SpawnCompletion.State state, ref Thing result)
         {
             state = default; result = thing;
-            if (!AdmitSpawn(thing, map)) return false;
+            if (thing is Pawn pawn && LihuatGame.Current?.Lifecycle.AllowsMovement(pawn, map, cell) == false
+                || !AdmitSpawn(thing, map)) return false;
             state = SpawnCompletion.Begin(thing, map);
             state.Handoff = SubmapTransferScope.Begin(thing, cell, map, afterLoad);
             state.Handoff?.Detach();
@@ -77,6 +80,7 @@ namespace LihuatLib.Mechanisms
         private static bool BeginSkip(Thing thing, IntVec3 cell, Map destination, out IDisposable scope, ref Thing result)
         {
             scope = null; result = thing;
+            if (thing is Pawn moving && LihuatGame.Current?.Lifecycle.AllowsMovement(moving, destination, cell) == false) return false;
             if (LihuatGame.Current?.Domains.AllowsDestination(thing, destination) == false
                 || LihuatGame.Current?.Domains.AllowsCell(thing, cell) == false) return false;
             if (thing is Pawn participant && Integrations.AnomalyTransferIntegration.AllowsSkip(participant, destination))

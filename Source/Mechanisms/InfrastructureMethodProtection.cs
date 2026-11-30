@@ -47,8 +47,9 @@ namespace LihuatLib.Mechanisms
                 | BindingFlags.Static | BindingFlags.DeclaredOnly;
             var definitions = assembly.GetTypes().SelectMany(type => type.GetMethods(flags).Cast<MethodBase>()
                 .Concat(type.GetConstructors(flags))).Where(method => !method.IsAbstract
+                    && (method.Attributes & MethodAttributes.PinvokeImpl) == 0
                     && (method.GetMethodImplementationFlags() & MethodImplAttributes.CodeTypeMask) == MethodImplAttributes.IL)
-                .Select(method => (Method: method, Body: method.GetMethodBody())).Where(entry => entry.Body != null).ToArray();
+                .Select(method => (Method: method, Code: RuntimeMethodBodies.Read(method))).Where(entry => entry.Code != null).ToArray();
             var pins = new List<GCHandle>(definitions.Length);
             try
             {
@@ -56,7 +57,7 @@ namespace LihuatLib.Mechanisms
                 for (int i = 0; i < metadata.Length; ++i)
                 {
                     MethodBase method = definitions[i].Method;
-                    byte[] code = definitions[i].Body.GetILAsByteArray();
+                    byte[] code = definitions[i].Code;
                     GCHandle pin = GCHandle.Alloc(code, GCHandleType.Pinned);
                     pins.Add(pin);
                     metadata[i] = new MetadataBody

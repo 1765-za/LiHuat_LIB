@@ -1,0 +1,3 @@
+LIBRARY LihuatClrHost.bin
+EXPORTS
+    _CorDllMain

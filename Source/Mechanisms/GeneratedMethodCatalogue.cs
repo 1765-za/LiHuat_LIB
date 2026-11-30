@@ -48,7 +48,8 @@ namespace LihuatLib.Mechanisms
         }
 
         internal static bool Sensitive(FieldInfo field) => DynamicWriteCatalogue.Vital(field) || GeneratedIntegrity.Owns(field)
-            || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn);
+            || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn)
+            || Loading.DefinitionLoadBoundary.Registry != null && Loading.DefinitionStructure.Sensitive(field);
         internal static void Invalidate() => policies.Clear();
 
         private static Policy Analyze(MethodInfo root)

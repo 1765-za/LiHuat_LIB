@@ -15,6 +15,8 @@ namespace LihuatLib.Mechanisms
         private readonly List<Delegate> roots = new();
         private static readonly ConditionalWeakTable<Type, List<Delegate>> retained = new();
         internal ILGenerator IL => method.GetILGenerator();
+        internal Type DeclaringContext => original.DeclaringType.IsGenericTypeDefinition
+            ? original.DeclaringType.MakeGenericType(owner.GetGenericArguments()) : original.DeclaringType;
 
         internal GenericMethodEmission(MethodInfo original, ModuleBuilder module)
         {

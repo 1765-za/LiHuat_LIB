@@ -11,15 +11,17 @@ namespace LihuatLib.Dispatching
     internal sealed class DispatchArguments
     {
         private readonly MethodBase original;
+        private readonly Type declaringContext;
         private readonly ILGenerator il;
         private readonly ParameterInfo[] parameters;
         private readonly Dictionary<Type, LocalBuilder> states = new();
         internal readonly LocalBuilder Result, Exception, RunOriginal;
         private readonly LocalBuilder arguments;
 
-        internal DispatchArguments(MethodBase original, ILGenerator il, IReadOnlyList<DispatchHandler> handlers)
+        internal DispatchArguments(MethodBase original, ILGenerator il, IReadOnlyList<DispatchHandler> handlers, Type declaringContext = null)
         {
             this.original = original; this.il = il; parameters = original.GetParameters();
+            this.declaringContext = declaringContext ?? original.DeclaringType;
             Type result = IndependentIl.ResultType(original);
             if (result != typeof(void)) Result = il.DeclareLocal(result);
             if (handlers.Any(h => h.Phase == DispatchPhase.Finalizer)) Exception = il.DeclareLocal(typeof(Exception));
@@ -69,7 +71,7 @@ namespace LihuatLib.Dispatching
                 case "__originalMethod":
                     if (original is ConstructorInfo constructor) il.Emit(OpCodes.Ldtoken, constructor);
                     else il.Emit(OpCodes.Ldtoken, (MethodInfo)original);
-                    il.Emit(OpCodes.Ldtoken, original.DeclaringType);
+                    il.Emit(OpCodes.Ldtoken, declaringContext);
                     il.Emit(OpCodes.Call, typeof(MethodBase).GetMethod(nameof(MethodBase.GetMethodFromHandle), new[] { typeof(RuntimeMethodHandle), typeof(RuntimeTypeHandle) }));
                     ConvertValue(typeof(MethodBase), requested); return;
             }

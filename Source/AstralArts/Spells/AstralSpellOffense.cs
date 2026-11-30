@@ -11,11 +11,17 @@ namespace LihuatLib.AstralArts
     {
         internal static void Apply(AstralArtsService service, Pawn caster, AstralSpellKind kind, AstralSpellRank rank, LocalTargetInfo target)
         {
+            AstralEntry entry = service.Find(caster);
             float amount = rank.power * service.SpellRuntime.DamageFactor(caster);
             if (kind == AstralSpellKind.Bolt) { Hit(caster, target.Thing, rank, amount); return; }
             if (kind == AstralSpellKind.Nova)
             {
-                foreach (Pawn pawn in AstralSpellTargeting.Pawns(caster, target.Cell, rank.radius, true).ToArray()) Hit(caster, pawn, rank, amount);
+                float stunSec = entry?.SkillEffects.NovaStunSeconds ?? 0f;
+                foreach (Pawn pawn in AstralSpellTargeting.Pawns(caster, target.Cell, rank.radius, true).ToArray())
+                {
+                    Hit(caster, pawn, rank, amount);
+                    if (stunSec > 0f && !pawn.Dead) pawn.stances?.stunner?.StunFor((int)(stunSec * 60f), caster, false);
+                }
                 var cells = GenRadial.RadialCellsAround(target.Cell, rank.radius, true)
                     .Where(c => c.InBounds(caster.Map) && GenSight.LineOfSight(target.Cell, c, caster.Map)).ToList();
                 Combat.CombatProxyRegistry.PrepareTargets(caster, CellRect.CenteredOn(target.Cell, Mathf.CeilToInt(rank.radius)).ClipInsideMap(caster.Map));
@@ -26,7 +32,9 @@ namespace LihuatLib.AstralArts
                             && seen.Add(Combat.CombatProxyRegistry.Identity(thing))) Hit(caster, thing, rank, amount);
                 return;
             }
-            foreach (Thing thing in AlongLine(caster, target.Cell, rank.radius).ToArray()) Hit(caster, thing, rank, amount);
+            float structMult = entry?.SkillEffects.LanceStructureMultiplier ?? 1f;
+            foreach (Thing thing in AlongLine(caster, target.Cell, rank.radius).ToArray())
+                Hit(caster, thing, rank, thing is Building ? amount * structMult : amount);
         }
         private static void Hit(Pawn caster, Thing target, AstralSpellRank rank, float amount)
         {

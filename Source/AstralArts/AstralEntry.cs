@@ -48,7 +48,7 @@ namespace LihuatLib.AstralArts
             Scribe_Values.Look(ref strength, "strength");
             Scribe_Defs.Look(ref profile, "profile");
             Scribe_Deep.Look(ref account, "account");
-            Scribe_Deep.Look(ref skills, "skills");
+            StarPaths.StarPathAccount.Look(ref skills, "skills", AstralSkillDefs.Lihuat_AstralSkills.layout);
             Scribe_Deep.Look(ref spells, "spells");
             if (Scribe.mode == LoadSaveMode.LoadingVars) skills ??= new StarPaths.StarPathAccount();
             if (Scribe.mode == LoadSaveMode.LoadingVars) spells ??= new AstralSpellBook();

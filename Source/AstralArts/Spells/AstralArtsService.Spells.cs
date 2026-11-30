@@ -37,7 +37,8 @@ namespace LihuatLib.AstralArts
             if (spell.target == AstralSpellTarget.Self) target = entry.Pawn;
             AstralSpellRank rank = spell.Learned(entry);
             if (!entry.Account.TrySpend(rank.cost)) return false;
-            entry.Spells.Start(spell, Verse.Find.TickManager.TicksGame, rank.cooldown);
+            float cooldown = rank.cooldown * entry.SkillEffects.SpellCooldownFactor;
+            entry.Spells.Start(spell, Verse.Find.TickManager.TicksGame, cooldown);
             AstralSpellExecution.Apply(this, entry, spell, rank, target);
             Presentation.AstralSpellEffects.Cast(entry.Pawn, spell, rank, target);
             return true;

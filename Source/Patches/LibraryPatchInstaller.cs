@@ -16,7 +16,9 @@ namespace LihuatLib.Patches
             if (LibraryPreparation.Required) Patch(typeof(PreparationProgressPatch));
             if (LibraryCapabilities.Has(LibraryCapability.IlDispatch)) FixedPawnGenerationPatch.Install();
             if (LibraryCapabilities.Has(LibraryCapability.Lifecycle))
-                Patch(typeof(PawnGenerationStepPatch), typeof(DeveloperActionPatch), typeof(DeveloperToolPatch), typeof(DeveloperWindowCreationPatch),
+                Patch(typeof(PawnGenerationStepPatch), typeof(PawnGenerationCallbackPatch), typeof(ApparelRemovalContinuationPatch),
+                typeof(WorldPawnRetirementPatch), typeof(WorldPawnDiscardPatch),
+                typeof(DeveloperActionPatch), typeof(DeveloperToolPatch), typeof(DeveloperWindowCreationPatch),
                 typeof(DeveloperWindowActionPatch), typeof(DeveloperQueuedActionPatch),
                 typeof(ShouldDieEntryPatch), typeof(RuntimeComponentRemovalPatch), typeof(ColonistMoodPatch),
                 typeof(EndingWindowPatch), typeof(EndingCreditsPatch), typeof(EndingGameOverPatch));

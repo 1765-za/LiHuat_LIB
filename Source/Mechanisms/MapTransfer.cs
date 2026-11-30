@@ -81,8 +81,8 @@ namespace LihuatLib.Mechanisms
             if (thing is Pawn pawn)
             {
                 if (inWorld(Find.WorldPawns, pawn)) removeWorld(Find.WorldPawns, pawn);
-                RegistrationStorage.World(pawn, true);
-                if (RegistrationStorage.World(pawn, false)) throw new InvalidOperationException("World membership retained " + thing.ThingID);
+                WorldRegistrationStorage.Process(Find.WorldPawns, pawn, true);
+                if (WorldRegistrationStorage.Process(Find.WorldPawns, pawn, false)) throw new InvalidOperationException("World membership retained " + thing.ThingID);
             }
             RegistrationStorage.Signals(thing, true);
         }
@@ -105,7 +105,7 @@ namespace LihuatLib.Mechanisms
             bool placed = MapRegistrationStorage.Placed(map, thing);
             Pawn pawn = thing as Pawn;
             bool pawnRegistrationValid = pawn == null || PawnMapPresence.Complete(pawn, map) || PawnMapPresence.Restore(pawn, map);
-            bool worldMember = thing is Pawn member && RegistrationStorage.World(member, false);
+            bool worldMember = thing is Pawn member && WorldRegistrationStorage.Process(Find.WorldPawns, member, false);
             if (!placed || !pawnRegistrationValid || worldMember)
                 throw new InvalidOperationException("Destination registration failed for " + thing.ThingID + " map=" + CurrentMap(thing)?.uniqueID
                     + " expected=" + map.uniqueID + " holder=" + thing.holdingOwner + " placed=" + placed

@@ -23,6 +23,20 @@ namespace LihuatLib.StarPaths
         public float penetration;
         public float advancedIncoming = 1f, specializedIncoming = 1f;
         public bool guaranteedHit;
+
+        // Mechanism-first combat effects (event-driven, zero per-tick polling)
+        public float sunderDomain;
+        public float executeThreshold;
+        public float executeBonus;
+        public int echoEveryHits;
+        public float echoFraction;
+        public float partDamageCap;
+        public float counterPulseDamage;
+        public int counterPulseCooldownTicks;
+        public int phaseDodgeCooldownTicks;
+        public int firstStrikeStunTicks;
+        public float firstStrikeBonus;
+
         public List<StarPathStat> stats = new List<StarPathStat>();
     }
 
@@ -35,6 +49,9 @@ namespace LihuatLib.StarPaths
     public sealed class StarPathNodeDef : Def
     {
         public string titleKey, descriptionKey;
+        public string branchKey;
+        public string exclusiveGroup;
+        public bool keystone;
         public int column, row;
         public List<StarPathRequirement> requirements = new List<StarPathRequirement>();
         public List<StarPathRank> ranks = new List<StarPathRank>();
@@ -70,6 +87,7 @@ namespace LihuatLib.StarPaths
 
     public sealed class StarPathTreeDef : Def
     {
+        public int saveRevision;
         public List<StarPathNodeDef> nodes = new List<StarPathNodeDef>();
 
         public override IEnumerable<string> ConfigErrors()

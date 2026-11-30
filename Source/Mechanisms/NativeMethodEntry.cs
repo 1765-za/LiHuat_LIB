@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using LihuatLib.Integrations;
 
 namespace LihuatLib.Mechanisms
 {
@@ -14,15 +15,19 @@ namespace LihuatLib.Mechanisms
         {
             NativeRuntime.Validate(original);
             this.original = original;
-            canonical = original.GetMethodBody()?.GetILAsByteArray() ?? throw new InvalidOperationException("Missing metadata IL: " + original);
+            canonical = NativeRuntime.SourceBody(original)?.GetILAsByteArray() ?? throw new InvalidOperationException("Missing metadata IL: " + original);
         }
 
-        internal void Publish(MethodInfo replacement)
+        internal void Publish(MethodInfo replacement, SharedHarmonyEntry shared = null, HarmonyPublishedBody harmony = null)
         {
             if (registered && NativeRuntime.Status(original).State == NativeIlState.Missing) registered = false;
             bool first = !registered;
             if (first) { NativeRuntime.Register(original, canonical, canonical, replacement); registered = true; }
-            try { NativeRuntime.Publish(original, replacement); }
+            try
+            {
+                if (shared == null) NativeRuntime.Publish(original, replacement);
+                else NativeRuntime.PublishShared(original, replacement, shared, harmony);
+            }
             catch { if (first) Rollback(); throw; }
         }
 

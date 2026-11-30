@@ -52,7 +52,7 @@ namespace LihuatLib.Mechanisms
             found |= ThingListerStorage.Process(map.listerThings, target, remove);
             found |= RegistrationStorage.List(tooltips(map.tooltipGiverList), target, remove);
             found |= RegistrationStorage.List(drawing(map.dynamicDrawManager), target, remove);
-            if (target is Pawn pawn) found |= Pawns(map.mapPawns, pawn, remove);
+            if (target is Pawn pawn) found |= Pawns(map.mapPawns, pawn, remove) | LordRegistrationStorage.Process(map.lordManager, pawn, remove);
             found |= Targets(map.attackTargetsCache, target, remove);
 
             List<Thing>[] cells = grid(map.thingGrid);

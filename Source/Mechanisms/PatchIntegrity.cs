@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using LihuatLib.Integrations;
 
 namespace LihuatLib.Mechanisms
 {
@@ -12,14 +13,12 @@ namespace LihuatLib.Mechanisms
         private static readonly Dictionary<MethodBase, Patch[][]> anchors = new Dictionary<MethodBase, Patch[][]>();
         private static readonly Queue<string> events = new Queue<string>();
         private static readonly Type patchFunctions = typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions");
-        private static readonly MethodInfo update = AccessTools.Method(patchFunctions, "UpdateWrapper");
-        private static readonly MethodInfo reverse = AccessTools.Method(patchFunctions, "ReversePatch");
-        private static readonly MethodInfo detour = AccessTools.Method(typeof(Harmony).Assembly.GetType("HarmonyLib.PatchTools"), "DetourMethod");
-        private static readonly Action<MethodBase, MethodBase> commit =
-            IndependentIl.Clone(detour).CreateDelegate<Action<MethodBase, MethodBase>>();
+        private static readonly MethodInfo update = AccessTools.DeclaredMethod(patchFunctions, "UpdateWrapper", new[] { typeof(MethodBase), typeof(PatchInfo) });
+        private static readonly MethodInfo reverse = AccessTools.DeclaredMethod(patchFunctions, "ReversePatch",
+            new[] { typeof(MethodInfo), typeof(MethodBase), typeof(List<MethodInfo>), typeof(bool) });
+        private static readonly MethodInfo detour = HarmonyBodyPublication.DefaultDetour;
         private static readonly HashSet<MethodBase> integrityEntries = new HashSet<MethodBase>
-        { update, reverse, detour, HarmonyPatchAuthority.ProcessorEntry, HarmonyPatchAuthority.ClassEntry };
-        private static Func<MethodBase, PatchInfo, MethodInfo> rebuild;
+        { update, reverse, detour, HarmonyBodyPublication.Rebuilder, HarmonyPatchAuthority.ProcessorEntry, HarmonyPatchAuthority.ClassEntry };
         public static long Rejected { get; private set; }
         public static long Restored { get; private set; }
         public static long RejectedCopies { get; private set; }
@@ -33,16 +32,21 @@ namespace LihuatLib.Mechanisms
             if (installed) return;
             Integrations.HarmonyCodeWriter.Install();
             Integrations.HarmonyRegistrations.Initialize();
-            DynamicMethod registration = IntegrityEmission.Registration(update, detour,
+            MethodInfo bodyInstall = HarmonyBodyPublication.Installer;
+            DynamicMethod registration = IntegrityEmission.Registration(update, bodyInstall,
                 AccessTools.Method(typeof(PatchIntegrity), nameof(BeforeUpdate)),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(CommitRegistered)));
-            DynamicMethod reverseCopy = IntegrityEmission.Reverse(reverse, detour,
+                AccessTools.Method(typeof(PatchIntegrity), nameof(PrepareRegistered)),
+                AccessTools.Method(typeof(PatchIntegrity), nameof(CommitRegistered)),
+                AccessTools.Method(typeof(PatchIntegrity), nameof(AfterUpdate)));
+            DynamicMethod reverseCopy = IntegrityEmission.Reverse(reverse, bodyInstall,
                 AccessTools.Method(typeof(PatchIntegrity), nameof(BeforeReverse)),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(CommitRegistered)));
+                AccessTools.Method(typeof(PatchIntegrity), nameof(CommitReverse)));
             DynamicMethod direct = IndependentIl.Guard(detour, IndependentIl.Clone(detour),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(AllowDetour)), new[] { 0 });
-            rebuild = (Func<MethodBase, PatchInfo, MethodInfo>)IndependentIl.Compile(registration);
-            NativeIlGuards.InstallControls(new[] { update, reverse, detour }, new[] { registration, reverseCopy, direct });
+                AccessTools.Method(typeof(PatchIntegrity), nameof(AllowDetour)), new[] { 0, 1 });
+            MethodInfo rebuild = HarmonyBodyPublication.Rebuilder;
+            DynamicMethod republish = IndependentIl.Guard(rebuild, IndependentIl.Clone(rebuild),
+                AccessTools.Method(typeof(HarmonyPatchOwnership), nameof(HarmonyPatchOwnership.AllowRebuild)), new[] { 0 });
+            NativeIlGuards.InstallControls(new[] { update, reverse, detour, rebuild }, new[] { registration, reverseCopy, direct, republish });
             Integrations.HarmonySourceBody.Install();
             if (Configuration.HighMechanismPolicy.NativeProtection) HarmonyPatchAuthority.Install();
             installed = true;
@@ -61,48 +65,80 @@ namespace LihuatLib.Mechanisms
         internal static void RefreshExisting(MethodBase original)
         {
             original = Integrations.HarmonyRegistrations.TargetView(original);
-            HarmonyLib.Patches info = Harmony.GetPatchInfo(original);
-            if (info == null) return;
-            rebuild(original, new PatchInfo
-            {
-                prefixes = info.Prefixes.ToArray(), postfixes = info.Postfixes.ToArray(),
-                transpilers = info.Transpilers.ToArray(), finalizers = info.Finalizers.ToArray(),
-                innerprefixes = info.InnerPrefixes.ToArray(), innerpostfixes = info.InnerPostfixes.ToArray(), innerfinalizers = info.InnerFinalizers.ToArray()
-            });
+            if (Harmony.GetPatchInfo(original) != null) HarmonyBodyPublication.Rebuild(original);
+        }
+
+        internal static void RegisterInfrastructure(Assembly assembly)
+        {
+            if (!installed || !Configuration.HighMechanismPolicy.NativeProtection) return;
+            foreach (MethodBase method in Harmony.GetAllPatchedMethods().Where(method => method.Module.Assembly == assembly).ToArray())
+                RefreshExisting(method);
         }
 
         private static bool ProtectedDestination(MethodBase method) => method != null
             && (GeneratedIntegrity.Owns(method) || integrityEntries.Contains(MethodIdentity.Declaration(method))
                 || anchors.ContainsKey(MethodIdentity.Declaration(method)) || NativeIlGuards.Contains(method));
 
-        private static bool BeforeReverse(HarmonyMethod standin, MethodBase original, ref MethodInfo __result)
+        private static bool BeforeReverse(MethodInfo standin, MethodBase original, ref MethodInfo __result)
         {
             if (!Configuration.HighMechanismPolicy.NativeProtection) return true;
-            if (!ProtectedDestination(standin?.method)) return true;
+            if (!ProtectedDestination(standin)) return true;
             RejectedCopies++;
-            __result = standin.method;
+            __result = standin;
             return false;
         }
 
-        private static bool AllowDetour(MethodBase method)
+        private static bool AllowDetour(MethodBase method, MethodBase replacement)
         {
             if (!Configuration.HighMechanismPolicy.NativeProtection) return true;
-            if (!ProtectedDestination(method)) return true;
+            if (!ProtectedDestination(method) || HarmonyBodyPublication.AuthorizedDefault(method, replacement)) return true;
             RejectedDetours++;
             return false;
         }
 
-        private static void CommitRegistered(MethodBase method, MethodBase replacement)
+        private static MethodInfo PrepareRegistered(MethodInfo replacement, MethodBase method, PatchInfo info, out bool release)
         {
-            ExecutableWriteProtection.Run(() => {
-                if (!NativeIlGuards.Commit(method, replacement)) commit(method, replacement);
-            });
-            if (Dispatching.NativeDispatcher.GenericControl(method) != null)
-            { WrapperCommitted?.Invoke(MethodIdentity.Declaration(method)); return; }
-            if (ProtectedDestination(method))
+            release = Configuration.HighMechanismPolicy.NativeProtection && GeneratedIntegrity.Owns(method)
+                && info.prefixes.Length + info.postfixes.Length + info.transpilers.Length + info.finalizers.Length
+                    + info.innerprefixes.Length + info.innerpostfixes.Length + info.innerfinalizers.Length == 0;
+            if (!release) PatchProvenance.Record(replacement, method);
+            return replacement;
+        }
+
+        private static MethodInfo CommitRegistered(MethodBase method, MethodInfo replacement, object body, ref bool keepPin,
+            MethodInfo source, bool release)
+        {
+            if (release)
+            {
+                ExecutableWriteProtection.Run(() => HarmonyPatchOwnership.Release(method));
+                keepPin = true;
+                return null;
+            }
+            if (NativeIlGuards.PublishHarmony(method, source, body, out replacement)) keepPin = true;
+            else HarmonyBodyPublication.Install(method, replacement, body, ref keepPin, ProtectedDestination(method));
+            return replacement;
+        }
+
+        private static void CommitReverse(MethodBase method, MethodInfo replacement, object body, ref bool keepPin, MethodInfo source)
+        {
+            if (!ReferenceEquals(replacement, source)) HarmonyBodyPublication.InstallGuardedReverse(method, replacement, ref keepPin);
+            else HarmonyBodyPublication.Install(method, replacement, body, ref keepPin, ProtectedDestination(method));
+            TrackPublication(method, replacement);
+        }
+
+        private static void AfterUpdate(MethodBase method, PatchInfo info, MethodInfo replacement)
+        {
+            HarmonyRegistrations.Published(method, info);
+            TrackPublication(method, replacement);
+        }
+
+        private static void TrackPublication(MethodBase method, MethodInfo replacement)
+        {
+            if (Dispatching.NativeDispatcher.GenericControl(method) == null && ProtectedDestination(method))
             {
                 ExecutableWriteProtection.Track(RuntimeMethodAddress.Get(method));
-                ExecutableWriteProtection.Track(RuntimeMethodAddress.Get(replacement));
+                if (replacement != null && !Equals(method, replacement))
+                    ExecutableWriteProtection.Track(RuntimeMethodAddress.Get(replacement));
             }
             WrapperCommitted?.Invoke(MethodIdentity.Declaration(method));
         }
@@ -122,15 +158,6 @@ namespace LihuatLib.Mechanisms
                 return false;
             }
             BeforeRebuild(original, patchInfo);
-            if (GeneratedIntegrity.Owns(original)
-                && patchInfo.prefixes.Length + patchInfo.postfixes.Length + patchInfo.transpilers.Length + patchInfo.finalizers.Length
-                    + patchInfo.innerprefixes.Length + patchInfo.innerpostfixes.Length + patchInfo.innerfinalizers.Length == 0)
-            {
-                ExecutableWriteProtection.Run(() => Integrations.HarmonyPatchOwnership.Release(original));
-                Integrations.HarmonyRegistrations.Published(original, patchInfo);
-                result = original as MethodInfo;
-                return false;
-            }
             WrapperPreparing?.Invoke(MethodIdentity.Declaration(original), patchInfo);
             return true;
         }

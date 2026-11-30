@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using LihuatLib.Integrations;
 
 namespace LihuatLib.Mechanisms
 {
@@ -16,14 +17,14 @@ namespace LihuatLib.Mechanisms
         internal ProtectionMethodEntry(MethodBase original)
         { native = new NativeMethodEntry(original); }
 
-        internal void Publish(MethodInfo method)
+        internal void Publish(MethodInfo method, SharedHarmonyEntry shared = null, HarmonyPublishedBody harmony = null)
         {
             ExecutableWriteProtection.Run(() =>
             {
                 if (!NativeRuntime.TryInitialize()) throw new InvalidOperationException(NativeRuntime.Failure);
                 try
                 {
-                    native.Publish(method);
+                    native.Publish(method, shared, harmony);
                     if (!native.Intact) throw new InvalidOperationException("Native entry publication did not remain intact.");
                     Route = ProtectionRoute.Native;
                     Failure = null;

@@ -101,8 +101,10 @@ namespace LihuatLib.Mechanisms
                     original.ReturnType, Parameters(original), original.Module, true) { InitLocals = body.InitLocals };
                 methods.Add(key, method);
                 HashSet<string> selectedNames = graph == 1 ? terminalNames : graph == 3 ? spawnNames : graph == 4 ? transferNames : behaviorNames;
-                Func<MethodInfo, bool, MethodInfo> resolver = graph == 0 ? null : new Func<MethodInfo, bool, MethodInfo>((called, virtualCall) =>
+                Func<MethodInfo, bool, MethodInfo> resolver = new Func<MethodInfo, bool, MethodInfo>((called, virtualCall) =>
                 {
+                    if (PawnGenerationCallbacks.Replacement(called) is MethodInfo callback) return callback;
+                    if (graph == 0) return called;
                     if (called.DeclaringType == typeof(LongEventHandler) && called.Name == nameof(LongEventHandler.ExecuteWhenFinished))
                         return AccessTools.Method(typeof(DeferredCallbacks), nameof(DeferredCallbacks.Enqueue));
                     if (graph == 1 && DeathPlacementGraph.StartsAt(original, called)) return Clone(called, 6);

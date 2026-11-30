@@ -14,6 +14,9 @@ namespace LihuatLib.AstralArts
                 case AstralSpellKind.Warp:
                     Presentation.AstralSpellEffects.Depart(caster);
                     caster.Position = target.Cell; caster.Notify_Teleported(); caster.stances.CancelBusyStanceHard();
+                    Domains.DomainAPI.NotifyMoved(caster);
+                    if (entry.SkillEffects.WarpResetsBolt)
+                        entry.Spells.Reset(DefDatabase<AstralSpellDef>.GetNamedSilentFail("Lihuat_AstralBolt"));
                     break;
                 case AstralSpellKind.Haste:
                 case AstralSpellKind.Bastion:

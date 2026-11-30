@@ -11,13 +11,14 @@ namespace LihuatLib.Core
             LihuatGame game = LihuatGame.Current;
             float astral = LibraryCapabilities.Has(LibraryCapability.AstralArts) ? game?.AstralArts.DamageReduction(pawn) ?? 0f : 0f;
             float starPath = LibraryCapabilities.Has(LibraryCapability.StarPaths) ? game?.StarPaths.InjuryReduction(pawn, injury) ?? 0f : 0f;
+            float partCap = LibraryCapabilities.Has(LibraryCapability.StarPaths) ? game?.StarPaths.PartDamageCap(pawn) ?? 0f : 0f;
             bool prepared = game?.DamagePreparation.DirectInjury(pawn, injury, evidence) == true;
-            if (!prepared && astral <= 0f && starPath <= 0f) return null;
+            if (!prepared && astral <= 0f && starPath <= 0f && partCap <= 0f) return null;
             var scope = new InjuryAdmission(injury);
             try
             {
                 AstralArts.AstralCombat.Incoming(injury, astral);
-                StarPaths.StarPathCombat.Incoming(injury, starPath);
+                StarPaths.StarPathCombat.Incoming(pawn, injury, starPath, partCap);
                 return scope;
             }
             catch { scope.Dispose(); throw; }

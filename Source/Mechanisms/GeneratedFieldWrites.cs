@@ -16,6 +16,7 @@ namespace LihuatLib.Mechanisms
         private static readonly List<FieldInfo> fields = new();
         private static readonly Dictionary<(FieldInfo, bool), DynamicMethod> accessors = new();
         internal static DynamicMethod Reference(FieldInfo field) => Accessor(field, true);
+        internal static DynamicMethod Write(FieldInfo field) => Accessor(field, false);
         internal static FieldInfo ReferenceField(MethodInfo method)
         {
             lock (sync)
@@ -100,13 +101,15 @@ namespace LihuatLib.Mechanisms
         private static void RequireAddress(int slot, object target)
         {
             FieldInfo field = Field(slot);
-            if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)) return;
+            if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
+                && FieldWriteProtection.AllowsAddress(field, target)) return;
             Denied(field);
         }
         private static bool NeedsSaveCopy(int slot, object target)
         {
             FieldInfo field = Field(slot);
-            if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)) return false;
+            if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
+                && FieldWriteProtection.AllowsAddress(field, target)) return false;
             if (Scribe.mode == LoadSaveMode.Saving) return true;
             Denied(field);
             return false;

@@ -54,13 +54,15 @@ namespace LihuatLib.Mechanisms
             Initialize();
             method = GenericMethodIdentity.Definition(method);
             bool first = !sources.ContainsKey(method);
-            if (first && !sources.TryAdd(method, method.GetMethodBody() ?? throw new InvalidOperationException("Missing generic definition: " + method)))
+            if (first && !sources.TryAdd(method, NativeRuntime.SourceBody(method) ?? throw new InvalidOperationException("Missing generic definition: " + method)))
                 throw new InvalidOperationException("Generic definition is already published: " + method);
             byte[] old = previous == null ? sources[method].GetILAsByteArray() : Code(previous);
             byte[] next = Code(body);
             bool registered = false, attempted = false;
+            MethodBase providerOwner = null;
             try
             {
+                if (first) providerOwner = Integrations.HarmonyPatchOwnership.DetachProvider(method);
                 RuntimeBodyBoundary.Track(method);
                 Register(method, next, old);
                 registered = true; attempted = true;
@@ -81,6 +83,7 @@ namespace LihuatLib.Mechanisms
                     {
                         if (registered) Release(method);
                         else { sources.TryRemove(method, out _); RuntimeBodyBoundary.Release(method); }
+                        if (providerOwner != null) Integrations.HarmonyBodyPublication.Rebuild(providerOwner);
                     }
                     else Register(method, old, null);
                 }

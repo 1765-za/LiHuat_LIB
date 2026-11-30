@@ -11,10 +11,10 @@ namespace LihuatLib.Integrations
         internal static void InstallFor(Assembly assembly)
         {
             Type platform = assembly.GetType("MonoMod.Core.Platforms.PlatformTriple", true);
-            Type[] signature = { typeof(IntPtr), typeof(IntPtr), typeof(int), typeof(IntPtr) };
-            foreach (string name in new[] { "CreateNativeDetour", "CreateSimpleDetour" })
-                NativeIlGuards.Guard(AccessTools.Method(platform, name, signature),
-                    AccessTools.Method(typeof(HarmonyNativeDetourBoundary), nameof(RequireEntry)), 1, 4);
+            MethodInfo gate = AccessTools.DeclaredMethod(typeof(HarmonyNativeDetourBoundary), nameof(RequireEntry));
+            foreach (MethodInfo method in AccessTools.GetDeclaredMethods(platform))
+                if (method.Name == "CreateNativeDetour" || method.Name == "CreateSimpleDetour")
+                    NativeIlGuards.Guard(method, gate, 1, method.GetParameters().Length);
         }
 
         private static void RequireEntry(IntPtr address, IntPtr writable)

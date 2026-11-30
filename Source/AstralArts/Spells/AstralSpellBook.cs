@@ -28,6 +28,10 @@ namespace LihuatLib.AstralArts
             { value = new AstralSpellCooldown { Spell = spell }; cooldowns.Add(value); bySpell.Add(spell, value); }
             value.Until = checked(now + (int)Math.Ceiling(seconds * 60f));
         }
+        internal void Reset(AstralSpellDef spell)
+        {
+            if (spell != null && bySpell.TryGetValue(spell, out var value)) value.Until = 0;
+        }
         public void ExposeData()
         {
             Scribe_Collections.Look(ref cooldowns, "cooldowns", LookMode.Deep);

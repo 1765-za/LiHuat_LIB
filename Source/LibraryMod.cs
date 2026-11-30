@@ -15,6 +15,7 @@ namespace LihuatLib
             Core.LibraryCapabilities.Enable(Core.LibraryCapability.IlDispatch | Core.LibraryCapability.RuntimeIl);
             instance = this;
             Mechanics = GetSettings<MechanismSettings>();
+            Loading.LoadingDiagnostics.Open(LoadedModManager.RunningModsListForReading, Mechanics.MilitaryMode);
             if (Mechanics.MilitaryMode) Mechanics.Apply(GameplayMechanic.All);
             HighMechanismPolicy.Initialize(Mechanics.DisabledHighMechanisms);
             Mechanisms.NativeEntryBackend.Initialize();

@@ -15,6 +15,7 @@ namespace LihuatLib
             Core.ConsumerAssemblyRegistration.Initialize(LoadedModManager.RunningModsListForReading);
             Mechanisms.LibraryFeatureInstaller.Install();
             Patches.LibraryPatchInstaller.Install();
+            Loading.LoadingDiagnostics.Ready();
             Log.Message("[LihuatLib.Protection] startup native=" + Mechanisms.NativeIlGuards.NativeCount
                 + " managed=" + Mechanisms.NativeIlGuards.ManagedCount
                 + (Mechanisms.NativeIlGuards.ManagedCount > 0 ? " reason=" + Mechanisms.NativeIlGuards.LastFailure : ""));

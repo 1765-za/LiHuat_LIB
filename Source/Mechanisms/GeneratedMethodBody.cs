@@ -20,6 +20,7 @@ namespace LihuatLib.Mechanisms
             }
         }
         private static readonly ConditionalWeakTable<MethodInfo, Body> bodies = new();
+        private static readonly Type intrinsic = typeof(object).Assembly.GetType("System.Runtime.CompilerServices.IntrinsicAttribute", true);
         internal static DynamicMethod For(MethodInfo source) => bodies.GetValue(MethodIdentity.Declaration(source), method => new Body(method)).Method;
         internal static void Invalidate() => bodies.Clear();
 
@@ -27,6 +28,12 @@ namespace LihuatLib.Mechanisms
         {
             source = MethodIdentity.Declaration(source);
             if (methods.TryGetValue(source, out var existing)) return existing;
+            if (source.Module.Assembly == typeof(object).Assembly && source.IsDefined(intrinsic, false))
+            {
+                DynamicMethod call = IntrinsicCall(source);
+                methods.Add(source, call);
+                return call;
+            }
             MethodBody body = NativeRuntime.SourceBody(source);
             if (body == null && UnsafeFieldMetadata.Resolve(source) is FieldInfo field)
             {
@@ -50,6 +57,17 @@ namespace LihuatLib.Mechanisms
                     && !called.ContainsGenericParameters && (called.GetMethodBody() != null || UnsafeFieldMetadata.Resolve(called) != null)
                         ? Clone(called, assembly, methods) : called,
                 GeneratedFieldWrites.Rewrite)) throw new InvalidOperationException("Generated body protection failed: " + reason);
+            return result;
+        }
+
+        private static DynamicMethod IntrinsicCall(MethodInfo source)
+        {
+            // Intrinsic IL may be a throwing placeholder; only the declared call retains the JIT semantics.
+            DynamicMethod result = IndependentIl.New(source);
+            ILGenerator il = result.GetILGenerator();
+            for (short i = 0; i < IndependentIl.Parameters(source).Length; i++) il.Emit(OpCodes.Ldarg, i);
+            if (!GeneratedFieldWrites.Rewrite(il, OpCodes.Call, source)) il.Emit(OpCodes.Call, source);
+            il.Emit(OpCodes.Ret);
             return result;
         }
     }

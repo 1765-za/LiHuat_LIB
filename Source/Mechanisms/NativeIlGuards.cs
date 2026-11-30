@@ -5,6 +5,7 @@ using System.Reflection.Emit;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
+using LihuatLib.Integrations;
 
 namespace LihuatLib.Mechanisms
 {
@@ -17,12 +18,19 @@ namespace LihuatLib.Mechanisms
             internal readonly IlBoundaryPipeline Pipeline;
             internal readonly List<Delegate> Roots = new List<Delegate>();
             internal DynamicMethod Current;
+            internal SharedHarmonyEntry Shared;
             internal Entry(MethodBase original, IlBoundaryPipeline pipeline)
             { Original = original; Publisher = new ProtectionMethodEntry(original); Pipeline = pipeline; }
-            internal void Publish(DynamicMethod method)
+            internal DynamicMethod Compose()
             {
-                Roots.Add(IndependentIl.Compile(method));
-                Publisher.Publish(method);
+                DynamicMethod call = Pipeline.Compose();
+                return Shared == null ? call : Shared.Bind(call);
+            }
+            internal void Publish(DynamicMethod method, SharedHarmonyEntry shared = null, HarmonyPublishedBody harmony = null)
+            {
+                Delegate root = ReferenceEquals(Current, method) ? null : IndependentIl.Compile(method);
+                Publisher.Publish(method, shared, harmony);
+                if (root != null) Roots.Add(root);
                 Current = method;
                 ExecutableWriteProtection.Track(RuntimeMethodAddress.Get(Original));
                 ExecutableWriteProtection.Track(RuntimeMethodAddress.Get(method));
@@ -76,19 +84,22 @@ namespace LihuatLib.Mechanisms
                 prepared[i] = new Entry(originals[i], null);
                 prepared[i].Roots.Add(IndependentIl.Compile(replacements[i]));
             }
-            int published = 0;
-            try
+            lock (HarmonyBodyPublication.ProtocolLock)
             {
-                for (; published < originals.Length; published++)
+                int published = 0;
+                try
                 {
-                    prepared[published].Publish(replacements[published]);
-                    entries.Add(originals[published], prepared[published]);
+                    for (; published < originals.Length; published++)
+                    {
+                        prepared[published].Publish(replacements[published]);
+                        entries.Add(originals[published], prepared[published]);
+                    }
                 }
-            }
-            catch
-            {
-                for (int i = published - 1; i >= 0; i--) { entries.Remove(originals[i]); prepared[i].Publisher.Rollback(); }
-                throw;
+                catch
+                {
+                    for (int i = published - 1; i >= 0; i--) { entries.Remove(originals[i]); prepared[i].Publisher.Rollback(); }
+                    throw;
+                }
             }
         }
 
@@ -209,9 +220,7 @@ namespace LihuatLib.Mechanisms
             original = Definition(original);
             if (entries.ContainsKey(original)) return;
             var pipeline = new IlBoundaryPipeline(IndependentIl.Clone(original));
-            var entry = new Entry(original, pipeline);
-            try { entry.Publish(pipeline.Compose()); entries.Add(original, entry); PatchIntegrity.RefreshExisting(original); }
-            catch { entries.Remove(original); entry.Publisher.Rollback(); throw; }
+            PublishEntry(new Entry(original, pipeline));
         }
 
         internal static void RegisterLayer(MethodBase original, string id, int order, Func<MethodInfo, DynamicMethod> decorate, bool bypassDeveloper)
@@ -226,7 +235,7 @@ namespace LihuatLib.Mechanisms
                 if (existing.Pipeline == null) throw new InvalidOperationException("An exclusive control cannot accept gameplay transforms: " + original);
                 DynamicMethod previous = existing.Current;
                 existing.Pipeline.Add(id, order, decorate, bypassDeveloper);
-                try { existing.Publish(existing.Pipeline.Compose()); }
+                try { existing.Publish(existing.Compose()); }
                 catch
                 {
                     existing.Pipeline.Remove(id);
@@ -237,9 +246,26 @@ namespace LihuatLib.Mechanisms
             }
             var pipeline = new IlBoundaryPipeline(Dispatching.NativeDispatcher.Source(original));
             pipeline.Add(id, order, decorate, bypassDeveloper);
-            var entry = new Entry(original, pipeline);
-            try { entry.Publish(pipeline.Compose()); entries.Add(original, entry); PatchIntegrity.RefreshExisting(original); }
-            catch { entries.Remove(original); entry.Publisher.Rollback(); throw; }
+            PublishEntry(new Entry(original, pipeline));
+        }
+
+        private static void PublishEntry(Entry entry)
+        {
+            lock (HarmonyBodyPublication.ProtocolLock)
+            {
+                try
+                {
+                    entry.Publish(entry.Compose());
+                    entries.Add(entry.Original, entry);
+                    PatchIntegrity.RefreshExisting(entry.Original);
+                }
+                catch
+                {
+                    entries.Remove(entry.Original);
+                    entry.Publisher.Rollback();
+                    throw;
+                }
+            }
         }
 
         internal static void RefreshBody(MethodBase original)
@@ -250,8 +276,8 @@ namespace LihuatLib.Mechanisms
                 throw new InvalidOperationException("No composable native entry: " + original);
             if (Integrations.HarmonyRegistrations.ReadPatches(original) != null) { PatchIntegrity.RefreshExisting(original); return; }
             MethodInfo previous = entry.Pipeline.Source;
-            entry.Pipeline.Source = Dispatching.NativeDispatcher.Source(original);
-            try { entry.Publish(entry.Pipeline.Compose()); }
+            entry.Pipeline.Source = entry.Shared?.Continuation ?? Dispatching.NativeDispatcher.Source(original);
+            try { entry.Publish(entry.Compose()); }
             catch { entry.Pipeline.Source = previous; throw; }
         }
 
@@ -264,7 +290,7 @@ namespace LihuatLib.Mechanisms
             if (layer == null) return false;
             DynamicMethod previous = entry.Current;
             entry.Pipeline.Remove(id);
-            try { entry.Publish(entry.Pipeline.Compose()); }
+            try { entry.Publish(entry.Compose()); }
             catch
             {
                 entry.Pipeline.Add(layer.Id, layer.Order, layer.Build, layer.BypassDeveloper);
@@ -281,26 +307,40 @@ namespace LihuatLib.Mechanisms
             if (!entries.TryGetValue(original, out Entry entry)) return;
             if (entry.Pipeline == null || entry.Pipeline.Count != 0)
                 throw new InvalidOperationException("Cannot release an entry with active protection layers.");
-            entry.Publisher.Rollback();
-            entries.Remove(original);
+            lock (HarmonyBodyPublication.ProtocolLock)
+            {
+                entries.Remove(original);
+                try { entry.Publisher.Rollback(); }
+                catch
+                {
+                    if (NativeRuntime.Status(original).State != NativeIlState.Missing) entries.Add(original, entry);
+                    throw;
+                }
+            }
         }
 
-        internal static MethodInfo Wrap(MethodInfo replacement, MethodBase original)
+        internal static bool PublishHarmony(MethodBase original, MethodInfo source, object definition, out MethodInfo replacement)
         {
-            PatchProvenance.Record(replacement, original);
-            if (replacement == null || original == null || !entries.TryGetValue(Key(original), out Entry entry)) return replacement;
-            if (entry.Pipeline == null) return entry.Current;
-            MethodInfo previous = entry.Pipeline.Source;
-            entry.Pipeline.Source = replacement;
-            try { return entry.Pipeline.Compose(); }
-            catch { entry.Pipeline.Source = previous; throw; }
-        }
-
-        internal static bool Commit(MethodBase original, MethodBase replacement)
-        {
+            replacement = source;
             if (Dispatching.NativeDispatcher.GenericControl(original) != null) return true;
             if (!entries.TryGetValue(Key(original), out Entry entry)) return false;
-            if (entry.Pipeline != null) entry.Publish((DynamicMethod)replacement);
+            if (entry.Pipeline == null) { replacement = entry.Current; return true; }
+            if (entry.Original is MethodInfo target && (entry.Shared != null || HarmonyForwarder.ReturnsTo(source, target)))
+            {
+                // A forwarding handle invokes the public entry. Harmony's supplied body belongs at that entry.
+                var harmony = new HarmonyPublishedBody(target, source, definition);
+                SharedHarmonyEntry shared = entry.Shared ?? new SharedHarmonyEntry(target);
+                DynamicMethod call = entry.Shared != null ? entry.Current : shared.Bind(entry.Pipeline.Compose(shared.Continuation));
+                entry.Publish(call, shared, harmony);
+                entry.Shared = shared;
+                entry.Pipeline.Source = shared.Continuation;
+            }
+            else
+            {
+                entry.Publish(entry.Pipeline.Compose(source));
+                entry.Pipeline.Source = source;
+            }
+            replacement = entry.Current;
             return true;
         }
     }

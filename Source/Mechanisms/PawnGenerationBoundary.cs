@@ -28,6 +28,9 @@ namespace LihuatLib.Mechanisms
             MethodInfo incident = AccessTools.Method(typeof(IncidentWorker), nameof(IncidentWorker.TryExecute));
             NativeIlGuards.RegisterTransform(incident, typeof(PawnGenerationBoundary).FullName, NativeIlGuards.ScopeOrder,
                 body => CatchCancellation(incident, body));
+            MethodInfo leader = AccessTools.Method(typeof(Faction), nameof(Faction.TryGenerateNewLeader));
+            NativeIlGuards.RegisterTransform(leader, typeof(PawnGenerationBoundary).FullName, NativeIlGuards.ScopeOrder,
+                body => CatchCancellation(leader, body, false));
             FieldWriteProtection.Register(AccessTools.Method(typeof(PawnAdmissionWrites), nameof(PawnAdmissionWrites.Allows)));
         }
 
@@ -40,7 +43,7 @@ namespace LihuatLib.Mechanisms
         }
         private static void Cancelled() => CancelledIncidents++;
 
-        private static DynamicMethod CatchCancellation(MethodInfo original, MethodInfo continuation)
+        private static DynamicMethod CatchCancellation(MethodInfo original, MethodInfo continuation, bool countIncident = true)
         {
             DynamicMethod wrapper = IndependentIl.New(original);
             wrapper.InitLocals = true;
@@ -52,7 +55,7 @@ namespace LihuatLib.Mechanisms
             il.Emit(OpCodes.Stloc, result);
             il.BeginCatchBlock(typeof(RegenerationDeniedException));
             il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Call, GeneratedIntegrity.Create(AccessTools.Method(typeof(PawnGenerationBoundary), nameof(Cancelled))));
+            if (countIncident) il.Emit(OpCodes.Call, GeneratedIntegrity.Create(AccessTools.Method(typeof(PawnGenerationBoundary), nameof(Cancelled))));
             il.EndExceptionBlock();
             il.Emit(OpCodes.Ldloc, result);
             il.Emit(OpCodes.Ret);
