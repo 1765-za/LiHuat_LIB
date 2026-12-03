@@ -21,6 +21,7 @@ struct Session {
 SRWLOCK gate = SRWLOCK_INIT;
 std::unordered_map<uint64_t, std::unique_ptr<Session>> sessions;
 std::atomic<uint64_t> unrestrictedSession{0};
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
 uint64_t nextSession = 0, nextTicket = 0;
 lihuat::NativeWriteSnapshot writeSnapshot;
 struct Shared { Shared() { AcquireSRWLockShared(&gate); } ~Shared() { ReleaseSRWLockShared(&gate); } };
@@ -28,6 +29,9 @@ struct Exclusive { Exclusive() { AcquireSRWLockExclusive(&gate); } ~Exclusive() 
 Session* Find(uint64_t id) {
     auto found = sessions.find(id);
     return found == sessions.end() ? nullptr : found->second.get();
+}
+bool Unrestricted(uint64_t session) {
+    return session && unrestrictedSession.load(std::memory_order_acquire) == session;
 }
 bool Recovering(const Session& state, uint64_t subject) {
     if (!subject || state.permits.empty()) return false;
@@ -93,9 +97,12 @@ API int __cdecl LihuatNative_AdmissionPublish(uint64_t authority, uint64_t sessi
     if (!state->blocked) unrestrictedSession.store(session, std::memory_order_release);
     return 1;
 }
+// The managed caller suppresses the GC transition for this atomic read.
+API int __cdecl LihuatNative_AdmissionUnrestricted(uint64_t session) {
+    return Unrestricted(session) ? 1 : 0;
+}
 API int __cdecl LihuatNative_AdmissionCheck(uint64_t session, uint64_t subject, int operation) {
-    if (session && operation >= 0 && operation <= 2
-        && unrestrictedSession.load(std::memory_order_acquire) == session) return 1;
+    if (operation >= 0 && operation <= 2 && Unrestricted(session)) return 1;
     Shared lock;
     Session* state = Find(session);
     if (!state) return 0;

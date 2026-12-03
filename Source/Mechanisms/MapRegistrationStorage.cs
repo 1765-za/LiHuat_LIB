@@ -64,8 +64,11 @@ namespace LihuatLib.Mechanisms
                     found |= RegistrationStorage.List(cells[z * width + x], target, remove);
 
             // Displaced things can remain in old regions, including invalid regions awaiting regeneration.
+            Region previous = null;
             foreach (Region region in regionCells)
             {
+                if (ReferenceEquals(region, previous)) continue;
+                previous = region;
                 if (region == null || !visited.Add(region)) continue;
                 ListerThings lister = regionLister(region);
                 if (ThingListerStorage.ContainsByDefinition(lister, target))

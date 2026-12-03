@@ -134,6 +134,8 @@ namespace LihuatLib.Domains
             PlanetTile generationTile = PlanetTile.Invalid;
             if (profile.HasShell && !DomainLocation.TryResolve(entryMap, out generationTile)) return null;
             IntVec3 entryAnchor = owner.Position;
+            IntVec3 captureCenter = request.CaptureCenter ?? entryAnchor;
+            if (!captureCenter.InBounds(entryMap)) return null;
             area.Owner = owner; area.ProviderId = request.ProviderId; area.Pressure = request.Pressure;
             area.Profile = profile; area.Size = request.Size; area.Stability = request.Stability ?? profile.stability; area.Center = owner.Position;
             area.ShellCapacity = request.ShellCapacity;
@@ -147,9 +149,9 @@ namespace LihuatLib.Domains
             area.CreatedAt = Find.TickManager.TicksGame;
             area.EntryCommitted = false;
             if (!area.Enclosed) return OpenSurface(area, existing, entryMap);
-            CellRect captureCells = CellRect.CenteredOn(entryAnchor, (int)Math.Ceiling(request.CaptureRadius) + 1).ClipInsideMap(entryMap);
+            CellRect captureCells = CellRect.CenteredOn(captureCenter, (int)Math.Ceiling(request.CaptureRadius) + 1).ClipInsideMap(entryMap);
             MapCellRegistration.Reconcile(entryMap, captureCells);
-            HashSet<Pawn> captured = DomainTransit.CaptureArea(entryMap, entryAnchor, request.CaptureRadius);
+            HashSet<Pawn> captured = DomainTransit.CaptureArea(entryMap, captureCenter, request.CaptureRadius);
             var excluded = new List<Pawn>();
             if (request.CaptureFilter != null)
                 captured.RemoveWhere(pawn =>
@@ -186,7 +188,8 @@ namespace LihuatLib.Domains
                 foreach (Pawn pawn in captured) if (!things.Any(thing => ReferenceEquals(thing, pawn))) things.Add(pawn);
                 using (new OperationScope(OperationKind.Transfer))
                 {
-                    DomainEntityTransit.Enter(area, existing?.Areas, entryMap, entryAnchor, request.CaptureRadius, host, translation, transaction, request.EntityCaptureFilter);
+                    DomainEntityTransit.Enter(area, existing?.Areas, entryMap, entryAnchor, captureCenter, request.CaptureRadius,
+                        host, translation, transaction, request.EntityCaptureFilter);
                     foreach (Pawn pawn in excluded)
                     {
                         if (existing?.Members.Contains(pawn) == true || !DomainTransit.HeldBy(pawn, captured)) continue;

@@ -15,7 +15,7 @@ namespace LihuatLib.Mechanisms
         private static readonly HashSet<string> paths = CreatePaths();
         private static readonly ConcurrentDictionary<Assembly, bool> known = new ConcurrentDictionary<Assembly, bool>();
         internal static readonly string PolicyKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Join("\n", paths.OrderBy(path => path, StringComparer.OrdinalIgnoreCase)))));
+            string.Join("\n", paths.Select(path => Path.GetFileName(path).ToUpperInvariant()).OrderBy(name => name, StringComparer.Ordinal)))));
 
         // Platform membership bounds analysis; it does not authorize writes or lifecycle operations.
         internal static bool Contains(Assembly assembly) => known.GetOrAdd(assembly,

@@ -103,14 +103,15 @@ namespace LihuatLib.Mechanisms
                     long start = Stopwatch.GetTimestamp();
                     try
                     {
-                        LifeAnalysisArtifact artifact = cache.Load(key);
-                        if (artifact == null)
+                        byte[] encoded = cache.ReadPreparedPayload(key);
+                        bool fromCache = encoded != null;
+                        if (!fromCache)
                         {
-                            artifact = Analyze(key, snapshots);
+                            LifeAnalysisArtifact artifact = Analyze(key, snapshots);
                             if (artifact == null) break;
                             if (!artifact.Persistable) continue;
+                            encoded = cache.Encode(key, artifact);
                         }
-                        byte[] encoded = cache.Encode(key, artifact);
                         if (encoded == null) { lock (completed) failures++; continue; }
                         var payload = new LifeLoadingPayload(encoded);
                         long size = payload.Size + 256;
@@ -118,7 +119,7 @@ namespace LihuatLib.Mechanisms
                         {
                             workMilliseconds += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                             if (stopped || bytes + size > MaximumBytes || completed.Count >= 32768) break;
-                            completed.Add(key, new Prepared(payload, artifact.Result.FromCache));
+                            completed.Add(key, new Prepared(payload, fromCache));
                             bytes += size; peakBytes = Math.Max(peakBytes, bytes); prepared++;
                         }
                     }

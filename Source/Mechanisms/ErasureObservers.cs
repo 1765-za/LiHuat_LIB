@@ -14,10 +14,12 @@ namespace LihuatLib.Mechanisms
     public static class ErasureObservers
     {
         private sealed class Mark { public int NextScan = -1; }
+        private sealed record StaticPlan(FieldInfo[] Fields, FieldInfo[] PawnIndexes, MethodInfo[] Callbacks);
         private static Game game;
         private static ConditionalWeakTable<Pawn, Mark> victims = new ConditionalWeakTable<Pawn, Mark>();
         private static readonly Dictionary<Type, FieldInfo[]> fields = new Dictionary<Type, FieldInfo[]>();
-        private static readonly Dictionary<Type, FieldInfo[]> staticLinks = new Dictionary<Type, FieldInfo[]>();
+        private static readonly Dictionary<Type, StaticPlan> staticLinks = new Dictionary<Type, StaticPlan>();
+        private static readonly HashSet<Type> installedCallbacks = new HashSet<Type>();
         private static readonly LifeIlReader reader = new LifeIlReader();
         public static long RemovedReferences { get; private set; }
         public static long RemovedListeners { get; private set; }
@@ -57,10 +59,11 @@ namespace LihuatLib.Mechanisms
 
         internal static Pawn UniqueOwner(object value) => ErasureOwnership.Resolve(value);
 
-        private static FieldInfo[] StaticLinks(Type type)
+        private static StaticPlan StaticLinks(Type type)
         {
-            if (staticLinks.TryGetValue(type, out FieldInfo[] result)) return result;
+            if (staticLinks.TryGetValue(type, out StaticPlan result)) return result;
             var found = new HashSet<FieldInfo>();
+            var callbacks = new List<MethodInfo>();
             var pending = new Queue<MethodInfo>(type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly));
             var seen = new HashSet<MethodInfo>();
             while (pending.Count > 0 && seen.Count < 96)
@@ -69,7 +72,7 @@ namespace LihuatLib.Mechanisms
                 if (!seen.Add(method) || method.IsAbstract || method.ContainsGenericParameters) continue;
                 try
                 {
-                    if (method.GetParameters().Any(ErasureCallbackIl.TargetArgument)) ErasureCallbacks.Install(method);
+                    if (method.GetParameters().Any(ErasureCallbackIl.TargetArgument)) callbacks.Add(method);
                     var code = reader.Read(method);
                     if (code == null) { Unreadable++; continue; }
                     foreach (var line in code)
@@ -82,7 +85,8 @@ namespace LihuatLib.Mechanisms
                 catch (Exception) { Unreadable++; }
             }
             if (pending.Count > 0) LimitedScans++;
-            return staticLinks[type] = found.ToArray();
+            return staticLinks[type] = new StaticPlan(found.ToArray(),
+                found.Where(f => ErasureCollectionEntries.IsPawnIndex(f.FieldType)).ToArray(), callbacks.ToArray());
         }
 
         public static void Stop(Pawn pawn)
@@ -95,7 +99,51 @@ namespace LihuatLib.Mechanisms
             int now = Find.TickManager.TicksGame;
             if (now < mark.NextScan) return;
             mark.NextScan = now + 60;
+            List<object> roots = Roots(pawn);
+            ClearRecoveryIndexes(pawn, roots);
             var scan = new Scan(pawn);
+            foreach (object root in roots) scan.DirectCallbacks(root);
+            foreach (object root in roots) scan.Visit(root, 0);
+            if (scan.Limited) LimitedScans++;
+        }
+
+        public static void ClearRecoveryIndexes(Pawn pawn)
+        {
+            LibraryCapabilities.Require(LibraryCapability.Erasure);
+            CurrentGame();
+            if (pawn == null || LihuatGame.Current?.Lifecycle.AllowsErasureObservers(pawn) == false) return;
+            ClearRecoveryIndexes(pawn, Roots(pawn));
+        }
+
+        private static void ClearRecoveryIndexes(Pawn pawn, List<object> roots)
+        {
+            // A large observer graph must not spend the budget for another component's direct Pawn index.
+            var fieldsSeen = new HashSet<FieldInfo>();
+            var indexes = new HashSet<object>(ReferenceIdentity<object>.Instance);
+            foreach (object root in roots)
+            {
+                Type type = root?.GetType();
+                if (!LifeResourceEvidence.IsCustom(type)) continue;
+                foreach (FieldInfo field in Fields(type))
+                    if (ErasureCollectionEntries.IsPawnIndex(field.FieldType)) Remove(field, root);
+                foreach (FieldInfo field in StaticLinks(type).PawnIndexes)
+                    if (fieldsSeen.Add(field)) Remove(field, null);
+            }
+
+            void Remove(FieldInfo field, object owner)
+            {
+                try
+                {
+                    object index = field.GetValue(owner);
+                    if (index != null && indexes.Add(index))
+                        RemovedReferences += ErasureCollectionEntries.RemovePawn(index, field.FieldType, pawn);
+                }
+                catch (Exception) { Unreadable++; }
+            }
+        }
+
+        private static List<object> Roots(Pawn pawn)
+        {
             var roots = new List<object>();
             foreach (ThingComp comp in pawn.AllComps) roots.Add(comp);
             if (pawn.health?.hediffSet != null)
@@ -108,9 +156,7 @@ namespace LihuatLib.Mechanisms
             if (game != null) foreach (GameComponent component in game.components) roots.Add(component);
             if (Find.World != null) foreach (WorldComponent component in Find.World.components) roots.Add(component);
             foreach (Map map in Find.Maps) foreach (MapComponent component in map.components) roots.Add(component);
-            foreach (object root in roots) scan.DirectCallbacks(root);
-            foreach (object root in roots) scan.Visit(root, 0);
-            if (scan.Limited) LimitedScans++;
+            return roots;
         }
 
         private sealed class Scan
@@ -247,7 +293,13 @@ namespace LihuatLib.Mechanisms
                 if (!LifeResourceEvidence.IsCustom(type)) return;
                 if (Bound(value)) ErasureCallbacks.Install(type);
                 foreach (FieldInfo field in Fields(type)) ReadField(field, value, depth);
-                if (statics.Add(type)) foreach (FieldInfo field in StaticLinks(type)) ReadField(field, null, depth);
+                if (statics.Add(type))
+                {
+                    StaticPlan plan = StaticLinks(type);
+                    if (installedCallbacks.Add(type))
+                        foreach (MethodInfo callback in plan.Callbacks) ErasureCallbacks.Install(callback);
+                    foreach (FieldInfo field in plan.Fields) ReadField(field, null, depth);
+                }
             }
 
             private void ReadField(FieldInfo field, object owner, int depth)

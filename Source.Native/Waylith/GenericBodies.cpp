@@ -18,6 +18,7 @@
 #include <cstring>
 
 namespace {
+constexpr size_t CompilationHeadroom = 4;
 struct CodeRange { const void* address; uint32_t length; bool entry = false; };
 struct Body {
     void* owner;
@@ -105,6 +106,7 @@ API int __cdecl LihuatNative_GenericBody(uint64_t authority, void* owner, void* 
             next.compilations = old->second.compilations;
             next.rejected = old->second.rejected;
         } else {
+            next.code.reserve(CompilationHeadroom);
             auto& group = owners[owner];
             try {
                 group.reserve(group.size() + 1);
@@ -225,7 +227,12 @@ API int __cdecl LihuatNative_ProtectMetadata(uint64_t authority, const MetadataB
                 }
             }
             size_t nextCodeCount = 0;
-            for (const auto& entry : nextBodies) nextCodeCount += entry.second.code.size();
+            // Keep the indexed backing storage stable while the first compiler tiers publish code.
+            for (auto& entry : nextBodies) {
+                auto& code = entry.second.code;
+                code.reserve(code.size() + CompilationHeadroom);
+                nextCodeCount += code.size();
+            }
             bodies.swap(nextBodies); owners.swap(nextOwners); codeCount = nextCodeCount;
             IndexWrites();
             active.store(true, std::memory_order_release);
@@ -314,7 +321,7 @@ bool GenericBodyCompiled(void* context, void* method, void* code, uint32_t size)
             body->code.push_back({code, size});
             ++codeCount;
             if (old != body->code.data()) IndexWrites();
-            else { auto previous = writes.Include(code, size); writeSnapshot.Publish(writes); }
+            else writeSnapshot.PublishAddition(writes, code, size);
         }
         ++body->compilations;
         return true;

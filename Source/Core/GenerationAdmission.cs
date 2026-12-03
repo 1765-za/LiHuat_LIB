@@ -39,10 +39,16 @@ namespace LihuatLib.Core
         private ulong Find(Pawn pawn) => pawn != null && identities.TryGetValue(pawn, out Identity value) ? value.Value : 0;
         private ulong Identify(Pawn pawn) => identities.GetValue(pawn,
             _ => new Identity { Value = (ulong)Interlocked.Increment(ref nextIdentity) }).Value;
-        public bool AllowsGeneration => NativeGenerationAdmission.Check(session, 0, 0);
-        public bool AllowsArrival(Pawn pawn) => pawn == null || NativeGenerationAdmission.Check(session, Find(pawn), 1);
-        public bool AllowsRestore(Pawn pawn) => pawn == null || NativeGenerationAdmission.Check(session, Find(pawn), 2);
-        public bool Contains(Pawn pawn) => pawn != null && NativeGenerationAdmission.Check(session, Find(pawn), 3);
+        public bool AllowsGeneration => NativeGenerationAdmission.Unrestricted(session) || NativeGenerationAdmission.Check(session, 0, 0);
+        public bool AllowsArrival(Pawn pawn) => pawn == null || NativeGenerationAdmission.Unrestricted(session)
+            || NativeGenerationAdmission.Check(session, Find(pawn), 1);
+        public bool AllowsRestore(Pawn pawn) => pawn == null || NativeGenerationAdmission.Unrestricted(session)
+            || NativeGenerationAdmission.Check(session, Find(pawn), 2);
+        public bool Contains(Pawn pawn)
+        {
+            ulong subject = Find(pawn);
+            return subject != 0 && NativeGenerationAdmission.Check(session, subject, 3);
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Publish(string owner, bool blocked)

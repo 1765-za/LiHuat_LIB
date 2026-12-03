@@ -7,10 +7,10 @@ namespace LihuatLib.Domains
 {
     internal static class DomainEntityTransit
     {
-        internal static void Enter(DomainArea area, IReadOnlyList<DomainArea> existing, Map entryMap, IntVec3 anchor,
+        internal static void Enter(DomainArea area, IReadOnlyList<DomainArea> existing, Map entryMap, IntVec3 anchor, IntVec3 captureCenter,
             float radius, Map host, IntVec3 translation, DomainRollback transaction, System.Func<DomainEntity, bool> filter)
         {
-            if (existing == null) area.Entities.AddRange(Combat.CombatProxyRegistry.Capture(entryMap, anchor, radius).Where(e => filter == null || filter(e)));
+            if (existing == null) area.Entities.AddRange(Combat.CombatProxyRegistry.Capture(entryMap, captureCenter, radius).Where(e => filter == null || filter(e)));
             var entities = (existing ?? Enumerable.Empty<DomainArea>()).SelectMany(a => a.Entities).Concat(area.Entities).Distinct().ToList();
             foreach (DomainEntity entity in entities)
             {

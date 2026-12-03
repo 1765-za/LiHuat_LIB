@@ -12,14 +12,26 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeAnalysisDiskCache
     {
-        private const int Format = 8;
+        private const int Format = 9;
         private const int MaximumBytes = 8 * 1024 * 1024;
+        private static readonly Module[] platformModules = { typeof(Verse.Pawn).Module, typeof(UnityEngine.Mathf).Module };
+        private static readonly Lazy<string> platformPolicy = new(() => string.Join(":", platformModules
+            .Select(module => LifeAnalysisPlatformImage.Fingerprint(module.FullyQualifiedName))
+            .Append(FileHash(typeof(HarmonyLib.Harmony).Module))));
+
+        private sealed class Bindings
+        {
+            internal readonly Dictionary<Guid, Module> Modules = new();
+            internal readonly Dictionary<string, Assembly> Assemblies = new(StringComparer.Ordinal);
+        }
+
         private readonly LifeCacheStorage storage;
         private readonly ConcurrentDictionary<Guid, Module> modules = new ConcurrentDictionary<Guid, Module>();
         private readonly ConcurrentDictionary<string, Assembly> assemblies = new ConcurrentDictionary<string, Assembly>();
         private readonly ConcurrentDictionary<Module, Lazy<string>> hashes = new ConcurrentDictionary<Module, Lazy<string>>();
         private readonly string analyzer = typeof(LifeAnalysisDiskCache).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Single(attribute => attribute.Key == "LifeAnalysisPolicy").Value + ":" + LifePlatformAssemblies.PolicyKey;
+            .Single(attribute => attribute.Key == "LifeAnalysisPolicy").Value + ":" + LifePlatformAssemblies.PolicyKey
+            + ":" + platformPolicy.Value;
         private readonly LifeAnalysisSnapshots snapshots;
         private int hits, misses, invalid, writes, failures;
         private string lastFailure;
@@ -52,8 +64,9 @@ namespace LihuatLib.Mechanisms
                 foreach (Module module in assembly.GetModules()) modules.TryAdd(module.ModuleVersionId, module);
             }
         }
-        private LifeAnalysisCodec Codec() => new LifeAnalysisCodec(id => modules.TryGetValue(id, out Module module) ? module : null,
-            name => assemblies.TryGetValue(name, out Assembly assembly) ? assembly : null, snapshots);
+        private LifeAnalysisCodec Codec(Bindings bindings = null) => new LifeAnalysisCodec(
+            id => (bindings?.Modules.TryGetValue(id, out Module rebound) == true ? rebound : modules.GetValueOrDefault(id)),
+            name => (bindings?.Assemblies.TryGetValue(name, out Assembly rebound) == true ? rebound : assemblies.GetValueOrDefault(name)), snapshots);
         private string FileName(LifeAnalysisKey key) => storage.Package(key).Path;
         internal void Accept(LifeAnalysisKey key) => storage.Package(key).Accept();
         internal byte[] ReadPayload(LifeAnalysisKey key)
@@ -62,11 +75,13 @@ namespace LihuatLib.Mechanisms
             if (stream == null) return null;
             var bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes); return bytes;
         }
-        private string Hash(Module module) => hashes.GetOrAdd(module, m => new Lazy<string>(() =>
+        private string Hash(Module module) => hashes.GetOrAdd(module,
+            m => new Lazy<string>(() => FileHash(m), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        private static string FileHash(Module module)
         {
-            using (var stream = new FileStream(m.FullyQualifiedName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var stream = new FileStream(module.FullyQualifiedName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(stream));
-        }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        }
         private static string Hex(byte[] hash) => BitConverter.ToString(hash).Replace("-", string.Empty);
         public LifeAnalysisArtifact Load(LifeAnalysisKey key)
         {
@@ -90,25 +105,67 @@ namespace LihuatLib.Mechanisms
             }
             catch (Exception) { Interlocked.Increment(ref invalid); return null; }
         }
-        private LifeAnalysisArtifact Read(LifeAnalysisKey key, Stream stream)
+        internal byte[] ReadPreparedPayload(LifeAnalysisKey key)
         {
-            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
+            try
+            {
+                using Stream stream = storage.Package(key).Open(key.ToString());
+                if (stream == null) return null;
+                using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
+                ReadHeader(key, reader, out _);
+                stream.Position = 0;
+                var bytes = new byte[(int)stream.Length];
+                stream.ReadExactly(bytes);
+                return bytes;
+            }
+            catch (Exception) { return null; }
+        }
+        private Bindings ReadHeader(LifeAnalysisKey key, BinaryReader reader, out byte[] expected)
+        {
+            Stream stream = reader.BaseStream;
             if (stream.Length < 32 || stream.Length > MaximumBytes) throw new InvalidDataException();
-            byte[] expected = reader.ReadBytes(32);
+            expected = reader.ReadBytes(32);
             if (reader.ReadInt32() != Format || reader.ReadString() != analyzer || reader.ReadString() != key.ToString()
                 || reader.ReadString() != Core.InfrastructureAssemblies.PolicyKey) throw new InvalidDataException();
             int count = LifeAnalysisCodec.Count(reader, 512);
+            Bindings bindings = null;
             for (int i = 0; i < count; i++)
             {
-                Guid id = Guid.ParseExact(reader.ReadString(), "N"); string hash = reader.ReadString();
-                if (!modules.TryGetValue(id, out Module module) || Hash(module) != hash) throw new InvalidDataException();
+                Guid id = Guid.ParseExact(reader.ReadString(), "N");
+                int platform = reader.ReadByte();
+                string identity = reader.ReadString();
+                if (platform == 0)
+                {
+                    if (!modules.TryGetValue(id, out Module module) || Hash(module) != identity) throw new InvalidDataException();
+                    continue;
+                }
+                if (platform > platformModules.Length) throw new InvalidDataException();
+                Module current = platformModules[platform - 1];
+                if (id == current.ModuleVersionId && identity == current.Assembly.FullName) continue;
+                if ((modules.TryGetValue(id, out Module existingModule) && existingModule != current)
+                    || (assemblies.TryGetValue(identity, out Assembly existingAssembly) && existingAssembly != current.Assembly))
+                    throw new InvalidDataException();
+                var previous = new AssemblyName(identity);
+                AssemblyName currentName = current.Assembly.GetName();
+                if (previous.Name != currentName.Name || previous.CultureName != currentName.CultureName
+                    || !previous.GetPublicKeyToken().AsSpan().SequenceEqual(currentName.GetPublicKeyToken()))
+                    throw new InvalidDataException();
+                bindings ??= new Bindings();
+                bindings.Modules.Add(id, current);
+                bindings.Assemblies.Add(identity, current.Assembly);
             }
+            return bindings;
+        }
+        private LifeAnalysisArtifact Read(LifeAnalysisKey key, Stream stream)
+        {
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
+            Bindings bindings = ReadHeader(key, reader, out byte[] expected);
             long payload = stream.Position;
             stream.Position = 32;
             using (var sha = SHA256.Create())
                 if (!sha.ComputeHash(stream).SequenceEqual(expected)) throw new InvalidDataException();
             stream.Position = payload;
-            LifeAnalysisArtifact result = Codec().Read(reader);
+            LifeAnalysisArtifact result = Codec(bindings).Read(reader);
             if (result.Result.Unreadable < 0 || result.Result.Limited < 0 || stream.Position != stream.Length) throw new InvalidDataException();
             return result;
         }
@@ -128,7 +185,12 @@ namespace LihuatLib.Mechanisms
                     writer.Write(Format); writer.Write(analyzer); writer.Write(key.ToString());
                     writer.Write(Core.InfrastructureAssemblies.PolicyKey); writer.Write(codec.Modules.Count);
                     foreach (Module module in codec.Modules.OrderBy(m => m.ModuleVersionId))
-                    { writer.Write(module.ModuleVersionId.ToString("N")); writer.Write(Hash(module)); }
+                    {
+                        int platform = Array.IndexOf(platformModules, module) + 1;
+                        writer.Write(module.ModuleVersionId.ToString("N"));
+                        writer.Write((byte)platform);
+                        writer.Write(platform == 0 ? Hash(module) : module.Assembly.FullName);
+                    }
                     writer.Flush();
                     long length = 32 + header.Length + data.Length;
                     if (length > MaximumBytes) return null;

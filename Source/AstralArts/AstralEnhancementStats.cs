@@ -26,7 +26,7 @@ namespace LihuatLib.AstralArts
             }
         }
 
-        internal static void Apply(StatDef stat, StatRequest request, ref float value)
+        internal static void Apply(AstralArtsService arts, StatDef stat, StatRequest request, ref float value)
         {
             Effect effect = Kind(stat);
             if (effect == Effect.None || DeveloperExecution.Active) return;
@@ -34,7 +34,7 @@ namespace LihuatLib.AstralArts
             if (effect == Effect.WeaponPositive || effect == Effect.WeaponNegative)
                 pawn = (request.Thing?.ParentHolder as Pawn_EquipmentTracker)?.pawn;
             else pawn = request.Thing as Pawn;
-            AstralEntry entry = LihuatGame.Current?.AstralArts.ActiveEnhancement(pawn);
+            AstralEntry entry = arts.ActiveEnhancement(pawn);
             if (entry == null) return;
             value = effect == Effect.Armor ? value + 1.2f
                 : value * (effect == Effect.Negative || effect == Effect.WeaponNegative

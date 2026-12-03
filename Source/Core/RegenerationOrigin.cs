@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Verse;
 
 namespace LihuatLib.Core
@@ -19,14 +21,40 @@ namespace LihuatLib.Core
 
     internal sealed class RegenerationLink : IExposable
     {
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "loadedObjectDirectory")]
+        private static extern ref LoadedObjectDirectory Objects(CrossRefHandler crossRefs);
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "allObjectsByLoadID")]
+        private static extern ref Dictionary<string, ILoadReferenceable> ByLoadId(LoadedObjectDirectory directory);
+
         public Pawn Body;
+        public Pawn Source;
         public string RootPawnId;
         public bool Activated;
+        private string bodyId, sourceId;
+
         public void ExposeData()
         {
-            Scribe_References.Look(ref Body, "body");
+            LookPawn(ref Body, ref bodyId, "body");
+            LookPawn(ref Source, ref sourceId, "source");
             Scribe_Values.Look(ref RootPawnId, "rootPawnId");
             Scribe_Values.Look(ref Activated, "activated");
+        }
+
+        private static void LookPawn(ref Pawn pawn, ref string loadId, string label)
+        {
+            if (Scribe.mode == LoadSaveMode.Saving)
+            {
+                string saved = pawn?.GetUniqueLoadID();
+                Scribe_Values.Look(ref saved, label);
+            }
+            else if (Scribe.mode == LoadSaveMode.LoadingVars)
+                Scribe_Values.Look(ref loadId, label);
+            else if (Scribe.mode == LoadSaveMode.ResolvingCrossRefs && loadId != null)
+            {
+                // A mod can deep-save a reserve without giving it a ThingOwner.
+                pawn = ByLoadId(Objects(Scribe.loader.crossRefs)).GetValueOrDefault(loadId) as Pawn;
+                loadId = null;
+            }
         }
     }
 }

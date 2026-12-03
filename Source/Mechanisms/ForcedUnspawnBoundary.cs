@@ -16,7 +16,8 @@ namespace LihuatLib.Mechanisms
         {
             state = null;
             if (!(thing is Pawn pawn)) return LihuatGame.Current?.Lifecycle.BeforeThing(thing, DestructiveEntry.DeSpawn) != false;
-            if (LihuatGame.Current?.Lifecycle.Before(pawn, DestructiveEntry.DeSpawn) == false) return false;
+            LifecycleChannel channel = LihuatGame.Current?.Lifecycle;
+            if (channel?.AllowsForcedUnspawn(pawn) == false || channel?.Before(pawn, DestructiveEntry.DeSpawn) == false) return false;
             state = pawn;
             return true;
         }

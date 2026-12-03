@@ -52,6 +52,7 @@ namespace LihuatLib.StarBlood
             {
                 progress.Next("Lihuat_PreparationRegeneration");
                 RegenerationGuard.Discover();
+                RegenerationFactoryGuard.Discover();
                 int total = RegenerationGuard.Pending;
                 progress.Report(0, total);
                 while (RegenerationGuard.Pending > 0)

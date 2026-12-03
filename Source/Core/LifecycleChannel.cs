@@ -20,6 +20,7 @@ namespace LihuatLib.Core
         public Action<Pawn, DestructiveEntry> Preparing;
         public Action<Pawn, DestructiveEntry> Completed;
         public Func<Pawn, bool> AllowsRestore;
+        public Func<Pawn, bool> AllowsForcedUnspawn;
         public Func<Pawn, bool> AllowsRegistration;
         public Func<Pawn, Map, IntVec3, bool> AllowsMovement;
         public Func<bool> AllowsGeneration;
@@ -101,6 +102,12 @@ namespace LihuatLib.Core
             if (DeveloperExecution.Active) return true;
             if (!admission.AllowsRestore(pawn)) return false;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsRestore?.Invoke(pawn) == false) return false;
+            return true;
+        }
+        internal bool AllowsForcedUnspawn(Pawn pawn)
+        {
+            if (OperationScope.Terminates(pawn)) return true;
+            foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsForcedUnspawn?.Invoke(pawn) == false) return false;
             return true;
         }
         public bool AllowsRegistration(Pawn pawn)

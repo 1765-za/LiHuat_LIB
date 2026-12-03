@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 
 namespace LihuatLib.Mechanisms
 {
-    internal static class NativeGenerationAdmission
+    internal static unsafe class NativeGenerationAdmission
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate ulong OpenCall(ulong authority);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CloseCall(ulong authority, ulong session);
@@ -18,6 +18,8 @@ namespace LihuatLib.Mechanisms
         private static readonly CloseCall close = NativeModule.Bind<CloseCall>("LihuatNative_AdmissionClose");
         private static readonly PublishCall publish = NativeModule.Bind<PublishCall>("LihuatNative_AdmissionPublish");
         private static readonly CheckCall check = NativeModule.Bind<CheckCall>("LihuatNative_AdmissionCheck");
+        private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, int> unrestricted =
+            (delegate* unmanaged[Cdecl, SuppressGCTransition]<ulong, int>)NativeModule.Address("LihuatNative_AdmissionUnrestricted");
         private static readonly RememberCall remember = NativeModule.Bind<RememberCall>("LihuatNative_AdmissionRemember");
         private static readonly RecoverCall recover = NativeModule.Bind<RecoverCall>("LihuatNative_AdmissionRecover");
         private static readonly EndCall end = NativeModule.Bind<EndCall>("LihuatNative_AdmissionEndRecovery");
@@ -47,6 +49,7 @@ namespace LihuatLib.Mechanisms
             if (publish(NativeModule.Authority, session, revision, blocked ? 1 : 0) != 1)
                 throw new InvalidOperationException("Native admission snapshot rejected its session or revision.");
         }
+        internal static bool Unrestricted(ulong session) => unrestricted(session) == 1;
         internal static bool Check(ulong session, ulong subject, int operation) => check(session, subject, operation) == 1;
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static bool Remember(ulong session, ulong subject, bool present)

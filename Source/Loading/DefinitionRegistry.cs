@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Verse;
 
@@ -22,7 +23,7 @@ namespace LihuatLib.Loading
         private sealed record CollectionOwner(object Owner, bool Structural);
         private static readonly AccessTools.FieldRef<ModContentPack, List<Def>> packDefs = AccessTools.FieldRefAccess<ModContentPack, List<Def>>("defs");
         private readonly ConcurrentDictionary<Type, Database> databases = new();
-        private readonly ConcurrentDictionary<object, CollectionOwner> collections = new(ReferenceEqualityComparer.Instance);
+        private readonly ConditionalWeakTable<object, CollectionOwner> collections = new();
         private readonly ConcurrentDictionary<Type, FieldInfo[]> arrays = new();
         private readonly ConcurrentDictionary<Def, (string Name, ModContentPack Pack)> definitions = new(ReferenceEqualityComparer.Instance);
         internal readonly DefinitionStructure Structure;
@@ -43,6 +44,10 @@ namespace LihuatLib.Loading
             if (collection == null) return;
             var registration = new CollectionOwner(owner, structural);
             collections.TryAdd(collection, registration);
+            TrackStorage(collection, registration);
+        }
+        private void TrackStorage(object collection, CollectionOwner registration)
+        {
             foreach (FieldInfo field in arrays.GetOrAdd(collection.GetType(), type => type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
                 .Where(item => item.FieldType.IsArray).ToArray()))
                 if (field.GetValue(collection) is Array storage) collections.TryAdd(storage, registration);
@@ -55,7 +60,7 @@ namespace LihuatLib.Loading
         internal void RefreshCollection(object collection)
         {
             if (collection != null && collections.TryGetValue(collection, out CollectionOwner owner))
-                TrackCollection(collection, owner.Owner, owner.Structural);
+                TrackStorage(collection, owner);
         }
         internal bool CanAdd(Database database, Def definition) => definition == null
             || !database.Accepted.ContainsKey(definition.defName);

@@ -74,17 +74,21 @@ namespace LihuatLib.Core
             if (slot != stack.Count - 1) throw new InvalidOperationException("Regeneration scopes must close in reverse order.");
             stack.Frames[slot] = default; stack.Count--;
         }
-        private RegenerationLink Link(Pawn pawn, string root)
+        private RegenerationLink Link(Pawn pawn, string root, Pawn source = null)
         {
             if (!byPawn.TryGetValue(pawn, out RegenerationLink link))
-            { link = new RegenerationLink { Body = pawn, RootPawnId = root }; links.Add(link); byPawn.Add(pawn, link); }
+            {
+                link = new RegenerationLink { Body = pawn, Source = source, RootPawnId = root };
+                links.Add(link);
+                byPawn.Add(pawn, link);
+            }
             return link;
         }
         internal void Created(Pawn pawn)
         {
-            if (pawn == null || !HasOrigin || HasScope && Current.Kind == RegenerationKind.Preparation
-                || ReferenceEquals(pawn, CausalOrigin.Source)) return;
-            Link(pawn, CausalOrigin.RootPawnId);
+            if (pawn == null || !HasOrigin || HasScope && Current.Kind == RegenerationKind.Preparation) return;
+            RegenerationOrigin origin = CausalOrigin;
+            if (!ReferenceEquals(pawn, origin.Source)) Link(pawn, origin.RootPawnId, origin.Source);
         }
         internal void Registered(Pawn pawn)
         {
@@ -96,12 +100,13 @@ namespace LihuatLib.Core
                 RegenerationOrigin origin = CausalOrigin;
                 if (ReferenceEquals(pawn, origin.Source))
                 { if (!byPawn.TryGetValue(pawn, out link) || link.Activated) return; }
-                else link = Link(pawn, origin.RootPawnId);
+                else link = Link(pawn, origin.RootPawnId, origin.Source);
             }
             else if (!byPawn.TryGetValue(pawn, out link)) return;
             if (link.Activated) return;
             history.Record(link.RootPawnId, pawn);
             link.Activated = true;
+            link.Source = null;
         }
         internal void BeforeGeneration()
         {
@@ -120,14 +125,16 @@ namespace LihuatLib.Core
             if (!AllowsContext(pawn)) { DeniedAdmissions++; return false; }
             if (!byPawn.TryGetValue(pawn, out RegenerationLink link)) return true;
             if (link.Activated && admission.Contains(pawn) && !PawnLife.Dead(pawn)) return true;
-            if (channel.AllowsRegeneration(new RegenerationOrigin(pawn, link.RootPawnId, RegenerationKind.Resurrection).ForBody(pawn))) return true;
+            RegenerationKind kind = link.Activated ? RegenerationKind.Resurrection : RegenerationKind.Replacement;
+            Pawn source = link.Activated ? pawn : link.Source;
+            if (channel.AllowsRegeneration(new RegenerationOrigin(source, link.RootPawnId, kind).ForBody(pawn))) return true;
             DeniedAdmissions++; return false;
         }
         public void ExposeData()
         {
             if (Scribe.mode == LoadSaveMode.Saving)
             {
-                List<RegenerationLink> saved = links.FindAll(l => PawnSaveReference.HasOwner(l.Body));
+                List<RegenerationLink> saved = links.FindAll(l => l.Body != null && !l.Body.Discarded);
                 Scribe_Collections.Look(ref saved, "regenerationLinks", LookMode.Deep);
             }
             else Scribe_Collections.Look(ref links, "regenerationLinks", LookMode.Deep);

@@ -19,15 +19,18 @@ public:
         return previous;
     }
     void Clear() { ranges.clear(); }
-    void AddStorageTo(EntryWriteIndex& destination) const {
-        destination.Add(ranges.data(), ranges.capacity() * sizeof(Range));
+    void IncludeStorageIn(EntryWriteIndex& destination) const {
+        destination.Include(ranges.data(), ranges.capacity() * sizeof(Range));
     }
+    bool HasStorage() const { return ranges.capacity() != 0; }
     RetiredStorage ReserveAdditional(size_t count) {
         return Reserve(ranges.size() + count);
     }
     RetiredStorage Include(const void* address, size_t length) {
+        uintptr_t begin = reinterpret_cast<uintptr_t>(address);
+        if (!begin || !length || length > UINTPTR_MAX - begin) return {};
         auto previous = ReserveAdditional(1);
-        uintptr_t begin = reinterpret_cast<uintptr_t>(address), end = begin + length;
+        uintptr_t end = begin + length;
         auto first = std::lower_bound(ranges.begin(), ranges.end(), begin,
             [](const Range& range, uintptr_t value) { return range.end < value; });
         auto last = first;

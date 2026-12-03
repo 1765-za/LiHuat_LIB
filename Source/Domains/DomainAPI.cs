@@ -11,6 +11,7 @@ namespace LihuatLib.Domains
         public Pawn Owner;
         public int Size;
         public float CaptureRadius;
+        public IntVec3? CaptureCenter;
         public WorldObjectDef ParentDef;
         public MapGeneratorDef GeneratorDef;
         public DomainPressure Pressure = DomainPressure.All;

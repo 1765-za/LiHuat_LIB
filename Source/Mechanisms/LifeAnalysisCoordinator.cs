@@ -318,6 +318,7 @@ namespace LihuatLib.Mechanisms
                         done.Milliseconds = Elapsed(started);
                         return done;
                     }
+                    if (fromCache) work.CacheChecked = true;
                 }
                 if (!work.CacheChecked) { work.Cached = Cache.Load(work.Key); work.CacheChecked = true; }
                 if (work.Cached != null) { work.Missing.Clear(); done.Artifact = work.Cached; }

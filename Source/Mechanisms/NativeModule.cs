@@ -61,9 +61,12 @@ namespace LihuatLib.Mechanisms
         }
 
         internal static T Bind<T>(string name) where T : Delegate
+            => Marshal.GetDelegateForFunctionPointer<T>(Address(name));
+
+        internal static IntPtr Address(string name)
         {
             Require();
-            return Marshal.GetDelegateForFunctionPointer<T>(Export(Handle, name));
+            return Export(Handle, name);
         }
 
         private static IntPtr Export(IntPtr module, string name)

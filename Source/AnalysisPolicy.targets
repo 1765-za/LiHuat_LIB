@@ -1,0 +1,25 @@
+<Project>
+  <ItemGroup>
+    <AnalysisPolicySource Include="Mechanisms/Life*.cs;Mechanisms/Regeneration*.cs;Mechanisms/IndependentIl.cs;Mechanisms/AvailabilityIlPatterns.cs;Mechanisms/ManagedIlImage*.cs;Core/InfrastructureAssemblies.cs;StarBlood/LifeAnalysisPreparation.cs;SharedImports.cs;AnalysisPolicy.targets;lihuat_lib.csproj" />
+    <AnalysisPolicySource Include="Mechanisms/IndirectFieldMutation.cs;Mechanisms/UnsafeFieldMetadata.cs;Mechanisms/HarmonyFieldReference.cs;Mechanisms/DynamicWriteCatalogue.cs" />
+    <AnalysisPolicySource Include="Configuration/AnalysisScanner.cs" />
+    <AnalysisPolicySource Include="Mechanisms/HediffList*.cs;Mechanisms/HediffMutationGuard.cs;Mechanisms/GeneratedMethodCatalogue.cs;Mechanisms/GeneratedFieldWrites.cs" />
+    <AnalysisPolicySource Include="Mechanisms/DynamicIlCatalogue.cs" />
+    <AnalysisPolicySource Include="Mechanisms/AvailabilityRecordIdentity.cs;Mechanisms/AvailabilityEntryEmitter.cs" />
+    <AnalysisPolicySource Include="Mechanisms/LocalValueAddress.cs;Mechanisms/DynamicRootMutation.cs;Mechanisms/DynamicAddressWrites.cs;Mechanisms/OriginalMethods.cs;Mechanisms/DeferredCallbacks.cs" />
+    <AnalysisPolicySource Remove="Mechanisms/LifeAnalysisDiskCache.cs;Mechanisms/LifeAnalysisWriteQueue.cs;Mechanisms/LifeCacheOwner.cs;Mechanisms/LifeCachePackage.cs;Mechanisms/LifeCacheSlice.cs;Mechanisms/LifeCacheStorage.cs;Mechanisms/LifeLoadingPayload.cs" />
+  </ItemGroup>
+  <Target Name="FingerprintAnalysisPolicy" BeforeTargets="GetAssemblyAttributes">
+    <GetFileHash Files="@(AnalysisPolicySource)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="AnalysisPolicyHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)analysis-policy.txt" Lines="$(NETCoreSdkVersion)|$(TargetFramework)|$(LangVersion)|$(Optimize)|$(DefineConstants);@(AnalysisPolicyHash->'%(Identity)=%(FileHash)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <GetFileHash Files="$(IntermediateOutputPath)analysis-policy.txt" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="AnalysisPolicyDigest" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="LifeAnalysisPolicy" Value="@(AnalysisPolicyDigest->'%(FileHash)')" />
+    </ItemGroup>
+  </Target>
+</Project>
+
