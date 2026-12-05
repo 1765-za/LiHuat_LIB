@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -17,7 +18,7 @@ namespace LihuatLib.Mechanisms
         private sealed record StaticPlan(FieldInfo[] Fields, FieldInfo[] PawnIndexes, MethodInfo[] Callbacks);
         private static Game game;
         private static ConditionalWeakTable<Pawn, Mark> victims = new ConditionalWeakTable<Pawn, Mark>();
-        private static readonly Dictionary<Type, FieldInfo[]> fields = new Dictionary<Type, FieldInfo[]>();
+        private static readonly ConcurrentDictionary<Type, FieldInfo[]> fields = new();
         private static readonly Dictionary<Type, StaticPlan> staticLinks = new Dictionary<Type, StaticPlan>();
         private static readonly HashSet<Type> installedCallbacks = new HashSet<Type>();
         private static readonly LifeIlReader reader = new LifeIlReader();
@@ -47,14 +48,15 @@ namespace LihuatLib.Mechanisms
             if (pawn != null && !victims.TryGetValue(pawn, out _)) victims.Add(pawn, new Mark());
         }
 
-        internal static FieldInfo[] Fields(Type type)
+        internal static FieldInfo[] Fields(Type type) => fields.GetOrAdd(type, static key => BuildFields(key));
+
+        private static FieldInfo[] BuildFields(Type type)
         {
-            if (fields.TryGetValue(type, out FieldInfo[] result)) return result;
             var found = new List<FieldInfo>();
             for (Type current = type; LifeResourceEvidence.IsCustom(current); current = current.BaseType)
                 found.AddRange(current.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)
                     .Where(f => !f.FieldType.IsPointer && !f.FieldType.IsValueType && f.FieldType != typeof(string)));
-            return fields[type] = found.ToArray();
+            return found.ToArray();
         }
 
         internal static Pawn UniqueOwner(object value) => ErasureOwnership.Resolve(value);
@@ -194,6 +196,7 @@ namespace LihuatLib.Mechanisms
                 {
                     if (!Step()) break;
                     Delegate call = callbacks[i];
+                    if (CollectionIdentityMethod.Matches(call.Method)) continue;
                     ErasureCallbacks.Install(call.Method);
                     if (Bound(call.Target))
                     {

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using Verse;
 
@@ -46,6 +47,7 @@ namespace LihuatLib.Mechanisms
                     if (code == null) { use |= LifeCallUse.Unknown; continue; }
                     foreach (CodeInstruction line in code)
                     {
+                    if (line.opcode == OpCodes.Calli) use |= LifeCallUse.Unknown;
                     if (line.opcode.Name.StartsWith("ldarg")) use |= LifeCallUse.Value;
                     if (line.operand is FieldInfo field)
                     {

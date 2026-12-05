@@ -12,6 +12,7 @@ namespace LihuatLib.Mechanisms
     {
         private readonly Dictionary<Type, LifeAnalysisResult> observed = new Dictionary<Type, LifeAnalysisResult>();
         private readonly Dictionary<MethodInfo, LifeAnalysisResult> callbacks = new Dictionary<MethodInfo, LifeAnalysisResult>();
+        private readonly Dictionary<MethodInfo, LifeAnalysisResult> counters = new();
         public static int PreparedTypes => LifeAnalysisCoordinator.Shared?.PreparedTypes ?? 0;
         public static int PreparedCounters => LifeAnalysisCoordinator.Shared?.PreparedCounters ?? 0;
         public int CallbackMethods => callbacks.Count;
@@ -25,9 +26,16 @@ namespace LihuatLib.Mechanisms
         {
             if (!Configuration.HighMechanismPolicy.Scanning || !IsCustom(type)) return null;
             LifeAnalysisResult result = LifeAnalysisCoordinator.Shared.Resolve(new LifeAnalysisKey(LifeAnalysisKind.Type, type));
-            if (result == null || observed.TryGetValue(type, out LifeAnalysisResult previous) && previous == result) return result;
-            observed[type] = result; UnreadableMethods += result.Unreadable; LimitedAnalyses += result.Limited;
+            observed.TryGetValue(type, out LifeAnalysisResult previous);
+            if (result == null || previous == result) return result;
+            observed[type] = result;
+            Account(result, previous);
             return result;
+        }
+        private void Account(LifeAnalysisResult result, LifeAnalysisResult previous)
+        {
+            UnreadableMethods += result.Unreadable - (previous?.Unreadable ?? 0);
+            LimitedAnalyses += result.Limited - (previous?.Limited ?? 0);
         }
         internal LifeAnalysisResult Observe(object value, Pawn owner, HashSet<FieldInfo> fields)
         {
@@ -72,9 +80,10 @@ namespace LihuatLib.Mechanisms
                     || result != LifeAnalysisCoordinator.Shared.Find(key))
                 {
                     if (!enabled) continue;
+                    LifeAnalysisResult previous = result;
                     result = LifeAnalysisCoordinator.Shared.Resolve(key);
                     callbacks[method] = result;
-                    UnreadableMethods += result.Unreadable; LimitedAnalyses += result.Limited;
+                    Account(result, previous);
                 }
                 LifeExecutionGuard.Unbind(result.Sites, call.Target);
                 if (enabled) LifeExecutionGuard.Register(result.Sites, call.Target, owner);
@@ -88,11 +97,17 @@ namespace LihuatLib.Mechanisms
             LifeAnalysisResult prepared = LifeAnalysisCoordinator.Shared.Find(key);
             methods = prepared?.Methods;
             if (prepared == null) return false;
-            UnreadableMethods += prepared.Unreadable; LimitedAnalyses += prepared.Limited;
+            counters.TryGetValue(method, out LifeAnalysisResult previous);
+            if (previous != prepared)
+            {
+                counters[method] = prepared;
+                Account(prepared, previous);
+            }
             return true;
         }
         internal static bool CounterPrepared(MethodInfo method) => LifeAnalysisCoordinator.Shared?.Find(new LifeAnalysisKey(LifeAnalysisKind.Counter, method)) != null;
         public static bool IsCustom(Type type) => type != null && type.Assembly != typeof(Pawn).Assembly
+            && !OriginalGameMetadata.IsReplica(type.Module)
             && !LifePlatformAssemblies.Contains(type.Assembly)
             && type.Assembly != typeof(object).Assembly && !typeof(Def).IsAssignableFrom(type)
             && type.Assembly != typeof(HashSet<>).Assembly && type.Assembly != typeof(Uri).Assembly

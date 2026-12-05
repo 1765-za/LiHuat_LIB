@@ -38,6 +38,7 @@ namespace LihuatLib.Domains
         public event Action<DomainArea> Closed;
         public event Action<Pawn> Captured;
         public Func<Pawn, bool> DenyLivingTransfer;
+        public Action<Pawn> SettleBlockedDeparture;
         public DomainArea GetArea(string id) => id != null && byId.TryGetValue(id, out DomainArea area) ? area : null;
         public DomainArea OwnedBy(Pawn pawn) => pawn != null && byOwner.TryGetValue(pawn, out DomainArea area) && !area.Ending ? area : null;
         public bool Contains(Pawn pawn) => pawn != null && byPawn.ContainsKey(pawn);

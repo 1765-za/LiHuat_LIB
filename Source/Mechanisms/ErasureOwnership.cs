@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using Verse;
 
 namespace LihuatLib.Mechanisms
@@ -35,7 +37,7 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        private static readonly Dictionary<Type, Func<object, object>[]> readers = new Dictionary<Type, Func<object, object>[]>();
+        private static readonly ConcurrentDictionary<Type, Lazy<Func<object, object>[]>> readers = new();
         [ThreadStatic] private static Traversal traversal;
 
         internal static Pawn Resolve(object value)
@@ -93,23 +95,22 @@ namespace LihuatLib.Mechanisms
             return pawn ?? (subjects && value != null && Core.RetirementSubjects.Recognizes(value.GetType()) ? value : null);
         }
 
-        private static Func<object, object>[] Readers(Type type)
+        private static Func<object, object>[] Readers(Type type) => readers.GetOrAdd(type,
+            static key => new Lazy<Func<object, object>[]>(() => BuildReaders(key), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+
+        private static Func<object, object>[] BuildReaders(Type type)
         {
-            lock (readers)
+            FieldInfo[] fields = ErasureObservers.Fields(type);
+            var result = new Func<object, object>[fields.Length];
+            for (int i = 0; i < fields.Length; i++)
             {
-                if (readers.TryGetValue(type, out Func<object, object>[] result)) return result;
-                FieldInfo[] fields = ErasureObservers.Fields(type);
-                result = new Func<object, object>[fields.Length];
-                for (int i = 0; i < fields.Length; i++)
-                {
-                    FieldInfo field = fields[i];
-                    var method = new DynamicMethod(Guid.NewGuid().ToString("N"), typeof(object), new[] { typeof(object) }, typeof(ErasureOwnership).Module, true);
-                    ILGenerator il = method.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0); il.Emit(field.DeclaringType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, field.DeclaringType); il.Emit(OpCodes.Ldfld, field); il.Emit(OpCodes.Ret);
-                    result[i] = (Func<object, object>)method.CreateDelegate(typeof(Func<object, object>));
-                }
-                return readers[type] = result;
+                FieldInfo field = fields[i];
+                var method = new DynamicMethod(Guid.NewGuid().ToString("N"), typeof(object), new[] { typeof(object) }, typeof(ErasureOwnership).Module, true);
+                ILGenerator il = method.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0); il.Emit(field.DeclaringType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, field.DeclaringType); il.Emit(OpCodes.Ldfld, field); il.Emit(OpCodes.Ret);
+                result[i] = (Func<object, object>)method.CreateDelegate(typeof(Func<object, object>));
             }
+            return result;
         }
     }
 }

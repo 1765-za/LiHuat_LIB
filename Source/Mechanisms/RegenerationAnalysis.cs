@@ -33,15 +33,18 @@ namespace LihuatLib.Mechanisms
                 visited.Add(method);
                 var code = reader.Read(method);
                 if (code == null) { Unreadable++; result |= RegenerationEvidence.Unknown; continue; }
-                Dictionary<HarmonyLib.CodeInstruction, MethodInfo> resolved = indirect.Find(code);
+                Dictionary<HarmonyLib.CodeInstruction, MethodInfo> resolved = indirect.Find(code, method);
                 foreach (var instruction in code)
                 {
                     if (instruction.opcode == OpCodes.Ldfld && instruction.operand is FieldInfo field
                         && field.FieldType == typeof(PawnKindDef) && (LifeResourceEvidence.IsCustom(field.DeclaringType) || field.DeclaringType == typeof(Pawn)))
                         result |= RegenerationEvidence.SnapshotKind;
-                    if (instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt
-                        || !(instruction.operand is MethodInfo call)) continue;
-                    if (resolved.TryGetValue(instruction, out MethodInfo target)) call = target;
+                    if (!resolved.TryGetValue(instruction, out MethodInfo call))
+                    {
+                        if (instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt
+                            || instruction.operand is not MethodInfo direct) continue;
+                        call = direct;
+                    }
                     Type type = call.DeclaringType;
                     if (type == typeof(PawnGenerator) && call.Name == nameof(PawnGenerator.GeneratePawn)) result |= RegenerationEvidence.Generation;
                     else if (type == typeof(GenSpawn) && call.Name == nameof(GenSpawn.Spawn)

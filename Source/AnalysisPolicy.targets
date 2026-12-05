@@ -5,6 +5,8 @@
     <AnalysisPolicySource Include="Configuration/AnalysisScanner.cs" />
     <AnalysisPolicySource Include="Mechanisms/HediffList*.cs;Mechanisms/HediffMutationGuard.cs;Mechanisms/GeneratedMethodCatalogue.cs;Mechanisms/GeneratedFieldWrites.cs" />
     <AnalysisPolicySource Include="Mechanisms/DynamicIlCatalogue.cs" />
+    <AnalysisPolicySource Include="Mechanisms/CallSiteSignature.cs" />
+    <AnalysisPolicySource Include="Mechanisms/OriginalGameMetadata.cs" />
     <AnalysisPolicySource Include="Mechanisms/AvailabilityRecordIdentity.cs;Mechanisms/AvailabilityEntryEmitter.cs" />
     <AnalysisPolicySource Include="Mechanisms/LocalValueAddress.cs;Mechanisms/DynamicRootMutation.cs;Mechanisms/DynamicAddressWrites.cs;Mechanisms/OriginalMethods.cs;Mechanisms/DeferredCallbacks.cs" />
     <AnalysisPolicySource Remove="Mechanisms/LifeAnalysisDiskCache.cs;Mechanisms/LifeAnalysisWriteQueue.cs;Mechanisms/LifeCacheOwner.cs;Mechanisms/LifeCachePackage.cs;Mechanisms/LifeCacheSlice.cs;Mechanisms/LifeCacheStorage.cs;Mechanisms/LifeLoadingPayload.cs" />

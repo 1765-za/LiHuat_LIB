@@ -7,8 +7,8 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeCallGraphRepository
     {
-        internal const int MethodLimit = 262144;
-        internal const int EdgeLimit = 1048576;
+        internal const int MethodLimit = 1048576;
+        internal const int EdgeLimit = 4194304;
         private readonly object sync = new();
         private readonly Dictionary<Assembly, LifeCallGraphAssembly> assemblies = new();
         private readonly HashSet<Assembly> analyzed = new();
@@ -37,6 +37,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (assemblies.ContainsKey(graph.Assembly)) return;
                 analyzed.Add(graph.Assembly);
+                if (graph.BudgetLimited) budgetLimited.Add(graph.Assembly);
                 if (methods + graph.MethodCount > MethodLimit || edges + graph.Edges > EdgeLimit)
                 { limited.Add(graph.Assembly); budgetLimited.Add(graph.Assembly); return; }
                 assemblies.Add(graph.Assembly, graph);
@@ -88,7 +89,7 @@ namespace LihuatLib.Mechanisms
                     return Array.Empty<MethodInfo>();
             var previous = new Dictionary<MethodInfo, MethodInfo> { [source] = null };
             var pending = new Queue<(MethodInfo Method, int Depth)>(); pending.Enqueue((source, 0));
-            while (pending.Count > 0 && previous.Count <= 4096)
+            while (pending.Count > 0 && previous.Count <= MethodLimit)
             {
                 var item = pending.Dequeue();
                 if (item.Method == target)

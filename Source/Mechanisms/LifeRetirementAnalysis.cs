@@ -42,7 +42,7 @@ namespace LihuatLib.Mechanisms
                 if (current == method) referenceWrite = LifeReferenceWrites.AffectsRecipient(method, code);
                 if (IndirectFieldMutation.Writes(code, DynamicWriteCatalogue.Vital))
                 { indirectWrite = true; effect |= Effect.Removal; }
-                var indirectCalls = indirect.Find(code);
+                var indirectCalls = indirect.Find(code, current);
                 if (current == method)
                 {
                     for (int at = 0; at < code.Count; at++)
@@ -126,7 +126,7 @@ namespace LihuatLib.Mechanisms
             var proven = new HashSet<MethodInfo>();
             bool Removes(CodeInstruction line)
             {
-                if (line.opcode != OpCodes.Call && line.opcode != OpCodes.Callvirt) return false;
+                if (line.opcode != OpCodes.Call && line.opcode != OpCodes.Callvirt && line.opcode != OpCodes.Calli) return false;
                 MethodInfo call = targets.TryGetValue(line, out MethodInfo resolved) ? resolved : line.operand as MethodInfo;
                 return call != null && (LifeRetirementFlow.Removes(call) || proven.Contains(call));
             }

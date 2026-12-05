@@ -13,6 +13,10 @@ namespace LihuatLib.Mechanisms
         private static readonly OpCode[] SingleByteOpCodes = new OpCode[0x100];
         private static readonly OpCode[] MultiByteOpCodes = new OpCode[0x100];
 
+        // Reflection.Emit cannot import runtime function-pointer Type tokens; calli retains the complete ABI.
+        private static Type EmittedLocalType(Type type) => type.IsFunctionPointer ? typeof(IntPtr)
+            : type.IsByRef && type.GetElementType().IsFunctionPointer ? typeof(IntPtr).MakeByRefType() : type;
+
         static PortableIlEmitter()
         {
             FieldInfo[] fields = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static);

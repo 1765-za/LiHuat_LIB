@@ -131,7 +131,7 @@ namespace LihuatLib.Mechanisms
             if (!bodies.TryGetValue(method, out Body body) || !DynamicWriteCatalogue.TryGet(method, out var entry)) return;
             lock (body.Tokens)
             {
-                byte[] code = Code(body.Info);
+                byte[] code = body.SourceCode ?? Code(body.Info);
                 if (body.Analyzed != null && code.AsSpan().SequenceEqual(body.Analyzed) && body.TokenCount == body.Tokens.Count) return;
                 List<CodeInstruction> instructions = LifeIlReader.Decode(code, (_, token) => body.Tokens.TryGetValue(token, out MemberInfo member) ? member : null);
                 if (instructions == null) throw new BadImageFormatException("Dynamic method body could not be decoded.");

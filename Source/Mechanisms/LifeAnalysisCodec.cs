@@ -36,7 +36,13 @@ namespace LihuatLib.Mechanisms
                 writer.Write(input.Value.Body?.Length ?? -1);
                 if (input.Value.Body != null) writer.Write(input.Value.Body);
                 writer.Write(input.Value.Locals.Length);
-                foreach (Type local in input.Value.Locals) Type(writer, local);
+                foreach (Type local in input.Value.Locals)
+                {
+                    if (!local.IsFunctionPointer) { Type(writer, local); continue; }
+                    Track(local);
+                    writer.Write((byte)6);
+                    writer.Write(FunctionPointerShape(local));
+                }
             }
             writer.Write(result.Methods.Length);
             foreach (MethodInfo method in result.Methods) Member(writer, method);
@@ -70,7 +76,7 @@ namespace LihuatLib.Mechanisms
                 result.Supplies[i] = new RegenerationSupplySite { Caller = (MethodInfo)Member(reader), Factory = (MethodInfo)Member(reader),
                     Occurrence = reader.ReadInt32(), SourceIndex = reader.ReadInt32(), SourceLocal = reader.ReadBoolean() };
             var inputs = new Dictionary<MethodInfo, LifeMethodSnapshot>();
-            int count = Count(reader, 1024);
+            int count = Count(reader, 65536);
             for (int i = 0; i < count; i++)
             {
                 MethodInfo method = (MethodInfo)Member(reader);
@@ -78,13 +84,13 @@ namespace LihuatLib.Mechanisms
                 if (length < -1 || length > reader.BaseStream.Length - reader.BaseStream.Position) throw new InvalidDataException();
                 byte[] body = length < 0 ? null : reader.ReadBytes(length);
                 if (body != null && body.Length != length) throw new EndOfStreamException();
-                var locals = new Type[Count(reader, 1024)];
-                for (int n = 0; n < locals.Length; n++) locals[n] = Type(reader);
+                var locals = new Type[Count(reader, 65536)];
+                for (int n = 0; n < locals.Length; n++) locals[n] = Type(reader, method, n);
                 inputs.Add(method, snapshots?.Intern(method, body, locals) ?? new LifeMethodSnapshot(body, locals));
             }
-            result.Methods = new MethodInfo[Count(reader, 1024)];
+            result.Methods = new MethodInfo[Count(reader, 65536)];
             for (int i = 0; i < result.Methods.Length; i++) result.Methods[i] = (MethodInfo)Member(reader);
-            result.Dependencies = new LifeDependency[Count(reader, 8192)];
+            result.Dependencies = new LifeDependency[Count(reader, 262144)];
             for (int i = 0; i < result.Dependencies.Length; i++) result.Dependencies[i] = new LifeDependency(Fields(reader), Paths(reader));
             var il = new LifeIlReader(method => inputs.TryGetValue(method, out LifeMethodSnapshot input) ? input.Body : null,
                 method => inputs.TryGetValue(method, out LifeMethodSnapshot input) ? input.Locals : System.Type.EmptyTypes,
@@ -115,6 +121,13 @@ namespace LihuatLib.Mechanisms
         }
         private void Track(Type type)
         {
+            if (type.IsFunctionPointer)
+            {
+                Track(type.GetFunctionPointerReturnType());
+                foreach (Type argument in type.GetFunctionPointerParameterTypes()) Track(argument);
+                foreach (Type convention in type.GetFunctionPointerCallingConventions()) Track(convention);
+                return;
+            }
             Modules.Add(type.Module);
             if (type.HasElementType) Track(type.GetElementType());
             if (type.IsGenericType) foreach (Type argument in type.GetGenericArguments()) Track(argument);
@@ -148,9 +161,18 @@ namespace LihuatLib.Mechanisms
                 writer.Write((byte)0); writer.Write(type.AssemblyQualifiedName);
             }
         }
-        private Type Type(BinaryReader reader)
+        private Type Type(BinaryReader reader, MethodInfo localOwner = null, int localIndex = -1)
         {
             byte kind = reader.ReadByte();
+            if (kind == 6)
+            {
+                string expected = reader.ReadString();
+                var locals = localOwner == null ? null : NativeRuntime.SourceBody(localOwner)?.LocalVariables;
+                if (locals == null || (uint)localIndex >= (uint)locals.Count) throw new InvalidDataException();
+                Type localType = locals[localIndex].LocalType;
+                if (!localType.IsFunctionPointer || FunctionPointerShape(localType) != expected) throw new InvalidDataException();
+                return localType;
+            }
             if (kind == 1)
             {
                 Module owner = module(Guid.ParseExact(reader.ReadString(), "N")) ?? throw new InvalidDataException();
@@ -182,6 +204,14 @@ namespace LihuatLib.Mechanisms
             if (!types.TryGetValue(name, out Type type))
                 types.Add(name, type = System.Type.GetType(name, identity => assembly(identity.FullName), null, true));
             return type;
+        }
+        private static string FunctionPointerShape(Type type)
+        {
+            if (!type.IsFunctionPointer) return type.HasElementType
+                ? type.ToString() + ":" + FunctionPointerShape(type.GetElementType()) : type.AssemblyQualifiedName;
+            return type.IsUnmanagedFunctionPointer + ":" + string.Join(";", type.GetFunctionPointerCallingConventions().Select(FunctionPointerShape))
+                + "(" + string.Join(";", type.GetFunctionPointerParameterTypes().Select(FunctionPointerShape)) + ")->"
+                + FunctionPointerShape(type.GetFunctionPointerReturnType());
         }
         private void Member(BinaryWriter writer, MemberInfo member)
         {
@@ -225,7 +255,7 @@ namespace LihuatLib.Mechanisms
         { writer.Write(paths.Length); foreach (LifeObjectPath path in paths) Path(writer, path); }
         private LifeObjectPath[] Paths(BinaryReader reader)
         {
-            var paths = new LifeObjectPath[Count(reader, 32)];
+            var paths = new LifeObjectPath[Count(reader, 4096)];
             for (int i = 0; i < paths.Length; i++) paths[i] = Path(reader, 0);
             return paths;
         }
@@ -238,11 +268,14 @@ namespace LihuatLib.Mechanisms
             { writer.Write((byte)2); Member(writer, argument.Item1); writer.Write(argument.Item2); }
             else if (path.Root is Tuple<MethodInfo, LifeObjectPath> indexed)
             { writer.Write((byte)3); Member(writer, indexed.Item1); Path(writer, indexed.Item2); }
+            else if (path.Root is LifeClosureAllocation allocation)
+            { writer.Write((byte)5); Member(writer, allocation.Method); writer.Write(allocation.Instruction); }
             else throw new InvalidDataException();
             Fields(writer, path.Fields);
         }
         private LifeObjectPath Path(BinaryReader reader, int depth)
         {
+            if (depth >= 256) throw new InvalidDataException();
             object root;
             switch (reader.ReadByte())
             {
@@ -251,6 +284,7 @@ namespace LihuatLib.Mechanisms
                 case 2: root = Tuple.Create((MethodInfo)Member(reader), reader.ReadInt32()); break;
                 case 3: root = Tuple.Create((MethodInfo)Member(reader), Path(reader, depth + 1)); break;
                 case 4: Fields(reader); return LifeObjectPath.Recursive;
+                case 5: root = new LifeClosureAllocation((MethodInfo)Member(reader), reader.ReadInt32()); break;
                 default: throw new InvalidDataException();
             }
             LifeObjectPath result = LifeObjectPath.Symbol(root);

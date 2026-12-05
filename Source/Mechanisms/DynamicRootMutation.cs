@@ -39,6 +39,8 @@ namespace LihuatLib.Mechanisms
                 if (instruction.operand is FieldInfo field)
                 {
                     if (instruction.opcode == OpCodes.Stfld && Guards(field)) replacement = Setter(field);
+                    else if ((instruction.opcode == OpCodes.Stfld || instruction.opcode == OpCodes.Stsfld)
+                        && GeneratedMethodCatalogue.Sensitive(field)) replacement = GeneratedFieldWrites.Write(field);
                     else if ((instruction.opcode == OpCodes.Ldflda || instruction.opcode == OpCodes.Ldsflda)
                         && !LocalValueAddress.IsLocal(instructions, index) && GeneratedMethodCatalogue.Sensitive(field) && (returnsReference
                             || IndirectFieldMutation.Writes(instructions, _ => false, address: line => ReferenceEquals(line, instruction))))

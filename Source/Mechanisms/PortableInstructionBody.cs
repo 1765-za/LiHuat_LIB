@@ -42,10 +42,6 @@ namespace LihuatLib.Mechanisms
             return result;
         }
 
-        // Reflection.Emit cannot import runtime function-pointer Type tokens; calli retains the complete ABI.
-        private static Type EmittedLocalType(Type type) => type.IsFunctionPointer ? typeof(IntPtr)
-            : type.IsByRef && type.GetElementType().IsFunctionPointer ? typeof(IntPtr).MakeByRefType() : type;
-
         private static void AddBlocks(List<CodeInstruction> previous, CodeInstruction current,
             Dictionary<int, List<ExceptionEvent>> events, int offset)
         {

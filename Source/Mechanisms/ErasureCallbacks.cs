@@ -31,6 +31,8 @@ namespace LihuatLib.Mechanisms
                 || method.IsGenericMethod || method.DeclaringType.IsGenericType || method.DeclaringType.IsValueType
                 || method.ReturnType.IsByRef || method.ReturnType.IsPointer || method.Name == "ExposeData"
                 || method.IsStatic && !method.GetParameters().Any(ErasureCallbackIl.TargetArgument)) return;
+            // Default gate results would break equality, hashing and ordering invariants.
+            if (CollectionIdentityMethod.Matches(method)) return;
             try
             {
                 if (method.GetMethodBody() == null) return;

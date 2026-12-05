@@ -22,7 +22,7 @@ namespace LihuatLib.Mechanisms
             var visited = new HashSet<MethodInfo>();
             var pending = new Stack<MethodInfo>();
             pending.Push(method);
-            while (pending.Count != 0 && visited.Count < 128)
+            while (pending.Count != 0 && visited.Count < 1024)
             {
                 MethodInfo current = pending.Pop();
                 if (!visited.Add(current)) continue;

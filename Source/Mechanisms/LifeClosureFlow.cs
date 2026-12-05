@@ -10,6 +10,8 @@ namespace LihuatLib.Mechanisms
     {
         private readonly MethodInfo method;
         private readonly int instruction;
+        internal MethodInfo Method => method;
+        internal int Instruction => instruction;
         public LifeClosureAllocation(MethodInfo method, int instruction) { this.method = method; this.instruction = instruction; }
         public bool Equals(LifeClosureAllocation other) => other != null && method == other.method && instruction == other.instruction;
         public override bool Equals(object value) => Equals(value as LifeClosureAllocation);

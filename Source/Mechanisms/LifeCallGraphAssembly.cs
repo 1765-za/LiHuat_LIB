@@ -8,6 +8,7 @@ namespace LihuatLib.Mechanisms
     {
         internal readonly Assembly Assembly;
         internal readonly bool Limited;
+        internal readonly bool BudgetLimited;
         internal readonly int IndirectCalls, Edges;
         private readonly Dictionary<MethodInfo, int> identifiers;
         private readonly MethodInfo[] methods;
@@ -15,9 +16,10 @@ namespace LihuatLib.Mechanisms
         private readonly byte[] kinds, incomingKinds;
         internal int MethodCount => outgoingOffsets.Length - 1;
 
-        internal LifeCallGraphAssembly(Assembly assembly, Dictionary<MethodInfo, LifeCallEdge[]> outgoing, bool limited, int indirectCalls)
+        internal LifeCallGraphAssembly(Assembly assembly, Dictionary<MethodInfo, LifeCallEdge[]> outgoing, bool limited, int indirectCalls, bool budgetLimited = false)
         {
             Assembly = assembly; Limited = limited; IndirectCalls = indirectCalls;
+            BudgetLimited = budgetLimited;
             identifiers = new Dictionary<MethodInfo, int>(outgoing.Count);
             var members = new List<MethodInfo>(outgoing.Count);
             int Identifier(MethodInfo method)
@@ -82,7 +84,7 @@ namespace LihuatLib.Mechanisms
             Queue<(MethodInfo Method, int Depth)> pending)
         {
             if (!identifiers.TryGetValue(source, out int id) || id >= MethodCount) return;
-            for (int edge = outgoingOffsets[id]; edge < outgoingOffsets[id + 1] && previous.Count < 4096; edge++)
+            for (int edge = outgoingOffsets[id]; edge < outgoingOffsets[id + 1] && previous.Count < LifeCallGraphRepository.MethodLimit; edge++)
             {
                 if ((kinds[edge] & (byte)(LifeCallKind.Direct | LifeCallKind.Virtual)) == 0) continue;
                 MethodInfo target = methods[targets[edge]];

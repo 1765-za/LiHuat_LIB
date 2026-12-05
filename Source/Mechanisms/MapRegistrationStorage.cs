@@ -30,6 +30,20 @@ namespace LihuatLib.Mechanisms
 
         internal static CellRect Footprint(Thing thing) => GenAdj.OccupiedRect(position(thing), rotation(thing), thing.def.size);
 
+        internal static bool HasPawnBody(Map map, Pawn pawn, CellRect footprint)
+        {
+            if (map == null || map.Disposed) return false;
+            if (RegistrationStorage.Holder(map.spawnedThings, pawn, false)
+                || ThingListerStorage.ContainsByDefinition(map.listerThings, pawn)
+                || map.mapPawns.AllPawnsSpawned.Contains(pawn)
+                || RegistrationStorage.List(drawing(map.dynamicDrawManager), pawn, false)
+                || RegistrationStorage.List(tooltips(map.tooltipGiverList), pawn, false)
+                || all(map.attackTargetsCache).Contains(pawn)) return true;
+            foreach (IntVec3 cell in footprint.ClipInsideMap(map))
+                if (cell.GetThingList(map).Contains(pawn)) return true;
+            return false;
+        }
+
         internal static bool Placed(Map map, Thing thing)
         {
             if (map == null || thing == null || mapIndex(thing) < 0 || mapIndex(thing) >= Find.Maps.Count

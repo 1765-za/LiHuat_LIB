@@ -65,7 +65,7 @@ namespace LihuatLib.Mechanisms
                         Owner = method.DeclaringType.TypeHandle.Value,
                         Method = method.MethodHandle.Value,
                         Code = pin.AddrOfPinnedObject(),
-                        Precode = method.ContainsGenericParameters ? IntPtr.Zero : method.MethodHandle.GetFunctionPointer(),
+                        Precode = method.ContainsGenericParameters ? IntPtr.Zero : CoreClrEntryAddress.Precode(method),
                         Length = (uint)code.Length
                     };
                 }

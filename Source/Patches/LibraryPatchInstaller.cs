@@ -32,7 +32,7 @@ namespace LihuatLib.Patches
             if (domains || starBlood || astral || starPaths || combat) Patch(typeof(StarBloodDamagePatch));
             if (domains || starBlood)
                 Patch(typeof(RegistrationRemovalPatch), typeof(ListedPawnRemovalPatch),
-                    typeof(GriddedPawnRemovalPatch), typeof(TooltipArrivalPatch), typeof(TooltipDeparturePatch),
+                    typeof(GriddedPawnRemovalPatch), typeof(CellPawnRemovalPatch), typeof(TooltipArrivalPatch), typeof(TooltipDeparturePatch),
                     typeof(MapSelectionPatch));
             if (starBlood || astral || starPaths || combat) Patch(typeof(StarBloodHediffPatch));
             if (starBlood)

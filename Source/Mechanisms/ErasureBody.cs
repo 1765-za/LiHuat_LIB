@@ -47,13 +47,13 @@ namespace LihuatLib.Mechanisms
             ErasureCorpse.Retire(corpse);
             ErasureDeparture.Remove(pawn);
             RegistrationStorage.Process(pawn, container, footprint, true);
-            bool releasedFromContainer = !RegistrationStorage.Holder(container, pawn, false);
-            if (releasedFromContainer) Commit(pawn);
+            if (RegistrationStorage.Process(pawn, container, footprint, false))
+            { LastFailure = "Terminal registration retained."; Incomplete++; return false; }
+            Commit(pawn);
             Find.ColonistBar?.MarkColonistsDirty();
-            bool result = releasedFromContainer && (PawnLife.Dead(pawn) || !stopObservers && pawn.health == null)
+            bool result = (PawnLife.Dead(pawn) || !stopObservers && pawn.health == null)
                 && MapState(pawn) == -3 && pawn.markedForDiscard && pawn.holdingOwner == null
-                && LihuatGame.Current?.Admission.Contains(pawn) != true
-                && !RegistrationStorage.Process(pawn, container, footprint, false);
+                && LihuatGame.Current?.Admission.Contains(pawn) != true;
             if (result) { ErasureReferences.Remove(pawn); Verified++; }
             else { LastFailure = "Terminal state or registration retained."; Incomplete++; }
             return result;

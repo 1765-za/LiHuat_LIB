@@ -25,7 +25,7 @@ namespace LihuatLib.Mechanisms
         public static LifeCallEdge[] Callees(MethodInfo method) => Repository?.Callees(method) ?? Array.Empty<LifeCallEdge>();
         public static LifeCallAnalysis[] Analyses(MethodInfo method) => LifeAnalysisCoordinator.Shared?.CallAnalyses(method) ?? Array.Empty<LifeCallAnalysis>();
         public static MethodInfo[] FindPath(MethodInfo source, MethodInfo target, int maximumDepth = 16)
-            => Repository?.FindPath(source, target, Math.Clamp(maximumDepth, 0, 32)) ?? Array.Empty<MethodInfo>();
+            => Repository?.FindPath(source, target, Math.Clamp(maximumDepth, 0, 256)) ?? Array.Empty<MethodInfo>();
     }
 
 }

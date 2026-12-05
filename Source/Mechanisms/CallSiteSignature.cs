@@ -25,6 +25,27 @@ namespace LihuatLib.Mechanisms
         private readonly Type[] requiredParameters;
         private readonly Type[] optionalParameters;
 
+        internal Type ReturnType => returnType;
+        internal int ArgumentCount => requiredParameters.Length + optionalParameters.Length
+            + (!unmanaged && (managedCallingConvention & CallingConventions.HasThis) != 0
+                && (managedCallingConvention & CallingConventions.ExplicitThis) == 0 ? 1 : 0);
+
+        internal static CallSiteSignature Read(MethodBase method, byte[] signature) => Parse(method.Module, signature,
+            method.DeclaringType?.IsGenericType == true ? method.DeclaringType.GetGenericArguments() : null,
+            method.IsGenericMethod ? method.GetGenericArguments() : null);
+
+        internal bool Matches(MethodInfo method)
+        {
+            if (unmanaged || method == null || method.ReturnType != returnType || optionalParameters.Length != 0
+                || (managedCallingConvention & CallingConventions.ExplicitThis) != 0
+                || method.IsStatic == ((managedCallingConvention & CallingConventions.HasThis) != 0)) return false;
+            ParameterInfo[] parameters = method.GetParameters();
+            if (parameters.Length != requiredParameters.Length) return false;
+            for (int i = 0; i < parameters.Length; i++)
+                if (parameters[i].ParameterType != requiredParameters[i]) return false;
+            return true;
+        }
+
         private CallSiteSignature(
             bool unmanaged,
             CallingConventions managedCallingConvention,

@@ -37,6 +37,16 @@ namespace LihuatLib.Patches
         static bool Prefix(Thing t) => LihuatGame.Current?.Domains.AllowsRegistrationRemoval(t, true) != false
             && !PawnContinuity.BlocksRemoval(t, movementAllowed: true);
     }
+    [DispatchTarget(typeof(ThingGrid), "DeregisterInCell")]
+    [DispatchOrder(162)]
+    internal static class CellPawnRemovalPatch
+    {
+        static bool Prefix(ThingGrid __instance, Thing t)
+        {
+            if (t is not Pawn pawn || PawnContinuity.Find(pawn)?.Map?.thingGrid != __instance) return true;
+            return !PawnContinuity.BlocksRemoval(t, movementAllowed: true);
+        }
+    }
     [DispatchTarget]
     [DispatchOrder(170)]
     internal static class LivingCorpsePatch

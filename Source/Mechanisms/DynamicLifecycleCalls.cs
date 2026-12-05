@@ -14,10 +14,14 @@ namespace LihuatLib.Mechanisms
         private static readonly Dictionary<(MethodInfo, OpCode), DynamicMethod> calls = new();
         private static readonly object sync = new();
 
-        internal static bool Candidate(MethodInfo method, OpCode opcode) => (opcode == OpCodes.Call || opcode == OpCodes.Callvirt)
-            && (PawnCollectionCalls.Known(method) || !method.IsStatic && method.DeclaringType != null
-            && typeof(Entity).IsAssignableFrom(method.DeclaringType) && ReverseLifecycle.Destructive(method)
-            && (method.ReturnType == typeof(void) || method.ReturnType == typeof(bool)));
+        internal static bool Candidate(MethodInfo method, OpCode opcode)
+        {
+            if (method == null || opcode != OpCodes.Call && opcode != OpCodes.Callvirt) return false;
+            if (PawnCollectionCalls.Known(method)) return true;
+            Type owner = OriginalGameMetadata.Definition(method).DeclaringType;
+            return !method.IsStatic && (typeof(Entity).IsAssignableFrom(owner) || owner == typeof(Pawn_HealthTracker))
+                && ReverseLifecycle.Destructive(method) && (method.ReturnType == typeof(void) || method.ReturnType == typeof(bool));
+        }
 
         internal static bool TryWrap(MethodInfo method, OpCode opcode, out DynamicMethod guarded)
         {
@@ -59,8 +63,11 @@ namespace LihuatLib.Mechanisms
             finally { DynamicWriteCatalogue.Building = previous; }
         }
 
-        private static bool Allows(Entity receiver, bool departure) => receiver is not Pawn pawn
-            || departure && MapTransfer.InHandoff(pawn) || !PawnContinuity.Protects(pawn);
+        private static bool Allows(object receiver, bool departure)
+        {
+            Pawn pawn = receiver as Pawn ?? LihuatGame.Current?.Subjects.Find(receiver)?.Subject.Pawn;
+            return pawn == null || departure && MapTransfer.InHandoff(pawn) || !PawnContinuity.Protects(pawn);
+        }
 
         internal static byte[] Rewrite(byte[] code, Func<int, MemberInfo> resolve, Func<DynamicMethod, int> tokenFor)
         {

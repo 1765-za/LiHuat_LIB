@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using HarmonyLib;
 using LihuatLib.StarBlood;
 using Verse;
@@ -13,7 +14,8 @@ namespace LihuatLib.Mechanisms
         private sealed class SaveValue<T>(T value) { internal T Value = value; }
         private static ref T SaveReference<T>(T value) => ref new SaveValue<T>(value).Value;
         private static readonly object sync = new();
-        private static readonly List<FieldInfo> fields = new();
+        private static FieldInfo[] fields = new FieldInfo[32];
+        private static int fieldCount;
         private static readonly Dictionary<(FieldInfo, bool), DynamicMethod> accessors = new();
         internal static DynamicMethod Reference(FieldInfo field) => Accessor(field, true);
         internal static DynamicMethod Write(FieldInfo field) => Accessor(field, false);
@@ -45,7 +47,7 @@ namespace LihuatLib.Mechanisms
             lock (sync)
             {
                 if (accessors.TryGetValue((field, address), out DynamicMethod existing)) return existing;
-                int slot = fields.Count; fields.Add(field);
+                int slot = fieldCount;
                 Type receiverType = field.DeclaringType.IsValueType ? field.DeclaringType.MakeByRefType() : field.DeclaringType;
                 Type[] receiver = field.IsStatic ? Type.EmptyTypes : new[] { receiverType };
                 Type[] parameters = address ? receiver : field.IsStatic ? new[] { field.FieldType } : new[] { receiverType, field.FieldType };
@@ -86,28 +88,50 @@ namespace LihuatLib.Mechanisms
                     il.Emit(field.IsStatic ? OpCodes.Stsfld : OpCodes.Stfld, field);
                 }
                 il.Emit(OpCodes.Ret);
+                PublishField(slot, field);
                 accessors.Add((field, address), method);
                 return method;
             }
         }
 
-        private static FieldInfo Field(int slot) { lock (sync) return fields[slot]; }
+        private static void PublishField(int slot, FieldInfo field)
+        {
+            // A published accessor keeps its slot across table growth.
+            FieldInfo[] table = fields;
+            if (slot == table.Length)
+            {
+                var expanded = new FieldInfo[table.Length * 2];
+                Array.Copy(table, expanded, table.Length);
+                expanded[slot] = field;
+                Volatile.Write(ref fields, expanded);
+            }
+            else Volatile.Write(ref table[slot], field);
+            fieldCount++;
+        }
+
+        private static FieldInfo Field(int slot)
+        {
+            FieldInfo[] table = Volatile.Read(ref fields);
+            return Volatile.Read(ref table[slot]);
+        }
         private static void RequireWrite(int slot, object target, object value)
         {
-            FieldInfo field = Field(slot);
+            FieldInfo field = OriginalGameMetadata.Definition(Field(slot));
+            if (value != null && field.FieldType.IsEnum && value.GetType() != field.FieldType)
+                value = Enum.ToObject(field.FieldType, value);
             if (!PawnContinuity.BlocksWrite(field, target, value) && FieldWriteProtection.Allows(field, target, value)) return;
             Denied(field);
         }
         private static void RequireAddress(int slot, object target)
         {
-            FieldInfo field = Field(slot);
+            FieldInfo field = OriginalGameMetadata.Definition(Field(slot));
             if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
                 && FieldWriteProtection.AllowsAddress(field, target)) return;
             Denied(field);
         }
         private static bool NeedsSaveCopy(int slot, object target)
         {
-            FieldInfo field = Field(slot);
+            FieldInfo field = OriginalGameMetadata.Definition(Field(slot));
             if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
                 && FieldWriteProtection.AllowsAddress(field, target)) return false;
             if (Scribe.mode == LoadSaveMode.Saving) return true;

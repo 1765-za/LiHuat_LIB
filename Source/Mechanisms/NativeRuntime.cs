@@ -170,7 +170,7 @@ namespace LihuatLib.Mechanisms
                 {
                     IntPtr control = CoreClrEntryAddress.Code(method);
                     if (entry.Applied) NativeEntryBackend.Publish(method.MethodHandle.Value, previous, expected, control);
-                    else NativeEntryBackend.Register(method.MethodHandle.Value, method.MethodHandle.GetFunctionPointer(), previous, expected, control);
+                    else NativeEntryBackend.Register(method.MethodHandle.Value, CoreClrEntryAddress.Precode(method), previous, expected, control);
                     entry.Applied = true;
                 }
                 catch

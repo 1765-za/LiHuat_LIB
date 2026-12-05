@@ -36,7 +36,8 @@ namespace LihuatLib.Mechanisms
         internal static bool Eligible(MethodInfo method) => LifeIlReader.HasMetadataBody(method) && method.Name != "Finalize"
             && method.Name != nameof(IDisposable.Dispose) && !method.IsGenericMethod
             && !method.DeclaringType.IsGenericType && !method.DeclaringType.IsValueType
-            && !method.ReturnType.IsByRef && !method.ReturnType.IsPointer && !method.GetParameters().Any(p => p.ParameterType.IsPointer);
+            && !method.ReturnType.IsByRef && !method.ReturnType.IsPointer && !method.GetParameters().Any(p => p.ParameterType.IsPointer)
+            && !CollectionIdentityMethod.Matches(method);
 
         internal static void Install(MethodInfo method)
         {

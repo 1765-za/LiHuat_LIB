@@ -24,7 +24,7 @@ namespace LihuatLib.Mechanisms
 
         internal static Delegate Wrap(Delegate callback)
         {
-            if (callback.Target is Wrapped) return callback;
+            if (callback.Target is Wrapped || CollectionIdentityMethod.Matches(callback.Method)) return callback;
             MethodInfo invoke = callback.GetType().GetMethod("Invoke");
             ParameterInfo[] parameters = invoke.GetParameters();
             if (invoke.ReturnType.IsByRef || invoke.ReturnType.IsPointer || !parameters.Any(IsPawn)) return callback;

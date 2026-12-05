@@ -21,6 +21,7 @@ namespace LihuatLib.Mechanisms
 
         private static int Entry(MethodBase original)
         {
+            original = OriginalGameMetadata.Definition(original);
             Type type = original.DeclaringType;
             if (type?.Assembly != typeof(Pawn).Assembly) return -1;
             if (type == typeof(PawnComponentsUtility))
@@ -53,7 +54,7 @@ namespace LihuatLib.Mechanisms
             int entry = Entry(original);
             if (entry < 0) return replacement;
             Type[] arguments = replacement.GetParameters().Select(p => p.ParameterType).ToArray();
-            int recipient = original.DeclaringType == typeof(WorldPawns) ? 1 : 0;
+            int recipient = OriginalGameMetadata.Definition(original).DeclaringType == typeof(WorldPawns) ? 1 : 0;
             DynamicMethod wrapper = new DynamicMethod(Guid.NewGuid().ToString("N"), replacement.ReturnType, arguments, typeof(ReverseLifecycle).Module, true);
             ILGenerator il = wrapper.GetILGenerator();
             Label allowed = il.DefineLabel();

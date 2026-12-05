@@ -17,7 +17,8 @@ namespace LihuatLib.Mechanisms
             public LifeDeathEffect[] Deaths;
             public LifeDependency[] Dependencies;
             public HashSet<MethodInfo> Context;
-            public int Incomplete;
+            public HashSet<MethodInfo> Traversed;
+            public long Incomplete;
         }
         private readonly Type rootType;
         private readonly LifeIlReader reader;
@@ -28,7 +29,10 @@ namespace LihuatLib.Mechanisms
         private readonly HashSet<MethodInfo> executionRoots = new HashSet<MethodInfo>();
         private readonly Dictionary<MethodInfo, Dictionary<LifeFlowMemo, CallSummary>> summaries = new Dictionary<MethodInfo, Dictionary<LifeFlowMemo, CallSummary>>();
         private readonly Dictionary<MethodInfo, Dictionary<LifeFlowMemo, List<CallSummary>>> recursiveSummaries = new Dictionary<MethodInfo, Dictionary<LifeFlowMemo, List<CallSummary>>>();
-        private int incompletePaths;
+        private long incompletePaths;
+        private readonly HashSet<MethodInfo> limitedMethods = new();
+        private readonly HashSet<MethodInfo> unreadableMethods = new();
+        private readonly Stack<HashSet<MethodInfo>> traversal = new();
         private bool boundCallback;
         public int Unreadable;
         public int Limited;
@@ -56,7 +60,7 @@ namespace LihuatLib.Mechanisms
             for (int i = 0; i < args.Length; i++) args[i] = new LifeFlowValue(paths: new[] { LifeObjectPath.Symbol(Tuple.Create(method, i)) });
             if (!method.IsStatic) args[0] = new LifeFlowValue(paths: new[] { new LifeObjectPath() });
             Walk(method, args, LifeFlowValue.Empty, new HashSet<MethodInfo>(), new List<LifeDeathEffect>());
-            Limited = incompletePaths;
+            Limited = limitedMethods.Count;
         }
 
         private LifeControlFlow Read(MethodInfo method)
@@ -66,17 +70,31 @@ namespace LihuatLib.Mechanisms
             try
             {
                 List<CodeInstruction> instructions = reader.Read(method);
-                if (instructions == null) { Unreadable++; return null; }
+                if (instructions == null) { MarkUnreadable(method); return null; }
                 if (instructions.Any(IsExecutionEntry)) executionRoots.Add(method);
                 result = new LifeControlFlow(instructions);
                 methods[method] = result;
                 return result;
             }
-            catch (Exception) { Unreadable++; return null; }
+            catch (Exception) { MarkUnreadable(method); return null; }
+        }
+
+        private void MarkUnreadable(MethodInfo method)
+        {
+            unreadableMethods.Add(method);
+            Unreadable = unreadableMethods.Count;
+            MarkLimited(method);
+        }
+
+        private void MarkLimited(MethodInfo method)
+        {
+            limitedMethods.Add(method);
+            incompletePaths++;
         }
 
         private static bool IsExecutionEntry(CodeInstruction instruction)
         {
+            if (instruction.opcode == OpCodes.Calli) return true;
             if (instruction.opcode == OpCodes.Stfld && instruction.operand is FieldInfo field)
                 return field.DeclaringType == typeof(Pawn_HealthTracker) && field.Name == "healthState";
             if (!(instruction.operand is MethodInfo method)) return false;
@@ -89,7 +107,8 @@ namespace LihuatLib.Mechanisms
         private LifeFlowValue Walk(MethodInfo method, LifeFlowValue[] args, LifeFlowValue inherited, HashSet<MethodInfo> callers,
             List<LifeDeathEffect> deaths, Dictionary<LifeObjectPath, LifeFlowValue> captures = null)
         {
-            if (callers.Contains(method)) { incompletePaths++; return LifeFlowValue.Empty; }
+            if (traversal.Count > 0) traversal.Peek().Add(method);
+            if (callers.Contains(method)) { MarkLimited(method); return LifeFlowValue.Empty; }
             Dictionary<LifeFlowMemo, CallSummary> group = null;
             LifeFlowMemo callKey = null;
             if (callers.Count > 0)
@@ -97,23 +116,28 @@ namespace LihuatLib.Mechanisms
                 if (!summaries.TryGetValue(method, out group)) summaries[method] = group = new Dictionary<LifeFlowMemo, CallSummary>();
                 callKey = new LifeFlowMemo(0, args, new Dictionary<int, LifeFlowValue>(), new HashSet<int>(),
                     new[] { new KeyValuePair<long, LifeFlowValue>(0, inherited) }, captures);
-                if (group != null && group.TryGetValue(callKey, out CallSummary cached))
+                if (group.TryGetValue(callKey, out CallSummary cached) && !cached.Traversed.Overlaps(callers))
                 {
+                    if (traversal.Count > 0) traversal.Peek().UnionWith(cached.Traversed);
                     deaths.AddRange(cached.Deaths); Dependencies.AddRange(cached.Dependencies);
                     return cached.Returned;
                 }
                 if (recursiveSummaries.TryGetValue(method, out var recursive) && recursive.TryGetValue(callKey, out var candidates))
                     foreach (CallSummary candidate in candidates)
-                        if (candidate.Context.SetEquals(callers))
+                        if (candidate.Context.SetEquals(callers.Where(candidate.Traversed.Contains)))
                         {
+                            if (traversal.Count > 0) traversal.Peek().UnionWith(candidate.Traversed);
                             incompletePaths += candidate.Incomplete;
                             deaths.AddRange(candidate.Deaths); Dependencies.AddRange(candidate.Dependencies);
                             return candidate.Returned;
                         }
             }
-            int dependencyStart = Dependencies.Count, incompleteStart = incompletePaths;
+            int dependencyStart = Dependencies.Count;
+            long incompleteStart = incompletePaths;
             LifeControlFlow flow = Read(method);
-            if (flow == null) { incompletePaths++; return LifeFlowValue.Empty; }
+            if (flow == null) { MarkLimited(method); return LifeFlowValue.Empty; }
+            var traversed = new HashSet<MethodInfo> { method };
+            traversal.Push(traversed);
             HashSet<MethodInfo> parentCallers = callers;
             callers = new HashSet<MethodInfo>(callers) { method };
             var pending = new Stack<State>(); pending.Push(new State { Captures = LifeClosureFlow.Copy(captures) });
@@ -196,15 +220,24 @@ namespace LihuatLib.Mechanisms
                         state.Pop();
                     }
                     else if (op == "pop" || op == "initobj") state.Pop();
-                    else if (op == "call" || op == "callvirt" || op == "newobj")
+                    else if (op == "call" || op == "callvirt" || op == "newobj" || op == "calli")
                     {
-                        MethodBase called = (MethodBase)line.operand;
-                        var values = new LifeFlowValue[called.GetParameters().Length + (!called.IsStatic && op != "newobj" ? 1 : 0)];
+                        CallSiteSignature signature = op == "calli" ? CallSiteSignature.Read(method, (byte[])line.operand) : null;
+                        MethodBase called = signature == null ? (MethodBase)line.operand : state.Pop().Constant as MethodInfo;
+                        if (signature != null && !signature.Matches(called as MethodInfo)) called = null;
+                        int argumentCount = signature?.ArgumentCount
+                            ?? called.GetParameters().Length + (!called.IsStatic && op != "newobj" ? 1 : 0);
+                        var values = new LifeFlowValue[argumentCount];
                         for (int i = values.Length - 1; i >= 0; i--) values[i] = state.Pop();
                         if (callers.Count == 1 && !boundCallback && op != "newobj")
                             AddDeferredSite(method, flow, pc, condition, args, state.Locals);
                         LifeFlowValue value = LifeFlowValue.Empty;
-                        if (called is MethodInfo callee)
+                        if (called == null)
+                        {
+                            MarkLimited(method);
+                            if (signature.ReturnType != typeof(void)) state.Stack.Add(LifeFlowValue.Dependencies(values));
+                        }
+                        else if (called is MethodInfo callee)
                         {
                             if (IsDeath(callee) && values.Length > 0 && !LifePostMortemFlow.IsCorpse(values[0]))
                             {
@@ -245,7 +278,7 @@ namespace LihuatLib.Mechanisms
                             else if (LifeResourceEvidence.IsCustom(callee.DeclaringType) && !callee.ContainsGenericParameters && relevance.Needed(callee))
                             {
                                 var effects = new List<LifeDeathEffect>();
-                                int incomplete = incompletePaths;
+                                long incomplete = incompletePaths;
                                 value = Walk(callee, values, condition, callers, effects, state.Captures);
                                 deaths.AddRange(effects);
                                 if (callers.Count == 1 && incompletePaths == incomplete && effects.Count > 0 && effects.All(e => e.Receivers.Length == 1))
@@ -290,19 +323,21 @@ namespace LihuatLib.Mechanisms
                         state.Stack.Add(new LifeFlowValue(operands.Fields, counterOwners: operands.CounterOwners, stateFields: operands.StateFields));
                     }
                     else if (op == "leave" || op == "leave.s") state.Stack.Clear();
-                    else if (!LifeStackEffects.Apply(state, line.opcode)) { Unreadable++; incompletePaths++; break; }
+                    else if (!LifeStackEffects.Apply(state, line.opcode)) { MarkUnreadable(method); break; }
                     state.Position = flow.Next[pc][0];
                 }
             }
+            traversal.Pop();
+            if (traversal.Count > 0) traversal.Peek().UnionWith(traversed);
             if (group != null)
             {
                 var summary = new CallSummary { Returned = returned, Deaths = deaths.ToArray(), Dependencies = Dependencies.Skip(dependencyStart).ToArray(),
-                    Incomplete = incompletePaths - incompleteStart };
+                    Traversed = traversed, Incomplete = incompletePaths - incompleteStart };
                 if (summary.Incomplete == 0) group[callKey] = summary;
                 else
                 {
-                    // Recursion depends on the active call set; reuse only within the same context.
-                    summary.Context = parentCallers;
+                    // Only ancestors reached by this summary can change where its recursive expansion stops.
+                    summary.Context = new HashSet<MethodInfo>(parentCallers.Where(traversed.Contains));
                     if (!recursiveSummaries.TryGetValue(method, out var recursive))
                         recursiveSummaries[method] = recursive = new Dictionary<LifeFlowMemo, List<CallSummary>>();
                     if (!recursive.TryGetValue(callKey, out var candidates)) recursive[callKey] = candidates = new List<CallSummary>();
@@ -314,6 +349,7 @@ namespace LihuatLib.Mechanisms
 
         private void AddSite(MethodInfo method, LifeControlFlow flow, int pc, LifeFlowValue condition, LifeObjectPath[] receivers, LifeFlowValue[] args)
         {
+            if (flow.Code[pc].operand is not MemberInfo) return;
             if (receivers.Length == 0 || receivers.Select(p => p.PawnIdentity()).Distinct().Count() != 1) return;
             bool indexed = condition.CounterOwners.Any(key => key.PawnIdentity().Equals(receivers[0].PawnIdentity()));
             bool stateOwned = !boundCallback && condition.StateFields.Count > 0 && !method.IsStatic && LifeOwnerPath.Matches(recordOwner, receivers);

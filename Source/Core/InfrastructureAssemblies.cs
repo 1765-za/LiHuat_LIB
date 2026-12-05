@@ -5,13 +5,22 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Runtime.CompilerServices;
 using System.Diagnostics;
+using System.Threading;
 using LihuatLib.Mechanisms;
 
 namespace LihuatLib.Core
 {
     public static class InfrastructureAssemblies
     {
+        private sealed class Membership(HashSet<Assembly> published, HashSet<Assembly> pending)
+        {
+            internal readonly HashSet<Assembly> Published = published;
+            internal readonly HashSet<Assembly> Pending = pending;
+        }
+
         private static readonly HashSet<Assembly> assemblies = new HashSet<Assembly> { typeof(InfrastructureAssemblies).Assembly };
+        private static Membership membership = new(new HashSet<Assembly>(assemblies), null);
+        private static int registrationDepth;
         private static string policyKey = ComputePolicyKey();
         internal static string PolicyKey { get { lock (assemblies) return policyKey; } }
         internal static Assembly[] Snapshot() { lock (assemblies) return assemblies.ToArray(); }
@@ -33,17 +42,36 @@ namespace LihuatLib.Core
                     || caller != null && PatchProvenance.ReplacesInfrastructure(caller);
                 if (!trusted && (LibraryCapabilities.Frozen || callerAssembly != assembly || assembly.IsDynamic))
                     throw new System.InvalidOperationException("Infrastructure registration requires a startup consumer declaration.");
-                assemblies.Add(assembly);
-                policyKey = ComputePolicyKey();
+                registrationDepth++;
                 try
                 {
+                    assemblies.Add(assembly);
+                    PublishPending();
+                    policyKey = ComputePolicyKey();
                     if (nativeReady) PatchIntegrity.RegisterInfrastructure(assembly);
                     InfrastructureMethodProtection.Register(assembly);
                 }
                 catch { assemblies.Remove(assembly); policyKey = ComputePolicyKey(); throw; }
+                finally
+                {
+                    if (--registrationDepth == 0)
+                        Volatile.Write(ref membership, new Membership(new HashSet<Assembly>(assemblies), null));
+                    else PublishPending();
+                }
             }
         }
-        public static bool Contains(Assembly assembly) { lock (assemblies) return assemblies.Contains(assembly); }
+
+        private static void PublishPending() =>
+            Volatile.Write(ref membership, new Membership(membership.Published, new HashSet<Assembly>(assemblies)));
+
+        public static bool Contains(Assembly assembly)
+        {
+            Membership current = Volatile.Read(ref membership);
+            if (current.Published.Contains(assembly)) return true;
+            if (current.Pending?.Contains(assembly) != true) return false;
+            // Protection setup can query its own pending registration.
+            lock (assemblies) return assemblies.Contains(assembly);
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool IsCaller(Assembly observed, Assembly required = null)

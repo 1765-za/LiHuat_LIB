@@ -26,13 +26,15 @@ namespace LihuatLib.Domains
             IntVec3 cell = preferred.Standable(map) ? preferred : CellFinder.StandableCellNear(preferred, map, 8);
             if (!cell.IsValid) throw new InvalidOperationException("No valid domain destination cell for " + thing.ThingID);
             Pawn pawn = thing as Pawn;
-            if (pawn != null && (DenyLivingTransfer?.Invoke(pawn) == true || PawnLife.Dead(pawn)))
+            if (pawn != null && (DeniesLivingTransfer(pawn) || PawnLife.Dead(pawn)))
                 throw new InvalidOperationException("Cannot transfer a terminal or dead pawn as living.");
             bool drafted = pawn?.Drafted == true;
             using (new MapTransferIntent(thing, map, true)) MapTransfer.Place(thing, map, cell, thing.Rotation);
             if (drafted) pawn.drafter.Drafted = true;
             pawn?.Drawer.tweener.ResetTweenedPosToRoot();
         }
+
+        internal bool DeniesLivingTransfer(Pawn pawn) => DenyLivingTransfer?.Invoke(pawn) == true;
 
         internal bool StoreIn(Thing thing, ThingOwner holder)
         {

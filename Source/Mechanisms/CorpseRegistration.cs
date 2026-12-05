@@ -34,21 +34,55 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        public static bool Settle(Pawn pawn)
+        public static Corpse OwnedCorpse(Pawn pawn)
+            => pawn?.Corpse is Corpse corpse && !corpse.Destroyed && ReferenceEquals(corpse.InnerPawn, pawn) ? corpse : null;
+
+        public static bool Cleared(Pawn pawn, Map source, CellRect footprint)
+            => mapIndex(pawn) < 0 && !MapRegistrationStorage.HasPawnBody(source, pawn, footprint);
+
+        public static bool Settle(Pawn pawn) => Settle(pawn, pawn.MapHeld, MapRegistrationStorage.Footprint(pawn));
+
+        public static bool Settle(Pawn pawn, Map source, CellRect footprint)
         {
             if (!OperationScope.Terminates(pawn))
                 throw new InvalidOperationException("Corpse registration settlement requires a terminal operation.");
-            if (!PawnLife.Dead(pawn) || !(pawn.holdingOwner?.Owner is Corpse corpse)
-                || !ReferenceEquals(corpse.InnerPawn, pawn)) return false;
+            Corpse corpse = OwnedCorpse(pawn);
+            if (pawn.health == null || (corpse == null && Find.WorldPawns?.AllPawnsDead.Contains(pawn) != true)) return false;
+            if (corpse == null && pawn.holdingOwner?.Owner is IThingHolder holder && holder is not Map) return false;
+
             int index = mapIndex(pawn);
-            if (index < 0) return true;
-            Map map = index < Find.Maps.Count ? Find.Maps[index] : null;
-            CellRect footprint = MapRegistrationStorage.Footprint(pawn);
-            mapIndex(pawn) = -1;
-            if (map != null) MapTransferResidue.Clear(map, pawn, footprint);
-            LifecycleComponentRelease.Killed(pawn);
-            return mapIndex(pawn) < 0 && ReferenceEquals(pawn.holdingOwner?.Owner, corpse)
-                && (map == null || !MapTransferResidue.Contains(map, pawn, footprint));
+            if (index >= 0)
+            {
+                mapIndex(pawn) = -1;
+                if (index < Find.Maps.Count)
+                {
+                    Map registered = Find.Maps[index];
+                    CellRect occupied = MapRegistrationStorage.Footprint(pawn);
+                    MapTransferResidue.Clear(registered, pawn, occupied);
+                    if (MapRegistrationStorage.HasPawnBody(registered, pawn, occupied)) return false;
+                }
+            }
+            if (MapRegistrationStorage.HasPawnBody(source, pawn, footprint))
+                MapTransferResidue.Clear(source, pawn, footprint);
+            if (!Cleared(pawn, source, footprint)) return false;
+
+            if (corpse != null)
+            {
+                if (!ReferenceEquals(OwnedCorpse(pawn), corpse)) return false;
+                if (corpse.MapHeld != null && Find.WorldPawns?.Contains(pawn) == true)
+                {
+                    WorldRegistrationStorage.Process(Find.WorldPawns, pawn, true);
+                    if (Find.WorldPawns.Contains(pawn)) return false;
+                }
+            }
+            else
+            {
+                if (pawn.holdingOwner?.Owner is Map) pawn.holdingOwner = null;
+                if (pawn.holdingOwner != null || !Find.WorldPawns.AllPawnsDead.Contains(pawn)) return false;
+            }
+            PawnHealthStateAccess.Write(pawn.health, PawnHealthState.Dead);
+            if (index >= 0) LifecycleComponentRelease.Killed(pawn);
+            return PawnLife.Dead(pawn);
         }
     }
 }

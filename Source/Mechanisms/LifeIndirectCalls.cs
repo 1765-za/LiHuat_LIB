@@ -10,6 +10,7 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeIndirectCalls
     {
+        private const int ExpansionLimit = 1024;
         private readonly LifeIlReader reader;
         private readonly LifeFieldSetterEvidence setters;
         private readonly Dictionary<FieldInfo, object> fields = new();
@@ -24,12 +25,12 @@ namespace LihuatLib.Mechanisms
 
         internal LifeIndirectCalls(LifeIlReader reader) { this.reader = reader; setters = new LifeFieldSetterEvidence(reader); }
 
-        internal Dictionary<CodeInstruction, MethodInfo> Find(List<CodeInstruction> code)
+        internal Dictionary<CodeInstruction, MethodInfo> Find(List<CodeInstruction> code, MethodInfo owner)
         {
             var result = new Dictionary<CodeInstruction, MethodInfo>();
             InvokedCallbacks.Clear();
-            if (code.Any(line => line.opcode == OpCodes.Ldftn || line.opcode == OpCodes.Ldvirtftn
-                || line.operand is MethodInfo call && (Invokes(call) || WritesField(call) || setters.Matches(call)))) Walk(code, result);
+            if (code.Any(line => line.opcode == OpCodes.Ldftn || line.opcode == OpCodes.Ldvirtftn || line.opcode == OpCodes.Calli
+                || line.operand is MethodInfo call && (Invokes(call) || WritesField(call) || setters.Matches(call)))) Walk(code, result, owner);
             return result;
         }
 
@@ -44,35 +45,44 @@ namespace LihuatLib.Mechanisms
             if (!field.IsStatic || !field.IsInitOnly || !ConstantType(field.FieldType)) return null;
             if (fields.TryGetValue(field, out object value)) return value;
             Type type = field.DeclaringType;
-            if (!initialized.Add(type) || ++expansions > 128) return null;
+            if (!initialized.Add(type) || ++expansions > ExpansionLimit) return null;
             ConstructorInfo constructor = type.TypeInitializer;
             if (constructor == null) return null;
             try
             {
                 List<CodeInstruction> code = LifeIlReader.Decode(constructor, constructor.GetMethodBody()?.GetILAsByteArray());
-                if (code != null) Walk(code, null);
+                if (code != null) Walk(code, null, constructor);
             }
             catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error) || error is ArgumentException || error is BadImageFormatException)
             { Unresolved++; }
             return fields.TryGetValue(field, out value) ? value : null;
         }
 
-        private object Return(MethodInfo method)
+        private object Return(MethodInfo method, object[] arguments)
         {
-            if (returns.TryGetValue(method, out object value)) return value;
-            if (!method.IsStatic || !ConstantType(method.ReturnType) || method.GetParameters().Length != 0 || !LifeResourceEvidence.IsCustom(method.DeclaringType)
-                || ++expansions > 128) return null;
-            returns[method] = null;
-            List<CodeInstruction> code = reader.Read(method);
-            if (code != null) returns[method] = Walk(code, null);
-            return returns[method];
+            if (!method.IsStatic || !ConstantType(method.ReturnType) || !LifeResourceEvidence.IsCustom(method.DeclaringType)) return null;
+            ParameterInfo[] parameters = method.GetParameters();
+            bool parameterless = parameters.Length == 0;
+            if (parameterless && returns.TryGetValue(method, out object known)) return known;
+            if (!parameterless && (arguments.Length != parameters.Length || arguments.Any(value => value == null)
+                || parameters.Any(parameter => !ConstantType(parameter.ParameterType)))) return null;
+            if (!forwarding.Add(method)) return null;
+            try
+            {
+                if (++expansions > ExpansionLimit) { Unresolved++; return null; }
+                List<CodeInstruction> code = reader.Read(method);
+                object result = code == null ? null : Walk(code, null, method, arguments);
+                if (parameterless) returns[method] = result;
+                return result;
+            }
+            finally { forwarding.Remove(method); }
         }
 
         private static bool ConstantType(Type type) => typeof(MethodBase).IsAssignableFrom(type) || typeof(FieldInfo).IsAssignableFrom(type)
             || typeof(Delegate).IsAssignableFrom(type)
             || type == typeof(Type) || type == typeof(Type[]) || type == typeof(string) || type == typeof(BindingFlags);
 
-        private object Walk(List<CodeInstruction> code, Dictionary<CodeInstruction, MethodInfo> invoked, object[] arguments = null)
+        private object Walk(List<CodeInstruction> code, Dictionary<CodeInstruction, MethodInfo> invoked, MethodBase owner, object[] arguments = null)
         {
             var stack = new List<object>();
             var locals = new Dictionary<int, object>();
@@ -111,6 +121,22 @@ namespace LihuatLib.Mechanisms
                 }
                 if (op == OpCodes.Castclass || op == OpCodes.Isinst || op == OpCodes.Box || op == OpCodes.Unbox_Any) continue;
                 if (op == OpCodes.Conv_I1 || op == OpCodes.Conv_I2 || op == OpCodes.Conv_I4 || op == OpCodes.Conv_I8) continue;
+                if (op == OpCodes.Calli)
+                {
+                    MethodInfo target = Pop(stack) as MethodInfo;
+                    CallSiteSignature signature = CallSiteSignature.Read(owner, (byte[])line.operand);
+                    var values = new object[signature.ArgumentCount];
+                    for (int i = values.Length - 1; i >= 0; i--) values[i] = Pop(stack);
+                    object value = null;
+                    if (signature.Matches(target))
+                    {
+                        if (invoked != null) invoked[line] = target;
+                        value = Evaluate(target, values);
+                    }
+                    else Unresolved++;
+                    if (signature.ReturnType != typeof(void)) stack.Add(value);
+                    continue;
+                }
                 if (line.operand is MethodBase call && (op == OpCodes.Call || op == OpCodes.Callvirt || op == OpCodes.Newobj))
                 {
                     int count = call.GetParameters().Length + (!call.IsStatic && op != OpCodes.Newobj ? 1 : 0);
@@ -170,9 +196,9 @@ namespace LihuatLib.Mechanisms
             if (!known || !forwarding.Add(method)) return;
             try
             {
-                if (++expansions > 128) { Unresolved++; return; }
+                if (++expansions > ExpansionLimit) { Unresolved++; return; }
                 List<CodeInstruction> code = reader.Read(method);
-                if (code != null) Walk(code, invoked, values);
+                if (code != null) Walk(code, invoked, method, values);
             }
             finally { forwarding.Remove(method); }
         }
@@ -214,7 +240,7 @@ namespace LihuatLib.Mechanisms
                 return values.OfType<MethodInfo>().FirstOrDefault();
             if (method.DeclaringType == typeof(AccessTools) && method.Name == nameof(AccessTools.MethodDelegate))
                 return values.OfType<MethodInfo>().FirstOrDefault();
-            return Return(method);
+            return Return(method, values);
         }
 
         private static bool DestructiveValue(FieldInfo field, object value)

@@ -17,6 +17,54 @@ namespace LihuatLib.Mechanisms
         }
 
         private static readonly ConditionalWeakTable<MethodInfo, Publication> publications = new();
+        private static readonly Func<RuntimeMethodHandle, MethodInfo> dynamicSource = CreateDynamicSource();
+
+        internal static IntPtr PublishHandle(ref RuntimeMethodHandle handle, IntPtr result)
+        {
+            // Native entry snapshots require this method's CLR precode, not a published wrapper.
+            if (!DynamicWriteCatalogue.Ready || DynamicWriteCatalogue.Building || result == IntPtr.Zero
+                || CoreClrEntryAddress.ReadingPrecode(handle)) return result;
+            MethodInfo method = dynamicSource(handle) ?? RuntimeBodyBoundary.Resolve(handle) as MethodInfo;
+            return Publish(method, result);
+        }
+
+        private static Func<RuntimeMethodHandle, MethodInfo> CreateDynamicSource()
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
+            Type handle = typeof(RuntimeMethodHandle);
+            MethodInfo info = handle.GetMethod("GetMethodInfo", instance);
+            MethodInfo value = info.ReturnType.GetProperty("Value", instance).GetGetMethod(true);
+            Type internalHandle = value.ReturnType;
+            MethodInfo isDynamic = handle.GetMethod("IsDynamicMethod", statics, null, new[] { internalHandle }, null);
+            MethodInfo resolver = handle.GetMethod("GetResolver", statics, null, new[] { internalHandle }, null);
+            MethodInfo source = resolver.ReturnType.GetMethod("GetDynamicMethod", instance);
+            var method = new DynamicMethod("LihuatDynamicMethodSource", typeof(MethodInfo), new[] { handle }, typeof(DynamicWriteNative).Module, true);
+            ILGenerator il = method.GetILGenerator();
+            LocalBuilder key = il.DeclareLocal(internalHandle);
+            Label dynamic = il.DefineLabel(), resolved = il.DefineLabel();
+            il.Emit(OpCodes.Ldarga_S, (byte)0);
+            il.Emit(OpCodes.Call, info);
+            il.Emit(OpCodes.Callvirt, value);
+            il.Emit(OpCodes.Stloc, key);
+            il.Emit(OpCodes.Ldloc, key);
+            il.Emit(OpCodes.Call, isDynamic);
+            il.Emit(OpCodes.Brtrue, dynamic);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(dynamic);
+            il.Emit(OpCodes.Ldloc, key);
+            il.Emit(OpCodes.Call, resolver);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brtrue, resolved);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(resolved);
+            il.Emit(OpCodes.Callvirt, source);
+            il.Emit(OpCodes.Ret);
+            return method.CreateDelegate<Func<RuntimeMethodHandle, MethodInfo>>();
+        }
         internal static IntPtr Publish(MethodBase method, IntPtr result)
         {
             if (!DynamicWriteCatalogue.Ready || DynamicWriteCatalogue.Building || result == IntPtr.Zero || method is not MethodInfo info) return result;

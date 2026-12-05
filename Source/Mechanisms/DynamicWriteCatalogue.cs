@@ -154,10 +154,14 @@ namespace LihuatLib.Mechanisms
             return destructive;
         }
         internal static bool TryGet(DynamicMethod method, out Entry entry) => methods.TryGetValue(method, out entry);
-        internal static bool Vital(FieldInfo field) => field.DeclaringType == typeof(Pawn_HealthTracker) && (field.Name == "healthState" || field.Name == "pawn" || field.Name == "hediffSet")
-            || field.DeclaringType == typeof(Thing) && (field.Name == "mapIndexOrState" || field.Name == "def" || field.Name == "thingIDNumber")
-            || field.DeclaringType == typeof(Pawn) && (field.Name == "markedForDiscard" || field.Name == "health" || field.Name == "kindDef")
-            || PawnOwnedStructures.Backlink(field);
+        internal static bool Vital(FieldInfo field)
+        {
+            field = OriginalGameMetadata.Definition(field);
+            return field.DeclaringType == typeof(Pawn_HealthTracker) && (field.Name == "healthState" || field.Name == "pawn" || field.Name == "hediffSet")
+                || field.DeclaringType == typeof(Thing) && (field.Name == "mapIndexOrState" || field.Name == "def" || field.Name == "thingIDNumber")
+                || field.DeclaringType == typeof(Pawn) && (field.Name == "markedForDiscard" || field.Name == "health" || field.Name == "kindDef")
+                || PawnOwnedStructures.Backlink(field);
+        }
         private static Assembly Creator()
         {
             foreach (StackFrame frame in new StackTrace(false).GetFrames() ?? Array.Empty<StackFrame>())

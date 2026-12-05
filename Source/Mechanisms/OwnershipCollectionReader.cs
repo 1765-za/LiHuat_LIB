@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using HarmonyLib;
 using Verse;
 
@@ -9,8 +11,10 @@ namespace LihuatLib.Mechanisms
 {
     internal static class OwnershipCollectionReader
     {
-        private static readonly Dictionary<Type, Func<object, ErasureOwnership.Traversal, int, bool>> readers = new Dictionary<Type, Func<object, ErasureOwnership.Traversal, int, bool>>();
-        internal static bool Supports(Type type)
+        private static readonly ConcurrentDictionary<Type, bool> supported = new();
+        private static readonly ConcurrentDictionary<Type, Lazy<Func<object, ErasureOwnership.Traversal, int, bool>>> readers = new();
+        internal static bool Supports(Type type) => supported.GetOrAdd(type, static key => Classify(key));
+        private static bool Classify(Type type)
         {
             if (type.IsArray) return true;
             if (OwnershipIndirectReader.Supports(type)) return true;
@@ -26,9 +30,8 @@ namespace LihuatLib.Mechanisms
         internal static bool Visit(object value, ErasureOwnership.Traversal work, int depth)
         {
             Type type = value.GetType();
-            Func<object, ErasureOwnership.Traversal, int, bool> read;
-            lock (readers)
-                if (!readers.TryGetValue(type, out read)) readers[type] = read = Build(type);
+            Func<object, ErasureOwnership.Traversal, int, bool> read = readers.GetOrAdd(type,
+                static key => new Lazy<Func<object, ErasureOwnership.Traversal, int, bool>>(() => Build(key), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
             return read(value, work, depth);
         }
 

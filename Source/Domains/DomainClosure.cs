@@ -97,9 +97,10 @@ namespace LihuatLib.Domains
                             IntVec3 current = DomainCoordinates.InArena(group.Areas, group.Map, entity.Map, entity.Position);
                             entity.Move(destination, RetreatCell(survivor, destination, current + translation));
                         }
-                        foreach (Thing thing in things)
+                        foreach (Thing item in things)
                         {
-                            if (thing.MapHeld == destination) continue;
+                            Thing thing = DomainTransit.PrepareDeparture(item, group.Map);
+                            if (thing == null || thing.MapHeld == destination) continue;
                             IntVec3 current = DomainCoordinates.InArena(group.Areas, group.Map, thing.MapHeld, thing.PositionHeld);
                             TransferTo(thing, destination, RetreatCell(survivor, destination, current + translation));
                         }
@@ -120,12 +121,14 @@ namespace LihuatLib.Domains
                             var destinations = new DomainReturnDestinations(group.Areas);
                             DomainReturnDestination exit = destinations.Resolve(store.Source, store.Anchor);
                             DomainEntityTransit.Return(group.Areas, destinations);
-                            foreach (DomainMember member in members) DomainTransit.Return(member, destinations);
-                            foreach (Thing thing in DomainTransit.Contents(group.Areas))
+                            foreach (DomainMember member in members) DomainTransit.Return(member, destinations, group.Map);
+                            foreach (Thing item in DomainTransit.Contents(group.Areas))
                             {
+                                Thing thing = DomainTransit.PrepareDeparture(item, group.Map);
+                                if (thing == null) continue;
                                 IntVec3 position = DomainCoordinates.OnSource(group.Areas, group.Map, thing.MapHeld, thing.PositionHeld);
                                 DomainReturnDestination destination = destinations.Resolve(store.Source, position);
-                                TransferTo(thing, destination.Map, destination.Cell);
+                                if (thing.MapHeld != destination.Map) TransferTo(thing, destination.Map, destination.Cell);
                             }
                             Current.Game.CurrentMap = exit.Map;
                         }

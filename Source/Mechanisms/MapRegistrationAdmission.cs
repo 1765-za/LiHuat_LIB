@@ -12,7 +12,13 @@ namespace LihuatLib.Mechanisms
         private static readonly AccessTools.FieldRef<DynamicDrawManager, Map> drawMap =
             AccessTools.FieldRefAccess<DynamicDrawManager, Map>("map");
 
-        internal static bool Pawn(MapPawns registry, Pawn pawn) => Allows(pawn, pawnMap(registry));
+        internal static bool Pawn(MapPawns registry, Pawn pawn)
+        {
+            Map destination = pawnMap(registry);
+            if (!Allows(pawn, destination)) return false;
+            PawnArrivalComponents.Ensure(pawn, destination);
+            return true;
+        }
         internal static bool Grid(ThingGrid registry, Thing thing) => Allows(thing, gridMap(registry));
         internal static bool Draw(DynamicDrawManager registry, Thing thing) => Allows(thing, drawMap(registry));
         internal static bool Region(Thing thing, Map map) => thing?.def != null && map != null

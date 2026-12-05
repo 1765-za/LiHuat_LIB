@@ -75,8 +75,7 @@ namespace LihuatLib.Domains
             {
                 foreach (DomainMember member in area.Members)
                 {
-                    Thing thing = PawnLife.Dead(member.Pawn) ? (Thing)member.Pawn.Corpse : member.Pawn;
-                    if (!member.Returned && thing != null && !thing.Destroyed) things.Add(thing);
+                    if (!member.Returned && MemberBody(member.Pawn) is Thing thing) things.Add(thing);
                 }
                 foreach (Map map in new[] { area.Map, area.HomeMap }.Where(m => m != null).Distinct())
                 {
@@ -112,40 +111,84 @@ namespace LihuatLib.Domains
         public static void Restore(DomainMove move, DomainReturnDestinations destinations)
         {
             if (move.Restored) return;
-            Thing thing = move.Thing;
-            if (thing == null || thing.Destroyed) { move.Restored = true; return; }
+            Thing thing = PrepareDeparture(move.Thing);
+            if (thing == null) { move.Restored = true; return; }
             DomainReturnDestination destination = destinations.Resolve(move.Map, move.Position);
             ThingOwner container = move.HeldPawn == null ? null : DomainContainers.Resolve(move.HeldPawn);
-            if (container != null && ThingOwnerUtility.GetRootMap(container.Owner) == destination.Map && thing is Pawn pawn && !PawnLife.Dead(pawn))
+            if (container != null && ThingOwnerUtility.GetRootMap(container.Owner) == destination.Map && thing is Pawn)
             {
                 if (!LihuatGame.Current.Domains.StoreIn(thing, container)) throw new InvalidOperationException("Domain rollback container rejected " + thing.ThingID);
             }
             else LihuatGame.Current.Domains.TransferTo(thing, destination.Map, destination.Cell);
             thing.Rotation = move.Rotation;
-            if (move.HeldPawn != null && move.HeldPawn.Pawn.drafter != null) move.HeldPawn.Pawn.drafter.Drafted = move.HeldPawn.DraftedOnEntry;
+            if (move.HeldPawn != null && thing is Pawn pawn && pawn.drafter != null) pawn.drafter.Drafted = move.HeldPawn.DraftedOnEntry;
             move.Restored = true;
         }
 
         public static bool Empty(Map map) => map == null || !Contents(new[] { new DomainArea { Map = map, HomeMap = map } }).Any();
 
-        public static void Return(DomainMember member, DomainReturnDestinations destinations)
+        private static Thing MemberBody(Pawn pawn)
+        {
+            if (pawn == null || pawn.Destroyed || pawn.Discarded) return null;
+            if (pawn.Corpse is Corpse corpse) return corpse.Destroyed ? null : corpse;
+            if (PawnLife.Dead(pawn) || pawn.MapHeld == null && Find.WorldPawns?.AllPawnsDead.Contains(pawn) == true) return null;
+            return pawn;
+        }
+
+        internal static Thing PrepareDeparture(Thing thing, Map arena = null)
+        {
+            if (thing is not Pawn pawn) return thing?.Destroyed == false ? thing : null;
+            Thing body = MemberBody(pawn);
+            bool worldDead = body == null && !pawn.Destroyed && !pawn.Discarded && Find.WorldPawns?.AllPawnsDead.Contains(pawn) == true;
+            if (body is Corpse || worldDead)
+            {
+                Map source = pawn.Map ?? body?.MapHeld ?? arena;
+                CellRect footprint = pawn.OccupiedRect();
+                bool duplicateWorldBody = body is Corpse && body.MapHeld != null && Find.WorldPawns.Contains(pawn);
+                if (!PawnLife.Dead(pawn) || duplicateWorldBody || !CorpseRegistration.Cleared(pawn, source, footprint))
+                {
+                    using var operation = new OperationScope(OperationKind.TerminalDeath, pawn);
+                    if (!CorpseRegistration.Settle(pawn, source, footprint))
+                        throw new InvalidOperationException("Domain death registration retained: " + pawn.ThingID);
+                }
+                return body;
+            }
+            if (body is not Pawn && !pawn.Spawned) return body;
+            LihuatGame game = LihuatGame.Current;
+            if (!game.Domains.DeniesLivingTransfer(pawn)) return body;
+
+            game.Domains.SettleBlockedDeparture?.Invoke(pawn);
+            body = MemberBody(pawn);
+            if (body is Pawn) throw new InvalidOperationException("Domain departure held by living transfer policy: " + pawn.ThingID);
+            return body;
+        }
+
+        public static void Return(DomainMember member, DomainReturnDestinations destinations, Map arena)
         {
             if (member.Returned) return;
+            if (!member.Transferred) { member.Returned = true; return; }
             Pawn pawn = member.Pawn;
-            Thing thing = PawnLife.Dead(pawn) ? (Thing)pawn.Corpse : pawn;
-            if (!member.Transferred || thing == null || thing.Destroyed) { member.Returned = true; return; }
+            Thing thing = PrepareDeparture(pawn, arena);
+            if (thing == null) { member.Returned = true; return; }
             DomainReturnDestination destination = destinations.Resolve(member.Source, member.Position);
-            if (!member.ReturnDraftCaptured) { member.ReturnDrafted = pawn.Drafted; member.ReturnDraftCaptured = true; }
-            if (pawn.Faction != member.Faction) pawn.SetFaction(member.Faction);
+            if (thing is Pawn && !member.ReturnDraftCaptured) { member.ReturnDrafted = pawn.Drafted; member.ReturnDraftCaptured = true; }
+            if (pawn.Faction != member.Faction)
+            {
+                pawn.SetFaction(member.Faction);
+                thing = PrepareDeparture(pawn, arena);
+                if (thing == null) { member.Returned = true; return; }
+            }
             if (thing.MapHeld == destination.Map) { member.Returned = true; return; }
-            ThingOwner container = DomainContainers.Resolve(member);
-            if (container != null && ThingOwnerUtility.GetRootMap(container.Owner) == destination.Map && !PawnLife.Dead(pawn))
+            ThingOwner container = thing is Pawn ? DomainContainers.Resolve(member) : null;
+            if (container != null && ThingOwnerUtility.GetRootMap(container.Owner) == destination.Map)
             {
                 if (LihuatGame.Current.Domains.StoreIn(pawn, container)) { member.Returned = true; return; }
+                thing = PrepareDeparture(pawn, arena);
+                if (thing == null) { member.Returned = true; return; }
             }
             LihuatGame.Current.Domains.TransferTo(thing, destination.Map, destination.Cell);
             thing.Rotation = member.Rotation;
-            if (!PawnLife.Dead(pawn) && pawn.drafter != null) pawn.drafter.Drafted = member.ReturnDrafted;
+            if (thing is Pawn && !PawnLife.Dead(pawn) && pawn.drafter != null) pawn.drafter.Drafted = member.ReturnDrafted;
             member.Returned = true;
         }
     }

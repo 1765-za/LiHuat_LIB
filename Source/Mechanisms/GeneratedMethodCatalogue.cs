@@ -29,7 +29,8 @@ namespace LihuatLib.Mechanisms
         private sealed class Eligibility
         {
             internal readonly bool Generated;
-            internal Eligibility(Assembly assembly) => Generated = assembly.IsDynamic || string.IsNullOrEmpty(assembly.Location);
+            internal Eligibility(Assembly assembly) => Generated = assembly.IsDynamic || string.IsNullOrEmpty(assembly.Location)
+                || OriginalGameMetadata.IsReplica(assembly.ManifestModule);
         }
 
         internal static bool TryGet(MethodInfo method, out Policy policy, bool generated = false, bool definition = false)
@@ -47,13 +48,19 @@ namespace LihuatLib.Mechanisms
             finally { DynamicWriteCatalogue.Building = previous; }
         }
 
-        internal static bool Sensitive(FieldInfo field) => DynamicWriteCatalogue.Vital(field) || GeneratedIntegrity.Owns(field)
-            || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn)
-            || Loading.DefinitionLoadBoundary.Registry != null && Loading.DefinitionStructure.Sensitive(field);
+        internal static bool Sensitive(FieldInfo field)
+        {
+            field = OriginalGameMetadata.Definition(field);
+            return DynamicWriteCatalogue.Vital(field) || GeneratedIntegrity.Owns(field)
+                || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn)
+                || Loading.DefinitionLoadBoundary.Registry != null && Loading.DefinitionStructure.Sensitive(field);
+        }
         internal static void Invalidate() => policies.Clear();
 
         private static Policy Analyze(MethodInfo root)
         {
+            if (OriginalGameMetadata.IsReplica(root.Module) && ReverseLifecycle.Destructive(root))
+                return new Policy(Array.Empty<FieldInfo>(), false, true, false);
             var fields = new HashSet<FieldInfo>();
             var visited = new HashSet<MethodInfo>();
             var pending = new Stack<MethodInfo>();

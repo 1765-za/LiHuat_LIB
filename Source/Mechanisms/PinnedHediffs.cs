@@ -26,6 +26,7 @@ namespace LihuatLib.Mechanisms
             public float Severity;
             public Dictionary<FieldInfo, object> Identity;
             public int Slot = -1;
+            public int Until = -1;
         }
         // Field-reference emission can enter BlocksWrite before the remaining static fields are initialized.
         private static Core.RetainedState<Registry> registry = new(new Registry(null));
@@ -43,7 +44,9 @@ namespace LihuatLib.Mechanisms
             registry = new(new Registry(Current.Game));
         }
 
-        public static void Pin(Pawn pawn, Hediff hediff)
+        public static void Pin(Pawn pawn, Hediff hediff) => Pin(pawn, hediff, -1);
+
+        public static void Pin(Pawn pawn, Hediff hediff, int until)
         {
             LibraryCapabilities.Require(LibraryCapability.HediffProtection);
             if (pawn?.health?.hediffSet == null || hediff?.def == null) return;
@@ -59,7 +62,7 @@ namespace LihuatLib.Mechanisms
             var identity = new Dictionary<FieldInfo, object>();
             foreach (FieldInfo field in IdentityFields(hediff.GetType())) identity.Add(field, field.GetValue(hediff));
             var entry = new Entry { Owner = owner, Hediff = hediff, Def = hediff.def, Part = hediff.Part,
-                Severity = Math.Max(.001f, severity(hediff)), Identity = identity };
+                Severity = Math.Max(.001f, severity(hediff)), Identity = identity, Until = until };
             owner.Entries.Add(entry); entries.Add(hediff, entry);
             Reconcile(pawn, true);
         }
@@ -74,14 +77,16 @@ namespace LihuatLib.Mechanisms
             return identityFields[type] = fields.ToArray();
         }
 
-        public static bool Contains(Hediff hediff) => game == Current.Game && hediff != null && entries.TryGetValue(hediff, out _);
+        private static bool Active(Entry entry) => entry.Until < 0 || (Find.TickManager?.TicksGame ?? 0) < entry.Until;
+        public static bool Contains(Hediff hediff) => game == Current.Game && hediff != null
+            && entries.TryGetValue(hediff, out Entry entry) && Active(entry);
         internal static HediffSet OwnerOf(List<Hediff> list) => game == Current.Game && list != null
             && lists.TryGetValue(list, out Owner owner) && ReferenceEquals(owner.Set.hediffs, list) ? owner.Set : null;
         internal static void BindHealth(Pawn pawn, HediffSet set)
         {
             if (game != Current.Game || !owners.TryGetValue(pawn, out Owner owner) || owner.Set == set) return;
             foreach (Entry entry in owner.Entries)
-                if (!set.hediffs.Contains(entry.Hediff)) set.hediffs.Add(entry.Hediff);
+                if (Active(entry) && !set.hediffs.Contains(entry.Hediff)) set.hediffs.Add(entry.Hediff);
             sets.Remove(owner.Set);
             lists.Remove(owner.Set.hediffs);
             owner.Set = set;
@@ -117,12 +122,12 @@ namespace LihuatLib.Mechanisms
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
             if (DeveloperExecution.Active) return true;
-            if (game != Current.Game || hediff == null || !entries.TryGetValue(hediff, out Entry entry) || value == entry.Severity) return true;
+            if (game != Current.Game || hediff == null || !entries.TryGetValue(hediff, out Entry entry) || !Active(entry) || value == entry.Severity) return true;
             BlockedWrites++; return false;
         }
         private static bool Protected(List<Hediff> list, Hediff hediff) => Configuration.HighMechanismPolicy.Maintenance && !DeveloperExecution.Active && game == Current.Game && list != null
             && lists.TryGetValue(list, out Owner owner) && ReferenceEquals(owner.Set.hediffs, list)
-            && hediff != null && entries.TryGetValue(hediff, out Entry entry) && ReferenceEquals(entry.Owner, owner);
+            && hediff != null && entries.TryGetValue(hediff, out Entry entry) && Active(entry) && ReferenceEquals(entry.Owner, owner);
 
         public static void Reconcile(Pawn pawn) => Reconcile(pawn, false);
         private static void Reconcile(Pawn pawn, bool explicitPin)
@@ -132,6 +137,9 @@ namespace LihuatLib.Mechanisms
             writing = true;
             try
             {
+                for (int i = owner.Entries.Count - 1; i >= 0; i--)
+                    if (!Active(owner.Entries[i])) Unpin(owner.Entries[i].Hediff);
+                if (owner.Entries.Count == 0) return;
                 if (pawn.health == null) return;
                 if (pawn.health.hediffSet != owner.Set) { pawn.health.hediffSet = owner.Set; Restored++; }
                 if (owner.Set.pawn != pawn) { owner.Set.pawn = pawn; Restored++; }
@@ -171,7 +179,7 @@ namespace LihuatLib.Mechanisms
             if (DeveloperExecution.Active) return false;
             if (writing || game != Current.Game || field == null || target == null) return false;
             bool blocked = false;
-            if (target is Hediff hediff && entries.TryGetValue(hediff, out Entry entry))
+            if (target is Hediff hediff && entries.TryGetValue(hediff, out Entry entry) && Active(entry))
             {
                 if (entry.Identity.TryGetValue(field, out object identity)) blocked = !Equals(identity, value);
                 else if (field.Name == "pawn") blocked = !ReferenceEquals(value, entry.Owner.Pawn);
@@ -179,9 +187,10 @@ namespace LihuatLib.Mechanisms
                 else if (field.Name == "part") blocked = !ReferenceEquals(value, entry.Part);
                 else if (field.Name == "severityInt") blocked = !(value is float number) || number != entry.Severity;
             }
-            else if (target is HediffSet set && sets.TryGetValue(set, out Owner owner))
+            else if (target is HediffSet set && sets.TryGetValue(set, out Owner owner) && owner.Entries.Any(Active))
             {
-                if (field.Name == "hediffs") blocked = !(value is List<Hediff> replacement) || owner.Entries.Any(e => !replacement.Contains(e.Hediff));
+                if (field.Name == "hediffs") blocked = !(value is List<Hediff> replacement)
+                    || owner.Entries.Any(e => Active(e) && !replacement.Contains(e.Hediff));
                 else if (field.Name == "pawn") blocked = !ReferenceEquals(value, owner.Pawn);
             }
             if (blocked) BlockedWrites++;

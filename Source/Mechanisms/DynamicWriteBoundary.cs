@@ -18,8 +18,15 @@ namespace LihuatLib.Mechanisms
                 AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitField)), 0, 1, 2);
             NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.Emit), new[] { typeof(OpCode), typeof(MethodInfo) }),
                 AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitCall)), 0, 1, 2);
+            NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.EmitCall),
+                new[] { typeof(OpCode), typeof(MethodInfo), typeof(Type[]) }),
+                AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitCallSignature)), 0, 1, 2, 3);
             NativeIlGuards.Guard(AccessTools.DeclaredMethod(typeof(DynamicMethod), nameof(DynamicMethod.Invoke)),
                 AccessTools.Method(typeof(DynamicWritePolicy), nameof(DynamicWritePolicy.RequireInvoke)), 0, 4);
+            MethodInfo pointer = AccessTools.Method(typeof(RuntimeMethodHandle), nameof(RuntimeMethodHandle.GetFunctionPointer), Type.EmptyTypes);
+            MethodInfo publishPointer = AccessTools.Method(typeof(DynamicWriteNative), nameof(DynamicWriteNative.PublishHandle));
+            NativeIlGuards.RegisterTransform(pointer, typeof(DynamicWriteNative).FullName, NativeIlGuards.ResultOrder + 1,
+                body => IndependentIl.Filter(pointer, body, publishPointer));
             foreach (Type[] signature in new[] { new[] { typeof(Type) }, new[] { typeof(Type), typeof(object) } })
             {
                 NativeIlGuards.Guard(AccessTools.Method(typeof(DynamicMethod), nameof(DynamicMethod.CreateDelegate), signature),
@@ -38,6 +45,14 @@ namespace LihuatLib.Mechanisms
             if (!DynamicRootMutation.Emit(generator, opcode, field)) return false;
             DynamicWriteCatalogue.Observe(generator, opcode, field);
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
+                && (opcode == OpCodes.Stfld || opcode == OpCodes.Stsfld)
+                && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
+                && GeneratedMethodCatalogue.Sensitive(field) && !DynamicWriteCatalogue.For(generator).Trusted)
+            {
+                generator.Emit(OpCodes.Call, GeneratedFieldWrites.Write(field));
+                return false;
+            }
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
                 && (opcode == OpCodes.Ldflda || opcode == OpCodes.Ldsflda)
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
                 && DynamicWriteCatalogue.ReturnsReference(generator) && GeneratedMethodCatalogue.Sensitive(field)
@@ -48,8 +63,18 @@ namespace LihuatLib.Mechanisms
             }
             return true;
         }
+        private static bool EmitCallSignature(ILGenerator generator, OpCode opcode, MethodInfo method, Type[] optionalParameters)
+        {
+            if (method == null || method.ContainsGenericParameters || optionalParameters?.Length > 0)
+            {
+                DynamicWriteCatalogue.ObserveCall(generator, opcode, method);
+                return true;
+            }
+            return EmitCall(generator, opcode, method);
+        }
         private static bool EmitCall(ILGenerator generator, OpCode opcode, MethodInfo method)
         {
+            DynamicWriteCatalogue.ObserveCall(generator, opcode, method);
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && opcode == OpCodes.Call
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
                 && !DynamicWriteCatalogue.For(generator).Trusted
@@ -68,7 +93,6 @@ namespace LihuatLib.Mechanisms
                 generator.Emit(OpCodes.Call, guarded);
                 return false;
             }
-            DynamicWriteCatalogue.ObserveCall(generator, opcode, method);
             return true;
         }
     }
