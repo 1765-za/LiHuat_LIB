@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using LihuatLib.Core;
 using RimWorld.Planet;
 using RimWorld;
 using Verse;
@@ -22,7 +23,7 @@ namespace LihuatLib.Mechanisms
             MethodInfo spawn = AccessTools.Method(typeof(GenSpawn), nameof(GenSpawn.Spawn),
                 new[] { typeof(Thing), typeof(IntVec3), typeof(Map), typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool) });
             NativeIlGuards.RegisterLayer(spawn, typeof(SpawnCompletion).FullName, NativeIlGuards.BodyOrder,
-                body => SpawnCompletionEmitter.CatchRejected(spawn, body), false);
+                body => SpawnCompletionEmitter.CatchRejected(spawn, body));
             NativeIlGuards.Scoped(spawn,
                 AccessTools.Method(typeof(NativeAdmissionGuards), nameof(BeginSpawn)), new[] { 0, 1, 2, 5 },
                 AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndSpawn)), Array.Empty<int>());
@@ -32,7 +33,7 @@ namespace LihuatLib.Mechanisms
                 NativeIlGuards.Guard(setup,
                     AccessTools.Method(typeof(NativeAdmissionGuards), nameof(AdmitSpawn)), 0, 1);
                 NativeIlGuards.RegisterLayer(setup, typeof(SpawnCompletion).FullName, NativeIlGuards.ResultOrder,
-                    body => SpawnCompletionEmitter.ValidateSetup(setup, body), false);
+                    body => SpawnCompletionEmitter.ValidateSetup(setup, body));
             }
             NativeIlGuards.Guard(AccessTools.Method(typeof(MapPawns), nameof(MapPawns.RegisterPawn)),
                 AccessTools.Method(typeof(MapRegistrationAdmission), nameof(MapRegistrationAdmission.Pawn)), 0, 1);
@@ -55,7 +56,7 @@ namespace LihuatLib.Mechanisms
             NativeIlGuards.RegisterLayer(pawnSetup, typeof(NativeAdmissionGuards).FullName + ".SetupCompletion", NativeIlGuards.ScopeOrder,
                 body => IlBoundaryEmitter.Scope(pawnSetup, body,
                     AccessTools.Method(typeof(NativeAdmissionGuards), nameof(BeginSetup)), new[] { 0 },
-                    AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndSetup)), Array.Empty<int>()), false);
+                    AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndSetup)), Array.Empty<int>()));
         }
 
         private static bool Admit(Thing thing) => !(thing is Pawn pawn)
@@ -90,7 +91,7 @@ namespace LihuatLib.Mechanisms
             }
             scope = new MapTransferIntent(thing, destination);
             return !(thing is Pawn pawn) || !pawn.Spawned
-                || LihuatGame.Current?.Lifecycle.Block(pawn, DestructiveEntry.DeSpawn) != true && !StarBlood.PawnContinuity.Protects(pawn);
+                || LihuatGame.Current?.Lifecycle.Blocks(pawn, DestructiveEntry.DeSpawn) != true && !StarBlood.PawnContinuity.Protects(pawn);
         }
         private static void EndSkip(IDisposable scope) => scope?.Dispose();
         private static bool AdmitFlightSpawn(Pawn pawn, Map map)
@@ -99,7 +100,9 @@ namespace LihuatLib.Mechanisms
             if (pawn == null || map == null || pawn.Spawned || OperationScope.Transferring || OperationScope.Terminates(pawn)) return true;
             return Admit(pawn) && LihuatGame.Current?.Domains.AllowsSpawn(pawn, map) != false;
         }
-        private static bool AdmitWorld(Pawn pawn) => LihuatGame.Current?.Domains.AllowsWorld(pawn) != false && Admit(pawn);
+        private static bool AdmitWorld(Pawn pawn) => LihuatGame.Current?.Domains.AllowsWorld(pawn) != false
+            && (Admit(pawn) || PawnLife.Dead(pawn) && !pawn.Spawned && !pawn.Discarded
+                && (LifecycleExecution.EndingLife(pawn) || pawn.Corpse?.InnerPawn == pawn));
         private static Pawn Generated(Pawn result) { if (result != null) LihuatGame.Current?.Lifecycle.Generated(result); return result; }
         private static void BeforeGeneration() => LihuatGame.Current?.Regeneration.BeforeGeneration();
         private static bool BeginSetup(Pawn pawn, out Pawn state) { state = pawn; return true; }

@@ -16,14 +16,18 @@ namespace LihuatLib.Domains
         internal static bool BeginTakeoff<TFlyer>(Pawn pawn, ref IntVec3 destination, out FlightScope scope, ref TFlyer result) where TFlyer : Thing
         {
             scope = null;
-            if (pawn?.MapHeld is Map map)
+            if (pawn?.Map is not Map map || PawnLife.Dead(pawn) || pawn.Destroyed || pawn.Discarded
+                || LihuatGame.Current?.Lifecycle.AllowsRegistration(pawn) == false)
             {
-                if (LihuatGame.Current?.Domains.Contains(pawn) == true) destination = destination.ClampInsideMap(map);
-                if (!DomainShellRules.PlaceArrival(pawn, map, ref destination)) destination = pawn.PositionHeld;
-                scope = new FlightScope(pawn, map);
+                result = null;
+                return false;
             }
+            if (LihuatGame.Current?.Domains.Contains(pawn) == true) destination = destination.ClampInsideMap(map);
+            if (!DomainShellRules.PlaceArrival(pawn, map, ref destination)) destination = pawn.PositionHeld;
+            scope = new FlightScope(pawn, map);
             return true;
         }
+        internal static void Depart(Thing thing, DestroyMode mode) => MapTransfer.Detach(thing);
         internal static bool BeginLanding(Thing flyer, out FlightScope scope)
         {
             scope = null;

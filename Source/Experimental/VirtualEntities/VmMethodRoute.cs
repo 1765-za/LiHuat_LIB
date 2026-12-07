@@ -43,7 +43,7 @@ namespace LihuatLib.Experimental.VirtualEntities
                 throw new ArgumentOutOfRangeException(nameof(recipient));
             var route = new VmMethodRoute(session, method, recipient, kind, args[recipient] == typeof(IntPtr));
             registry.TryAdd(route.token, route);
-            try { NativeIlGuards.RegisterLayer(method, LayerId, LayerOrder, route.Build, false); }
+            try { NativeIlGuards.RegisterLayer(method, LayerId, LayerOrder, route.Build); }
             catch { registry.TryRemove(route.token, out _); throw; }
             return route;
         }

@@ -22,7 +22,7 @@ namespace LihuatLib.Domains
 
         public bool AllowsSpawn(Pawn pawn, Map map)
         {
-            if (DeveloperExecution.Active || Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving) return true;
+            if (Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving) return true;
             if (pawn != null && byPawn.TryGetValue(pawn, out Encounter group))
                 return map == group.Map || MapTransferIntent.AuthorizedDestination(pawn, map);
             if (map == null || !byMap.TryGetValue(map, out group)) return true;

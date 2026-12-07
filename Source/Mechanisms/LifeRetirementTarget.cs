@@ -7,7 +7,7 @@ using Verse;
 
 namespace LihuatLib.Mechanisms
 {
-    internal enum LifeRetirementTarget { Argument = 0, Instance = 16, ComponentParent = 32 }
+    internal enum LifeRetirementTarget { Argument = 0, Instance = 16, ComponentParent = 32, Mask = Instance | ComponentParent }
 
     internal static class LifeRetirementReceiver
     {

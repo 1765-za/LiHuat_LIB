@@ -39,6 +39,8 @@ namespace LihuatLib.Mechanisms
             if (!DynamicWriteCatalogue.Ready || DynamicWriteCatalogue.Building || method == null || method is DynamicMethod) return false;
             method = MethodIdentity.Declaration(method);
             if (!generated && !(method.ReturnType.IsByRef && LifeResourceEvidence.IsCustom(method.DeclaringType))
+                && UnsafeFieldMetadata.Resolve(method) == null && !UnsafeFieldMetadata.SensitiveCall(method)
+                && !LifeRetirementGuard.RequiresFieldPolicy(method.Module.Assembly)
                 && !assemblies.GetValue(method.Module.Assembly, assembly => new Eligibility(assembly)).Generated) return false;
             if (method.IsAbstract || method.ContainsGenericParameters && !definition || GeneratedIntegrity.Owns(method)
                 || PatchProvenance.ReplacesInfrastructure(method)) return false;
@@ -48,11 +50,17 @@ namespace LihuatLib.Mechanisms
             finally { DynamicWriteCatalogue.Building = previous; }
         }
 
-        internal static bool Sensitive(FieldInfo field)
+        internal static bool GuardedDirectWrite(FieldInfo field)
         {
             field = OriginalGameMetadata.Definition(field);
             return DynamicWriteCatalogue.Vital(field) || GeneratedIntegrity.Owns(field)
-                || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn)
+                || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn);
+        }
+
+        internal static bool Sensitive(FieldInfo field)
+        {
+            field = OriginalGameMetadata.Definition(field);
+            return GuardedDirectWrite(field)
                 || Loading.DefinitionLoadBoundary.Registry != null && Loading.DefinitionStructure.Sensitive(field);
         }
         internal static void Invalidate() => policies.Clear();
@@ -72,6 +80,7 @@ namespace LihuatLib.Mechanisms
                 if (!visited.Add(method) || method.IsAbstract) continue;
                 FieldInfo accessor = UnsafeFieldMetadata.Resolve(method);
                 if (accessor != null && Sensitive(accessor)) fields.Add(accessor);
+                else if (UnsafeFieldMetadata.SensitiveCall(method)) authority = true;
                 MethodBody body = NativeRuntime.SourceBody(method);
                 if (body == null) continue;
                 List<CodeInstruction> lines = LifeIlReader.Decode(method, CilRewrite.ReadSource(method, body));
@@ -79,7 +88,8 @@ namespace LihuatLib.Mechanisms
                 foreach (CodeInstruction line in lines)
                 {
                     if ((line.opcode == OpCodes.Stfld || line.opcode == OpCodes.Stsfld
-                        || DynamicWriteCatalogue.AddressResult(method.ReturnType) && (line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda))
+                        || (line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda)
+                            && (DynamicWriteCatalogue.AddressResult(method.ReturnType) || line.operand is FieldInfo owned && GeneratedIntegrity.Owns(owned)))
                         && line.operand is FieldInfo field && Sensitive(field))
                         fields.Add(field);
                     if (line.operand is not MethodBase called || line.opcode != OpCodes.Call && line.opcode != OpCodes.Callvirt

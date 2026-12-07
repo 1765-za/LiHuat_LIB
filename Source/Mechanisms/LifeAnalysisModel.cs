@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using LihuatLib.Configuration;
 
 namespace LihuatLib.Mechanisms
 {
@@ -29,6 +30,7 @@ namespace LihuatLib.Mechanisms
         public readonly Type[] Locals;
         private List<CodeInstruction> decoded;
         private bool decodedReady;
+        private LifeControlFlow controlFlow;
         public LifeMethodSnapshot(byte[] body, Type[] locals)
         {
             Body = body; Locals = locals;
@@ -43,6 +45,17 @@ namespace LihuatLib.Mechanisms
                 // Analysis consumers read these instructions; patch emitters own separate instruction lists.
                 if (!decodedReady) { decoded = LifeIlReader.Decode(method, Body); decodedReady = true; }
                 return decoded;
+            }
+        }
+
+        internal LifeControlFlow ControlFlow(List<CodeInstruction> code)
+        {
+            lock (this)
+            {
+                if (controlFlow != null) return controlFlow;
+                var flow = new LifeControlFlow(code, AnalysisScanner.Lab);
+                if (flow.StorageBytes() <= 256 + Body.LongLength * 64) controlFlow = flow;
+                return flow;
             }
         }
     }
@@ -80,7 +93,7 @@ namespace LihuatLib.Mechanisms
         public LifeAnalysisWork(LifeAnalysisKey key, int generation, bool cacheOnly = false, LifeAnalysisSnapshots snapshots = null)
         {
             Key = key; Generation = generation; this.snapshots = snapshots;
-            reader = new LifeIlReader(Read, Locals, Code);
+            reader = new LifeIlReader(Read, Locals, Code, LibraryMod.ActiveScanner == AnalysisScanner.Lab ? ControlFlow : null);
             if (cacheOnly) { Roots = Array.Empty<MethodInfo>(); return; }
             var methods = new List<MethodInfo>();
             if (key.Root is MethodInfo method) methods.Add(method);
@@ -110,6 +123,9 @@ namespace LihuatLib.Mechanisms
             method = MethodIdentity.Declaration(method);
             return Available(method) ? Inputs[method].Code(method) : null;
         }
+
+        private LifeControlFlow ControlFlow(MethodInfo method, List<CodeInstruction> code)
+            => Inputs[MethodIdentity.Declaration(method)].ControlFlow(code);
         public Type[] Locals(MethodInfo method) => Inputs.TryGetValue(MethodIdentity.Declaration(method), out LifeMethodSnapshot input) ? input.Locals : Type.EmptyTypes;
         public LifeAnalysisArtifact Analyze()
         {
@@ -137,7 +153,7 @@ namespace LihuatLib.Mechanisms
                 var retirement = new LifeRetirementAnalysis(reader);
                 int effect = retirement.Inspect((MethodInfo)Key.Root);
                 return Artifact(new LifeAnalysisResult { Retirement = effect, Unreadable = retirement.Unreadable,
-                    Limited = (effect & 4) == 0 ? 0 : 1 }, reader);
+                    Limited = (effect & (int)LifeRetirementEffect.Unknown) == 0 ? 0 : 1 }, reader);
             }
             var analysis = new LifeMethodAnalysis(Key.Type, reader);
             ActiveAnalysis = analysis;

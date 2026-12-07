@@ -196,7 +196,7 @@ namespace LihuatLib.Mechanisms
         public static void RegisterTransform(MethodInfo original, string id, int order, Func<MethodInfo, DynamicMethod> decorate)
         {
             CodePublicationAuthority.RequireCaller();
-            RegisterLayer(original, id, order, decorate, true);
+            RegisterLayer(original, id, order, decorate);
         }
 
         internal static int RetainEntries(IEnumerable<MethodInfo> methods)
@@ -223,7 +223,7 @@ namespace LihuatLib.Mechanisms
             PublishEntry(new Entry(original, pipeline));
         }
 
-        internal static void RegisterLayer(MethodBase original, string id, int order, Func<MethodInfo, DynamicMethod> decorate, bool bypassDeveloper)
+        internal static void RegisterLayer(MethodBase original, string id, int order, Func<MethodInfo, DynamicMethod> decorate)
         {
             LibraryCapabilities.Require(LibraryCapability.IlDispatch);
             LibraryCapabilities.RequirePublicationThread();
@@ -234,7 +234,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (existing.Pipeline == null) throw new InvalidOperationException("An exclusive control cannot accept gameplay transforms: " + original);
                 DynamicMethod previous = existing.Current;
-                existing.Pipeline.Add(id, order, decorate, bypassDeveloper);
+                existing.Pipeline.Add(id, order, decorate);
                 try { existing.Publish(existing.Compose()); }
                 catch
                 {
@@ -245,7 +245,7 @@ namespace LihuatLib.Mechanisms
                 return;
             }
             var pipeline = new IlBoundaryPipeline(Dispatching.NativeDispatcher.Source(original));
-            pipeline.Add(id, order, decorate, bypassDeveloper);
+            pipeline.Add(id, order, decorate);
             PublishEntry(new Entry(original, pipeline));
         }
 
@@ -293,7 +293,7 @@ namespace LihuatLib.Mechanisms
             try { entry.Publish(entry.Compose()); }
             catch
             {
-                entry.Pipeline.Add(layer.Id, layer.Order, layer.Build, layer.BypassDeveloper);
+                entry.Pipeline.Add(layer.Id, layer.Order, layer.Build);
                 entry.Publish(previous);
                 throw;
             }

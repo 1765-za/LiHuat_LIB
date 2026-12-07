@@ -18,7 +18,6 @@ namespace LihuatLib.Mechanisms
         { Original = original; this.fields = fields; this.changesAuthority = changesAuthority; }
         internal bool Allows()
         {
-            if (DeveloperExecution.Active || Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving) return true;
             if (changesAuthority) return false;
             foreach (FieldInfo field in fields)
                 if (GeneratedIntegrity.Owns(field) || field.IsStatic && !FieldWriteProtection.AllowsAddress(field, null)) return false;
@@ -32,11 +31,9 @@ namespace LihuatLib.Mechanisms
                 if (!field.IsStatic && field.DeclaringType.IsInstanceOfType(target) && !FieldWriteProtection.AllowsAddress(field, target)) return false;
             return true;
         }
-        internal static bool AllowsNativeFields(bool ownsFields) => DeveloperExecution.Active
-            || Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving || !ownsFields;
+        internal static bool AllowsNativeFields(bool ownsFields) => !ownsFields;
         internal static bool AllowsNativeTarget(object target)
         {
-            if (DeveloperExecution.Active) return true;
             Pawn pawn = target as Pawn ?? LihuatGame.Current?.Subjects.Find(target)?.Subject.Pawn;
             return !PawnContinuity.Protects(pawn);
         }

@@ -49,7 +49,7 @@ namespace LihuatLib.Mechanisms
             if (!publication && !GeneratedMethodCatalogue.Sensitive(field)) return;
             Entry entry = For(generator);
             if (entry.Trusted) return;
-            if (address && !ReturnsReference(generator))
+            if (address && !ReturnsReference(generator) && !GeneratedIntegrity.Owns(field))
             {
                 (entry.Addresses ??= new DynamicAddressWrites(generator)).Observe(field);
                 return;
@@ -72,13 +72,17 @@ namespace LihuatLib.Mechanisms
             bool destructive = ReverseLifecycle.Destructive(called);
             bool authority = RuntimeAuthorityCalls.Changes(called);
             bool invocation = RuntimePublicationCalls.IsInvocation(called);
-            if (!destructive && !authority && !invocation && called is not DynamicMethod) return;
+            FieldInfo unsafeField = UnsafeFieldMetadata.Resolve(called);
+            bool unsafeSensitiveField = unsafeField != null && GeneratedMethodCatalogue.Sensitive(unsafeField);
+            bool unsafeSensitiveCall = !unsafeSensitiveField && UnsafeFieldMetadata.SensitiveCall(called);
+            if (!destructive && !authority && !invocation && !unsafeSensitiveField && !unsafeSensitiveCall && called is not DynamicMethod) return;
             Entry entry = For(generator);
             if (entry.Trusted) return;
             lock (entry.Fields)
             {
                 entry.Destructive |= destructive;
-                entry.ChangesAuthority |= authority;
+                entry.ChangesAuthority |= authority || unsafeSensitiveCall;
+                if (unsafeSensitiveField) entry.Fields.Add(unsafeField);
                 if (destructive || invocation) (entry.Receivers ??= new DynamicCallReceivers(generator)).Observe(called);
                 if (called is DynamicMethod dependency) entry.Calls.Add(dependency);
             }

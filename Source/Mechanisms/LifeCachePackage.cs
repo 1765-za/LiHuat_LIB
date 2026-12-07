@@ -13,12 +13,14 @@ namespace LihuatLib.Mechanisms
         private const long Magic = 0x314843414354494C;
         private const int Published = 0x5A17CACE;
         private const int MaximumKeyBytes = 64 * 1024;
+        private const int AppendBufferBytes = 64 * 1024;
         private readonly object gate = new object();
         private readonly Dictionary<string, Entry> index = new Dictionary<string, Entry>(StringComparer.Ordinal);
         private readonly LifeCacheOwner owner;
         private readonly string revision;
         private string staging;
         private bool initialized;
+        private int fileRevision;
         private long validEnd, knownLength, staleBytes;
         private int reservations;
         internal readonly string Path;
@@ -32,62 +34,157 @@ namespace LihuatLib.Mechanisms
             internal Entry(long offset, int length, int frameLength) { Offset = offset; Length = length; FrameLength = frameLength; }
         }
 
+        internal readonly struct Frame
+        {
+            internal readonly string Key;
+            internal readonly byte[] KeyBytes, Payload;
+            internal Frame(string key, byte[] payload)
+            {
+                if (payload.Length > MaximumPayload) throw new InvalidDataException("Cache payload is too large.");
+                Key = key;
+                KeyBytes = Encoding.UTF8.GetBytes(key);
+                if (KeyBytes.Length > MaximumKeyBytes) throw new InvalidDataException("Cache key is too large.");
+                Payload = payload;
+            }
+        }
+
+        internal sealed class ReadBatch : IDisposable
+        {
+            private LifeCachePackage package;
+            private FileStream stream;
+            private string path;
+            private int revision;
+
+            // A batch consumes each slice before opening the next one on the same stream.
+            internal FileStream Open(LifeCachePackage owner)
+            {
+                if (stream == null || package != owner || path != owner.WorkingPath || revision != owner.fileRevision)
+                {
+                    Dispose();
+                    stream = owner.OpenReader();
+                    package = owner;
+                    path = owner.WorkingPath;
+                    revision = owner.fileRevision;
+                }
+                return stream;
+            }
+
+            public void Dispose()
+            {
+                FileStream reader = stream;
+                stream = null;
+                package = null;
+                path = null;
+                reader?.Dispose();
+            }
+        }
+
+        internal sealed class WriteBatch : IDisposable
+        {
+            private LifeCachePackage package;
+            internal BinaryWriter Writer;
+
+            internal void Enter(LifeCachePackage owner)
+            {
+                if (package == owner) return;
+                Dispose();
+                if (!Monitor.TryEnter(owner.gate)) throw Busy();
+                package = owner;
+            }
+
+            public void Dispose()
+            {
+                LifeCachePackage owner = package;
+                BinaryWriter writer = Writer;
+                package = null;
+                Writer = null;
+                try { writer?.Dispose(); }
+                finally { if (owner != null) Monitor.Exit(owner.gate); }
+            }
+        }
+
         internal LifeCachePackage(string directory, LifeCacheOwner owner, string context)
         { this.owner = owner; revision = owner.Revision + "\n" + context; Path = System.IO.Path.Combine(directory, owner.FileName); }
 
         private string WorkingPath => staging ?? Path;
         private static IOException Busy() => new IOException("Cache package is being prepared.", unchecked((int)0x80070020));
 
-        internal Stream Open(string key)
+        private FileStream OpenReader() => new FileStream(WorkingPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+        internal Stream Open(string key, ReadBatch batch = null)
         {
             lock (gate)
             {
                 Initialize();
                 if (!index.TryGetValue(key, out Entry entry)) return null;
-                var stream = new FileStream(WorkingPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                return new LifeCacheSlice(stream, entry.Offset, entry.Length);
+                FileStream stream = batch == null ? OpenReader() : batch.Open(this);
+                try { return new LifeCacheSlice(stream, entry.Offset, entry.Length, leaveOpen: batch != null); }
+                catch
+                {
+                    if (batch == null) stream.Dispose();
+                    else batch.Dispose();
+                    throw;
+                }
             }
         }
 
         internal void Accept() => Used = true;
 
-        internal LifePreparedCacheWrite Prepare(string key, byte[] bytes)
+        internal LifePreparedCacheWrite[] Prepare(IReadOnlyList<Frame> frames)
         {
-            if (bytes.Length > MaximumPayload) throw new InvalidDataException("Cache payload is too large.");
-            byte[] keyBytes = Encoding.UTF8.GetBytes(key);
-            if (keyBytes.Length > MaximumKeyBytes) throw new InvalidDataException("Cache key is too large.");
+            var writes = new LifePreparedCacheWrite[frames.Count];
             lock (gate)
             {
                 Initialize();
                 if (reservations == 0 && staleBytes >= 4 * 1024 * 1024 && staleBytes >= validEnd / 2) Compact();
-                if (validEnd == 0)
+                bool create = validEnd == 0;
+                if (create)
                 {
                     Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path));
+                    if (staging != null) File.Delete(staging);
                     staging = Path + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    using var created = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-                    using var writer = new BinaryWriter(created, Encoding.UTF8, true);
-                    WriteHeader(writer); writer.Flush();
-                    knownLength = validEnd = created.Position;
                 }
-                using var stream = new FileStream(WorkingPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
-                if (stream.Length != knownLength) ReadIndex(stream);
-                stream.SetLength(validEnd); stream.Position = validEnd;
-                using var content = new BinaryWriter(stream, Encoding.UTF8, true);
-                content.Write(keyBytes.Length); content.Write(bytes.Length); content.Write(keyBytes);
-                long offset = stream.Position;
-                // Publication follows the coordinator's generation check; preparation only appends an uncommitted frame.
-                content.Write(bytes); content.Write(0); content.Flush();
-                int length = checked((int)(stream.Position - validEnd));
-                knownLength = validEnd = stream.Position;
-                staleBytes += length;
-                Interlocked.Increment(ref reservations);
-                return new LifePreparedCacheWrite(this, key, offset, bytes.Length, length);
+                int bufferBytes = Math.Clamp(frames.Sum(frame => 12 + frame.KeyBytes.Length + frame.Payload.Length), 4096, AppendBufferBytes);
+                long start, end;
+                using (var content = new BinaryWriter(new FileStream(WorkingPath, create ? FileMode.CreateNew : FileMode.Open,
+                    FileAccess.ReadWrite, FileShare.Read, bufferBytes)))
+                {
+                    Stream stream = content.BaseStream;
+                    if (create) WriteHeader(content);
+                    else
+                    {
+                        if (stream.Length != knownLength) ReadIndex(stream);
+                        if (stream.Length != validEnd) stream.SetLength(validEnd);
+                        stream.Position = validEnd;
+                    }
+                    start = end = stream.Position;
+                    for (int i = 0; i < frames.Count; i++)
+                    {
+                        Frame frame = frames[i];
+                        content.Write(frame.KeyBytes.Length);
+                        content.Write(frame.Payload.Length);
+                        content.Write(frame.KeyBytes);
+                        long offset = stream.Position;
+                        content.Write(frame.Payload);
+                        content.Write(0);
+                        int length = checked((int)(stream.Position - end));
+                        end = stream.Position;
+                        writes[i] = new LifePreparedCacheWrite(this, frame.Key, offset, frame.Payload.Length, length);
+                    }
+                }
+                // Report a prepared batch only after the stream has flushed every uncommitted frame.
+                knownLength = validEnd = end;
+                staleBytes += end - start;
+                Interlocked.Add(ref reservations, writes.Length);
             }
+            return writes;
         }
 
-        internal void Commit(LifePreparedCacheWrite write)
+        internal void Commit(LifePreparedCacheWrite write, WriteBatch batch)
         {
-            if (!Monitor.TryEnter(gate)) throw Busy();
+            using var single = batch == null ? new WriteBatch() : null;
+            batch ??= single;
+            batch.Enter(this);
             try
             {
                 bool replaced = index.TryGetValue(write.Key, out Entry previous);
@@ -98,16 +195,15 @@ namespace LihuatLib.Mechanisms
                     else File.Move(staging, Path);
                     staging = null;
                 }
-                using var stream = new FileStream(Path, FileMode.Open, FileAccess.Write, FileShare.Read);
-                stream.Position = write.Offset + write.Length;
-                using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+                BinaryWriter writer = batch.Writer ??= new BinaryWriter(new FileStream(Path, FileMode.Open, FileAccess.Write, FileShare.Read));
+                writer.BaseStream.Position = write.Offset + write.Length;
                 writer.Write(Published); writer.Flush();
                 if (replaced) staleBytes += previous.FrameLength;
                 index[write.Key] = new Entry(write.Offset, write.Length, write.FrameLength);
                 staleBytes -= write.FrameLength;
                 Used = true;
             }
-            finally { Monitor.Exit(gate); }
+            catch { batch.Dispose(); throw; }
         }
 
         internal void Release() => Interlocked.Decrement(ref reservations);
@@ -115,6 +211,7 @@ namespace LihuatLib.Mechanisms
         private void Initialize()
         {
             if (initialized) return;
+            fileRevision++;
             if (File.Exists(Path))
             {
                 using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -125,6 +222,7 @@ namespace LihuatLib.Mechanisms
 
         private void ReadIndex(Stream stream)
         {
+            fileRevision++;
             index.Clear(); staleBytes = validEnd = 0; knownLength = stream.Length;
             stream.Position = 0;
             using var reader = new BinaryReader(stream, Encoding.UTF8, true);
@@ -132,12 +230,12 @@ namespace LihuatLib.Mechanisms
             {
                 if (reader.ReadInt64() != Magic || ReadString(reader) != owner.Id || ReadString(reader) != revision) return;
                 validEnd = stream.Position;
-                while (stream.Length - stream.Position >= 12)
+                while (knownLength - stream.Position >= 12)
                 {
                     long start = stream.Position;
                     int keyLength = reader.ReadInt32(), length = reader.ReadInt32();
                     if (keyLength <= 0 || keyLength > MaximumKeyBytes || length < 0 || length > MaximumPayload
-                        || stream.Length - stream.Position < keyLength + (long)length + 4) break;
+                        || knownLength - stream.Position < keyLength + (long)length + 4) break;
                     string key = Encoding.UTF8.GetString(reader.ReadBytes(keyLength));
                     long offset = stream.Position;
                     stream.Position += length;
@@ -199,14 +297,14 @@ namespace LihuatLib.Mechanisms
             {
                 var next = new Dictionary<string, Entry>(StringComparer.Ordinal);
                 using (var source = new FileStream(WorkingPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (var target = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                using (var target = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.Read, AppendBufferBytes))
                 using (var writer = new BinaryWriter(target))
                 {
                     WriteHeader(writer);
                     foreach (var item in index.OrderBy(e => e.Value.Offset))
                     {
                         byte[] key = Encoding.UTF8.GetBytes(item.Key);
-                        writer.Write(key.Length); writer.Write(item.Value.Length); writer.Write(key); writer.Flush();
+                        writer.Write(key.Length); writer.Write(item.Value.Length); writer.Write(key);
                         long offset = target.Position;
                         source.Position = item.Value.Offset;
                         Copy(source, target, item.Value.Length);
@@ -217,6 +315,7 @@ namespace LihuatLib.Mechanisms
                 }
                 if (File.Exists(WorkingPath)) File.Replace(temporary, WorkingPath, null);
                 else File.Move(temporary, WorkingPath);
+                fileRevision++;
                 index.Clear(); foreach (var item in next) index.Add(item.Key, item.Value);
                 knownLength = validEnd = new FileInfo(WorkingPath).Length; staleBytes = 0;
             }

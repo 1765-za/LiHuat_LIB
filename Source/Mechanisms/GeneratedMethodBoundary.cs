@@ -25,7 +25,7 @@ namespace LihuatLib.Mechanisms
                 AccessTools.Method(typeof(GeneratedMethodBoundary), nameof(Publish)), 1);
         }
 
-        private static void Invalidate()
+        internal static void Invalidate()
         {
             GeneratedMethodCatalogue.Invalidate();
             GeneratedMethodBody.Invalidate();

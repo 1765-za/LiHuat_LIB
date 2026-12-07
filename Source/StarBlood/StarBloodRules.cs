@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using RimWorld;
 using Verse;
 using LihuatLib.Core;
@@ -70,8 +72,11 @@ namespace LihuatLib.StarBlood
 
         public static bool Enabled(StarBloodSubject record) => record?.Enabled == true;
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void Initialize(StarBloodSubject subject)
         {
+            if (!InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()))
+                throw new InvalidOperationException("StarBlood initialization requires infrastructure authority.");
             if (subject != null) LibraryCapabilities.Require(LibraryCapability.StarBlood);
             if (Subject != null) StarBloodRegistry.Remove(Subject.Pawn, this);
             Subject = subject;

@@ -53,7 +53,9 @@ namespace LihuatLib.Core
         private bool Enter(RegenerationOrigin origin, out Scope scope)
         {
             scope = default;
-            if (!AllowsContext() || !channel.AllowsRegeneration(origin)) { DeniedRequests++; return false; }
+            if (!AllowsContext() || !channel.AllowsRegeneration(origin)
+                || origin.Kind == RegenerationKind.Resurrection && !channel.AllowsRestore(origin.Source))
+            { DeniedRequests++; return false; }
             if (origin.Source != null && !byPawn.TryGetValue(origin.Source, out _)) Link(origin.Source, origin.RootPawnId).Activated = true;
             Cursor stack = cursor.Value;
             if (stack.Count == stack.Frames.Length) Array.Resize(ref stack.Frames, stack.Frames.Length * 2);
@@ -117,6 +119,13 @@ namespace LihuatLib.Core
             if (channel.AllowsGeneration() && !SnapshotDenied && AllowsContext()) return true;
             DeniedGenerations++;
             return false;
+        }
+        internal bool AllowsRestoration(Pawn pawn)
+        {
+            if (pawn == null) return true;
+            if (!channel.AllowsRestore(pawn)) return false;
+            var origin = new RegenerationOrigin(pawn, RootFor(pawn) ?? pawn.ThingID, RegenerationKind.Resurrection);
+            return !SnapshotDenied && AllowsContext(pawn) && channel.AllowsRegeneration(origin.ForBody(pawn));
         }
         internal bool Admit(Pawn pawn)
         {

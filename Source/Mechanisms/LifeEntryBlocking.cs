@@ -73,7 +73,7 @@ namespace LihuatLib.Mechanisms
             return false;
         }
 
-        private static int TerminalInput(MethodInfo call)
+        internal static int TerminalInput(MethodInfo call)
         {
             Type owner = call.DeclaringType;
             if (!call.IsStatic && (typeof(Entity).IsAssignableFrom(owner)

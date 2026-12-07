@@ -18,13 +18,15 @@ namespace LihuatLib.Mechanisms
         internal static bool Writing => writing != 0;
         private static readonly Type updater = typeof(object).Assembly.GetType("WaylithClr.MethodBodyUpdater", true);
         private static readonly Action<MethodBase, byte[]> replace = CreateReplace();
-        private static readonly Func<MethodBase, byte[]> read = CreateRead();
+        private static readonly Func<MethodBase, byte[]> read = CreateRead("TryGetDefaultMethodBody");
+        private static readonly Func<MethodBase, byte[]> readCurrent = CreateRead("TryGetCurrentMethodBody");
         private static readonly Action<MethodBase> revert = updater.GetMethod("Revert", new[] { typeof(MethodBase) }).CreateDelegate<Action<MethodBase>>();
         private static readonly Func<Module, MethodBase, int> methodToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(MethodBase) }).CreateDelegate<Func<Module, MethodBase, int>>();
         private static readonly Func<Module, FieldInfo, int> fieldToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(FieldInfo) }).CreateDelegate<Func<Module, FieldInfo, int>>();
         private static readonly Func<Module, Type, int> typeToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(Type) }).CreateDelegate<Func<Module, Type, int>>();
         internal static bool Supported => (bool)updater.GetProperty("IsSupported").GetValue(null);
         internal static byte[] Read(MethodBase method) => read(method);
+        internal static byte[] ReadCurrent(MethodBase method) => readCurrent(method);
         internal static void Replace(MethodBase method, byte[] body)
         {
             writing++;
@@ -48,12 +50,12 @@ namespace LihuatLib.Mechanisms
                 .CreateDelegate<Action<MethodBase, byte[]>>();
         }
 
-        private static Func<MethodBase, byte[]> CreateRead()
+        private static Func<MethodBase, byte[]> CreateRead(string name)
         {
             Assembly core = typeof(object).Assembly;
             Type view = core.GetType("WaylithClr.MethodBodyView", true);
             Type clauses = typeof(Span<>).MakeGenericType(core.GetType("WaylithClr.MethodBodyClause", true));
-            MethodInfo target = updater.GetMethod("TryGetDefaultMethodBody", new[] { typeof(MethodBase), clauses, view.MakeByRefType() });
+            MethodInfo target = updater.GetMethod(name, new[] { typeof(MethodBase), clauses, view.MakeByRefType() });
             var bridge = new DynamicMethod("LihuatReadBody", typeof(byte[]), new[] { typeof(MethodBase) }, typeof(RuntimeMethodBodies).Module, true);
             ILGenerator il = bridge.GetILGenerator();
             LocalBuilder exceptions = il.DeclareLocal(clauses), body = il.DeclareLocal(view), code = il.DeclareLocal(typeof(ReadOnlySpan<byte>));

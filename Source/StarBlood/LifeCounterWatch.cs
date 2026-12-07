@@ -48,8 +48,10 @@ namespace LihuatLib.StarBlood
 
         public void Update(Pawn pawn)
         {
-            if (pawn == null || lastFrame == UnityEngine.Time.frameCount) return;
-            lastFrame = UnityEngine.Time.frameCount;
+            if (pawn == null) return;
+            int frame = UnityEngine.Time.frameCount;
+            if (lastFrame == frame) return;
+            lastFrame = frame;
             bool newAssemblies = assemblyRevision != LifeMethodRevisions.AssemblyRevision;
             if (newAssemblies)
             {
@@ -58,11 +60,12 @@ namespace LihuatLib.StarBlood
                 LifeAvailabilityGuard.Discover();
                 Discover(pawn);
             }
-            if (map != pawn.MapHeld || newAssemblies) auditFrame = UnityEngine.Time.frameCount + 120;
-            if (map != pawn.MapHeld || now() >= nextDiscovery) Discover(pawn);
+            bool movedToAnotherMap = map != pawn.MapHeld;
+            if (movedToAnotherMap || newAssemblies) auditFrame = frame + 120;
+            if (movedToAnotherMap || now() >= nextDiscovery) Discover(pawn);
             if (!StarBloodScanPolicy.CacheOnly)
             {
-                if (auditFrame >= 0 && UnityEngine.Time.frameCount >= auditFrame) { LifeMethodRevisions.Request(); auditFrame = -1; }
+                if (auditFrame >= 0 && frame >= auditFrame) { LifeMethodRevisions.Request(); auditFrame = -1; }
                 LifeMethodRevisions.Update();
             }
             if (pending.Count != 0 && (pendingChanged || lastPublication != LifeAnalysisCoordinator.Shared.Published))

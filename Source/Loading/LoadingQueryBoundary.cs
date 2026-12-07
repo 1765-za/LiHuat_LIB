@@ -87,7 +87,7 @@ namespace LihuatLib.Loading
             if (GenericMethodIdentity.Applies(method))
                 NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(LoadingQueryBoundary), nameof(Source)) { order = 42400 });
             else NativeIlGuards.RegisterLayer(method, typeof(LoadingQueryBoundary).FullName, NativeIlGuards.BodyOrder,
-                _ => IndependentIl.Clone(method), false);
+                _ => IndependentIl.Clone(method));
             Type iterator = method.GetCustomAttribute<IteratorStateMachineAttribute>()?.StateMachineType;
             if (iterator != null) Preserve(AccessTools.DeclaredMethod(iterator, "MoveNext"));
         }
@@ -98,7 +98,7 @@ namespace LihuatLib.Loading
             ILGenerator il = call.GetILGenerator();
             for (short i = 0; i < IndependentIl.Parameters(original).Length; i++) il.Emit(OpCodes.Ldarg, i);
             il.Emit(OpCodes.Call, AccessTools.Method(typeof(LoadingQueryBoundary), target)); il.Emit(OpCodes.Ret);
-            NativeIlGuards.RegisterLayer(original, typeof(LoadingQueryBoundary).FullName, NativeIlGuards.BodyOrder, _ => call, false);
+            NativeIlGuards.RegisterLayer(original, typeof(LoadingQueryBoundary).FullName, NativeIlGuards.BodyOrder, _ => call);
         }
     }
 }

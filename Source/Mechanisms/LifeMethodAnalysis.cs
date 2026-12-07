@@ -72,7 +72,7 @@ namespace LihuatLib.Mechanisms
                 List<CodeInstruction> instructions = reader.Read(method);
                 if (instructions == null) { MarkUnreadable(method); return null; }
                 if (instructions.Any(IsExecutionEntry)) executionRoots.Add(method);
-                result = new LifeControlFlow(instructions);
+                result = reader.ControlFlow(method, instructions);
                 methods[method] = result;
                 return result;
             }
@@ -114,7 +114,7 @@ namespace LihuatLib.Mechanisms
             if (callers.Count > 0)
             {
                 if (!summaries.TryGetValue(method, out group)) summaries[method] = group = new Dictionary<LifeFlowMemo, CallSummary>();
-                callKey = new LifeFlowMemo(0, args, new Dictionary<int, LifeFlowValue>(), new HashSet<int>(),
+                callKey = new LifeFlowMemo(0, args, new Dictionary<int, LifeFlowValue>(), Array.Empty<int>(),
                     new[] { new KeyValuePair<long, LifeFlowValue>(0, inherited) }, captures);
                 if (group.TryGetValue(callKey, out CallSummary cached) && !cached.Traversed.Overlaps(callers))
                 {

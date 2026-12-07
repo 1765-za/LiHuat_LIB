@@ -107,7 +107,13 @@ namespace LihuatLib.StarBlood
                 else
                 {
 #endif
-                Pawn.def = definition; Pawn.kindDef = kind; Pawn.thingIDNumber = identity; Pawn.health = Health;
+                if (changed)
+                {
+                    Pawn.def = definition;
+                    Pawn.kindDef = kind;
+                    Pawn.thingIDNumber = identity;
+                    Pawn.health = Health;
+                }
                 if (!components.Intact(Pawn)) { components.Restore(Pawn); changed = true; }
                 if (lifeStage.Update()) changed = true;
                 if (healthOwner(Health) != Pawn) { healthOwner(Health) = Pawn; changed = true; }
@@ -136,7 +142,9 @@ namespace LihuatLib.StarBlood
                     }
                 }
                 if (WoundEvidence.Lethal(Pawn)) return;
-                using var admission = LihuatGame.Current.Admission.Recover(Pawn);
+                var admission = LihuatGame.Current.Admission;
+                if (!admission.AllowsContinuityRepair(Pawn)) return;
+                using var permit = admission.Recover(Pawn);
                 if (Map != null && activeOnMap && !active(Pawn.mindState)) { active(Pawn.mindState) = true; Dirty = true; }
                 if (healthState(Health) == PawnHealthState.Dead)
                 {

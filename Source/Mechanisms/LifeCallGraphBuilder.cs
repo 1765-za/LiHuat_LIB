@@ -13,7 +13,7 @@ namespace LihuatLib.Mechanisms
         internal const int IlByteLimit = 16 * 1024 * 1024;
         private readonly Assembly assembly;
         private readonly AnalysisScanner scanner;
-        private bool missingTypes;
+        private bool missingMetadata;
         internal LifeCallGraphBuilder(Assembly assembly) : this(assembly, LibraryMod.ActiveScanner) { }
         internal LifeCallGraphBuilder(Assembly assembly, AnalysisScanner scanner)
         { this.assembly = assembly; this.scanner = scanner; }
@@ -28,7 +28,6 @@ namespace LihuatLib.Mechanisms
             int methods = MethodLimit, bytes = IlByteLimit, indirect = 0;
             bool limited = false;
             bool budgetLimited = false;
-            int unavailable = LifeDiscoveryMetadata.Unavailable;
             long slice = Stopwatch.GetTimestamp();
             foreach (MethodInfo method in Methods(stopped))
             {
@@ -44,18 +43,19 @@ namespace LihuatLib.Mechanisms
                 { yield return null; slice = Stopwatch.GetTimestamp(); }
             }
             if (!stopped()) Result = new LifeCallGraphAssembly(assembly, outgoing,
-                limited || missingTypes || calls.Limited || unavailable != LifeDiscoveryMetadata.Unavailable, indirect, budgetLimited);
+                limited || missingMetadata || calls.Limited, indirect, budgetLimited);
         }
 
         private IEnumerable<MethodInfo> Methods(Func<bool> stopped)
         {
             var generic = new List<MethodInfo>();
-            foreach (Type type in LifeDiscoveryMetadata.Types(assembly))
+            Action markUnavailable = () => missingMetadata = true;
+            foreach (Type type in LifeDiscoveryMetadata.Types(assembly, markUnavailable))
             {
                 if (stopped()) yield break;
-                if (type == null) { missingTypes = true; continue; }
+                if (type == null) { markUnavailable(); continue; }
                 foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, BindingFlags.Public | BindingFlags.NonPublic
-                    | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                    | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly, markUnavailable))
                 {
                     if (!LifeIlReader.HasMetadataBody(method)) continue;
                     if (GenericMethodIdentity.Applies(method)) generic.Add(method);

@@ -15,7 +15,7 @@ namespace LihuatLib.Patches
         [DispatchPriority(int.MinValue)]
         static void Postfix(Pawn ___pawn, ref bool __result)
         {
-            if (__result && LihuatGame.Current?.Lifecycle.Block(___pawn, DestructiveEntry.ShouldBeDead) == true) __result = false;
+            if (__result && LihuatGame.Current?.Lifecycle.Blocks(___pawn, DestructiveEntry.ShouldBeDead) == true) __result = false;
         }
     }
     [DispatchTarget]

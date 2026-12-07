@@ -5,15 +5,26 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using RimWorld;
 using Verse;
+using Effect = LihuatLib.Mechanisms.LifeRetirementEffect;
 
 namespace LihuatLib.Mechanisms
 {
+    [Flags]
+    internal enum LifeRetirementEffect { None = 0, Removal = 1, Damage = 2, Unknown = 4, ConditionalDecision = 8 }
+
     internal sealed class LifeRetirementAnalysis
     {
-        [Flags] private enum Effect { None = 0, Removal = 1, Damage = 2, Unknown = 4, ConditionalDecision = 8 }
         private readonly LifeIlReader reader;
         public int Unreadable { get; private set; }
         public LifeRetirementAnalysis(LifeIlReader reader) { this.reader = reader; }
+
+        internal static bool RequiresRemovalGuard(int result) => HasKnownRemoval((Effect)result);
+
+        private static bool HasKnownRemoval(Effect effects)
+            => (effects & (Effect.Removal | Effect.Unknown | Effect.ConditionalDecision)) == Effect.Removal;
+
+        private static int ProvenRemoval(Effect effects) => (int)(Effect.Removal | (effects & Effect.Damage));
+
         public int Inspect(MethodInfo method)
         {
             var visited = new HashSet<MethodInfo>();
@@ -32,6 +43,7 @@ namespace LihuatLib.Mechanisms
             var indirect = new LifeIndirectCalls(reader);
             var bodies = new Dictionary<MethodInfo, List<CodeInstruction>>();
             var targets = new Dictionary<CodeInstruction, MethodInfo>();
+            var retirement = new HashSet<MethodInfo>();
             while (pending.Count > 0)
             {
                 MethodInfo current = pending.Pop();
@@ -41,7 +53,7 @@ namespace LihuatLib.Mechanisms
                 bodies[current] = code;
                 if (current == method) referenceWrite = LifeReferenceWrites.AffectsRecipient(method, code);
                 if (IndirectFieldMutation.Writes(code, DynamicWriteCatalogue.Vital))
-                { indirectWrite = true; effect |= Effect.Removal; }
+                { indirectWrite = true; effect |= Effect.Removal; retirement.Add(current); }
                 var indirectCalls = indirect.Find(code, current);
                 if (current == method)
                 {
@@ -57,7 +69,7 @@ namespace LihuatLib.Mechanisms
                     if (LifeResourceEvidence.IsCustom(callback.DeclaringType)
                         && LifeCallbackRecipient.Matches(current, code, callback, reader)) pending.Push(callback);
                 foreach (var pair in indirectCalls) targets[pair.Key] = pair.Value;
-                if (code.Exists(indirect.RemovalSites.Contains)) { indirectWrite = true; effect |= Effect.Removal; }
+                if (code.Exists(indirect.RemovalSites.Contains)) { indirectWrite = true; effect |= Effect.Removal; retirement.Add(current); }
                 for (int index = 0; index < code.Count; index++)
                 {
                 CodeInstruction line = code[index];
@@ -67,7 +79,7 @@ namespace LihuatLib.Mechanisms
                         || field.DeclaringType == typeof(Pawn) && (field.Name == "health" || field.Name == "kindDef" || field.Name == "markedForDiscard")
                         || field.DeclaringType == typeof(Pawn_HealthTracker) && (field.Name == "healthState" || field.Name == "pawn" || field.Name == "hediffSet")
                         || field.DeclaringType == typeof(HediffSet) && field.Name == "pawn"))
-                { stateWrite = true; effect |= Effect.Removal; }
+                { stateWrite = true; effect |= Effect.Removal; retirement.Add(current); }
                 if (line.operand is Type type && typeof(Hediff_Injury).IsAssignableFrom(type)) effect |= Effect.Damage;
                 MethodInfo call;
                 if (!indirectCalls.TryGetValue(line, out call))
@@ -95,6 +107,7 @@ namespace LihuatLib.Mechanisms
                     || call.DeclaringType == typeof(Corpse) && call.Name == "set_InnerPawn")
                 {
                     effect |= Effect.Removal;
+                    retirement.Add(current);
                     LifeRetirementTarget observed = current == method
                         ? LifeRetirementReceiver.Find(method, code, index, call) : LifeRetirementTarget.Argument;
                     receiverProven &= observed != LifeRetirementTarget.Argument && (!hasRemoval || receiver == observed);
@@ -105,17 +118,20 @@ namespace LihuatLib.Mechanisms
                 }
             }
             Unreadable += indirect.Unresolved;
-            if (referenceWrite) return (int)Effect.Removal;
-            if (rootStateCommit && effect == Effect.Removal)
-                return (int)Effect.Removal | (int)(receiverProven ? rootStateTarget : LifeRetirementTarget.Argument);
-            if ((effect & Effect.Removal) != 0 && effect != Effect.Removal && LifeEntryBlocking.Proves(method, bodies))
-                return (int)Effect.Removal;
-            if (LifeRetirementRecipient.UsesExplicitResult(method))
-                return (int)(effect == Effect.Removal ? effect | Effect.ConditionalDecision : effect);
-            if (indirectWrite && finalizesDeath && (effect & Effect.Damage) == 0) return (int)Effect.Removal;
-            if (!indirectWrite && !stateWrite && effect == Effect.Removal && hasRemoval && receiverProven)
+            if (referenceWrite) return ProvenRemoval(effect);
+            bool knownRemoval = HasKnownRemoval(effect);
+            if (rootStateCommit && knownRemoval)
+                return (int)effect | (int)(receiverProven ? rootStateTarget : LifeRetirementTarget.Argument);
+            if ((effect & Effect.Removal) != 0 && effect != Effect.Removal
+                && (LifeEntryBlocking.Proves(method, bodies)
+                    || LifeAccumulatedRetirement.Proves(method, reader, bodies, targets, retirement))) return ProvenRemoval(effect);
+            bool mixed = (effect & (Effect.Removal | Effect.Damage)) == (Effect.Removal | Effect.Damage);
+            if (mixed || LifeRetirementRecipient.UsesExplicitResult(method))
+                return (int)((effect & Effect.Removal) != 0 ? effect | Effect.ConditionalDecision : effect);
+            if (indirectWrite && finalizesDeath && (effect & Effect.Damage) == 0) return ProvenRemoval(effect);
+            if (!indirectWrite && !stateWrite && knownRemoval && hasRemoval && receiverProven)
                 return (int)effect | (int)receiver;
-            if (!indirectWrite && effect == Effect.Removal && method.ReturnType == typeof(bool)
+            if (!indirectWrite && knownRemoval && method.ReturnType == typeof(bool)
                 && Preserves(method, bodies, targets)) effect |= Effect.ConditionalDecision;
             return (int)effect;
         }

@@ -143,10 +143,14 @@ namespace LihuatLib.Mechanisms
                         if ((line.opcode == OpCodes.Newobj || line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt)
                             && line.operand is MethodBase authority && RuntimeAuthorityCalls.Changes(authority)) entry.ChangesAuthority = true;
                         if ((line.opcode == OpCodes.Stfld || line.opcode == OpCodes.Stsfld
-                            || method.ReturnType.IsByRef && (line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda))
+                            || (line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda)
+                                && (method.ReturnType.IsByRef || line.operand is FieldInfo owned && GeneratedIntegrity.Owns(owned)))
                             && line.operand is FieldInfo field && GeneratedMethodCatalogue.Sensitive(field)) entry.Fields.Add(field);
                         if ((line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt) && line.operand is MethodInfo call)
                         {
+                            FieldInfo unsafeField = UnsafeFieldMetadata.Resolve(call);
+                            if (unsafeField != null && GeneratedMethodCatalogue.Sensitive(unsafeField)) entry.Fields.Add(unsafeField);
+                            else if (UnsafeFieldMetadata.SensitiveCall(call)) entry.ChangesAuthority = true;
                             MethodInfo source = RuntimePublicationCalls.SourceAt(instructions, i, call) ?? call;
                             entry.Destructive |= ReverseLifecycle.Destructive(source)
                                 && DynamicCallReceivers.CanAffectPawn(method, instructions, i, source);

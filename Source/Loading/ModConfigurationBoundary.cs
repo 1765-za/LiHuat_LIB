@@ -28,7 +28,7 @@ namespace LihuatLib.Loading
             NativeDispatcher.Register(method, prefix: Callback(prefix), finalizer: finalizer == null ? null : Callback(finalizer));
         }
         internal static void Preserve(MethodInfo method) => NativeIlGuards.RegisterLayer(method, typeof(ModConfigurationBoundary).FullName,
-            NativeIlGuards.BodyOrder, _ => IndependentIl.Clone(method), false);
+            NativeIlGuards.BodyOrder, _ => IndependentIl.Clone(method));
         private static DispatchMethod Callback(string name) => new(typeof(ModConfigurationBoundary), name) { order = 43000 };
         private static bool Save(out ModConfigurationSession.WriteAttempt __state)
         { __state = session.BeginWrite(ModConfigurationSession.CurrentSelection()); return __state != null; }

@@ -36,7 +36,7 @@ namespace LihuatLib.Mechanisms
         {
             DynamicMethod source = IndependentIl.Clone(method);
             NativeIlGuards.RegisterLayer(method, typeof(OwnedEmissionBoundary).FullName, NativeIlGuards.BodyOrder,
-                body => IlBoundaryEmitter.Conditional(method, body, source, owns, new[] { 0 }), false);
+                body => IlBoundaryEmitter.Conditional(method, body, source, owns, new[] { 0 }));
         }
     }
 }

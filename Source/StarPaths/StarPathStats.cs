@@ -1,3 +1,4 @@
+using LihuatLib.Core;
 using RimWorld;
 using Verse;
 
@@ -5,10 +6,11 @@ namespace LihuatLib.StarPaths
 {
     internal static class StarPathStats
     {
-        internal static void Apply(StarPathService service, StatDef stat, StatRequest request, ref float value)
+        internal static void Apply(StarPathService service, StatDef stat, ref StatEffectSubject target, ref float value)
         {
-            bool equipment = !(request.Thing is Pawn);
-            Pawn pawn = request.Thing as Pawn ?? (request.Thing?.ParentHolder as Pawn_EquipmentTracker)?.pawn;
+            Pawn pawn = target.Pawn;
+            bool equipment = pawn is null;
+            pawn ??= target.EquipmentOwner;
             StarPathSubject subject = service.Find(pawn);
             if (service.Active(subject) && subject.Effects.Stats.TryGetValue(stat, out StarPathStatEffect effect)
                 && effect.Equipment == equipment) value = effect.Apply(value);

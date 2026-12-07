@@ -24,7 +24,7 @@ namespace LihuatLib.Core
         internal void Unregister(StatLimitHandler handler) { LibraryCapabilities.RequirePublicationThread(); handlers.Remove(handler); }
         public void Apply(StatDef stat, Pawn pawn, ref float value)
         {
-            if (pawn == null || DeveloperExecution.Active) return;
+            if (pawn == null) return;
             foreach (var handler in handlers.Items)
             {
                 float? limit = handler.Maximum(stat, pawn);

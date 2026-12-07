@@ -97,7 +97,7 @@ namespace LihuatLib.Dispatching
                 else
                 {
                     bool retained = NativeIlGuards.Contains(target);
-                    NativeIlGuards.RegisterLayer(target, LayerId, LayerOrder, entry.Build, false);
+                    NativeIlGuards.RegisterLayer(target, LayerId, LayerOrder, entry.Build);
                     layerAdded = true;
                     if (retained) NativeIlGuards.RefreshBody(target);
                 }

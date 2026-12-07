@@ -10,25 +10,27 @@ namespace LihuatLib.StarBlood
         private readonly HediffSet set;
         private List<Hediff> retained;
         internal PawnHealthCollection(Pawn pawn, HediffSet set) { this.pawn = pawn; this.set = set; retained = set.hediffs; }
-        internal bool Intact
+        internal bool Intact => set.hediffs != null && EntriesIntact(set.hediffs);
+
+        private bool EntriesIntact(List<Hediff> hediffs)
         {
-            get
+            foreach (Hediff hediff in CollectionsMarshal.AsSpan(hediffs))
             {
-                if (set.hediffs == null) return false;
-                foreach (Hediff hediff in CollectionsMarshal.AsSpan(set.hediffs))
-                {
-                    if (hediff == null || hediff.pawn != pawn) return false;
-                    if (hediff is HediffWithComps body && body.comps != null)
-                        foreach (HediffComp comp in CollectionsMarshal.AsSpan(body.comps)) if (comp == null || comp.parent != body) return false;
-                }
-                return true;
+                if (hediff == null || hediff.pawn != pawn) return false;
+                if (hediff is HediffWithComps body && body.comps != null)
+                    foreach (HediffComp comp in CollectionsMarshal.AsSpan(body.comps)) if (comp == null || comp.parent != body) return false;
             }
+            return true;
         }
         internal bool Restore()
         {
             bool changed = false;
             if (set.hediffs == null) { set.hediffs = retained; changed = true; }
-            else retained = set.hediffs;
+            else
+            {
+                retained = set.hediffs;
+                if (EntriesIntact(retained)) return false;
+            }
             for (int i = retained.Count - 1; i >= 0; i--)
             {
                 Hediff hediff = retained[i];
@@ -36,8 +38,11 @@ namespace LihuatLib.StarBlood
                 if (hediff.pawn != pawn) { hediff.pawn = pawn; changed = true; }
                 if (!(hediff is HediffWithComps body) || body.comps == null) continue;
                 for (int j = body.comps.Count - 1; j >= 0; j--)
-                    if (body.comps[j] == null) { body.comps.RemoveAt(j); changed = true; }
-                    else if (body.comps[j].parent != body) { body.comps[j].parent = body; changed = true; }
+                {
+                    HediffComp comp = body.comps[j];
+                    if (comp == null) { body.comps.RemoveAt(j); changed = true; }
+                    else if (comp.parent != body) { comp.parent = body; changed = true; }
+                }
             }
             return changed;
         }

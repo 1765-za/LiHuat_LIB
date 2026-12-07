@@ -5,7 +5,7 @@ namespace LihuatLib.Core
     using Verse;
     using System.Reflection;
     using System.Runtime.CompilerServices;
-    public enum OperationKind { Transfer, Rebirth, TerminalDeath, Medical, ControlledDamage }
+    public enum OperationKind { Transfer, Rebirth, TerminalDeath, Medical, ControlledDamage, TerminalInjury }
 
     public sealed class OperationScope : IDisposable
     {
@@ -19,17 +19,14 @@ namespace LihuatLib.Core
         private readonly bool entered;
         private bool disposed;
 
-        public static bool Transferring => transfer > 0 || DeveloperExecution.Active;
+        public static bool Transferring => transfer > 0;
         public static bool Rebirthing => rebirth > 0;
-        public static bool Terminating => terminal > 0 || DeveloperExecution.Active;
-        public static bool MedicalFor(Thing thing) => DeveloperExecution.Allows(thing) || Allows(OperationKind.Medical, thing);
+        public static bool Terminating => terminal > 0;
+        public static bool MedicalFor(Thing thing) => Allows(OperationKind.Medical, thing);
         public static bool ControlsDamage(Thing thing) => Allows(OperationKind.ControlledDamage, thing);
+        public static bool CheckingTerminalInjury(Pawn pawn) => Allows(OperationKind.TerminalInjury, pawn);
 
-        public static bool Terminates(Thing thing)
-        {
-            return DeveloperExecution.Allows(thing) || Allows(OperationKind.TerminalDeath, thing)
-                || thing is Corpse corpse && Allows(OperationKind.TerminalDeath, corpse.InnerPawn);
-        }
+        public static bool Terminates(Thing thing) => HasTerminalIntent(thing);
 
         public static bool HasTerminalIntent(Thing thing) => Allows(OperationKind.TerminalDeath, thing)
             || thing is Corpse corpse && Allows(OperationKind.TerminalDeath, corpse.InnerPawn);
@@ -51,14 +48,13 @@ namespace LihuatLib.Core
         [MethodImpl(MethodImplOptions.NoInlining)]
         private OperationScope(OperationKind kind, Thing subject, bool authorized)
         {
-            if (kind < OperationKind.Transfer || kind > OperationKind.ControlledDamage)
+            if (kind < OperationKind.Transfer || kind > OperationKind.TerminalInjury)
                 throw new ArgumentOutOfRangeException(nameof(kind));
             if (subject == null && kind != OperationKind.Transfer && kind != OperationKind.Rebirth)
                 throw new ArgumentNullException(nameof(subject));
             this.kind = kind;
             this.subject = subject;
-            if (!DeveloperExecution.Active && (!authorized
-                || !InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly(), typeof(OperationScope).Assembly))) return;
+            if (!authorized || !InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly(), typeof(OperationScope).Assembly)) return;
             entered = true;
             previous = current;
             current = this;

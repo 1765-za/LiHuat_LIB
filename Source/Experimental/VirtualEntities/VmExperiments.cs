@@ -4,7 +4,7 @@ using Verse;
 namespace LihuatLib.Experimental.VirtualEntities
 {
     [Flags]
-    public enum VmExperimentFeature { None = 0, Render = 1, Clr = 2, Native = 4 }
+    public enum VmExperimentFeature { None = 0, Render = 1, Clr = 2, Native = 4, Host = 8 }
     public enum VmRouteKind { Projection, Execution }
     [Flags]
     public enum VmIntervention { None = 0, Projection = 1, Execution = 2 }
@@ -34,6 +34,7 @@ namespace LihuatLib.Experimental.VirtualEntities
                     "render" => VmExperimentFeature.Render,
                     "clr" => VmExperimentFeature.Clr,
                     "native" => VmExperimentFeature.Native,
+                    "host" => VmExperimentFeature.Host,
                     _ => throw new ArgumentException("Unknown VM experiment feature: " + part)
                 };
             return result;

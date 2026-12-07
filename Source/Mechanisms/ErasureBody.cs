@@ -27,7 +27,7 @@ namespace LihuatLib.Mechanisms
         private static bool Remove(Pawn pawn, bool stopObservers)
         {
             if (pawn == null) return false;
-            if (LihuatGame.Current?.Lifecycle.Block(pawn, DestructiveEntry.Destroy) == true) return false;
+            if (LihuatGame.Current?.Lifecycle.Blocks(pawn, DestructiveEntry.Destroy) == true) return false;
             using (new OperationScope(OperationKind.TerminalDeath, pawn))
             {
                 try { return ApplyBody(pawn, stopObservers); }

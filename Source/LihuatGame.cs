@@ -50,6 +50,7 @@ namespace LihuatLib
         {
             Integrations.MonoModAssemblyIntegration.Pump();
             Mechanisms.NativeRuntime.FlushCompiled();
+            Mechanisms.LifeRetirementGuard.DrainLoadedAssemblies();
             if (LibraryCapabilities.NeedsAnalysis) Mechanisms.LifeAnalysisCoordinator.Shared?.Pump();
             if (LibraryCapabilities.Has(LibraryCapability.HediffProtection)) Mechanisms.HediffMutationGuard.Update();
             if (LibraryCapabilities.Has(LibraryCapability.Regeneration)) Mechanisms.RegenerationGuard.Update();
@@ -69,6 +70,7 @@ namespace LihuatLib
             Presence.Initialize();
             Admission.CompleteLoad();
             Mechanisms.NativeRuntime.FlushCompiled();
+            Mechanisms.LifeRetirementGuard.DrainLoadedAssemblies();
             if (LibraryCapabilities.Has(LibraryCapability.Domains)) InitializeDomains();
             Extensions.Schedule();
         }

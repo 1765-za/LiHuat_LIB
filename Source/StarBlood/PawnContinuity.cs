@@ -20,7 +20,7 @@ namespace LihuatLib.StarBlood
         public static long RestoredDeathState { get; internal set; }
 
         internal static LifeAnchor Find(Pawn pawn) => StarBloodRegistry.For(pawn)?.Anchor;
-        internal static bool Authorized(Pawn pawn) => Repairing || DeveloperExecution.Allows(pawn)
+        internal static bool Authorized(Pawn pawn) => Repairing
             || OperationScope.Transferring || OperationScope.Rebirthing || OperationScope.Terminates(pawn);
         public static bool Protects(Pawn pawn)
         {

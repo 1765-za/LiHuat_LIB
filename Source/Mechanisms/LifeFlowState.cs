@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -48,10 +49,13 @@ namespace LihuatLib.Mechanisms
             int last = Stack.Count - 1;
             LifeFlowValue value = Stack[last]; Stack.RemoveAt(last); return value;
         }
-        internal static LifeFlowState Merge(LifeFlowState left, LifeFlowState right, HashSet<int> live)
+        internal static LifeFlowState Merge(LifeFlowState left, LifeFlowState right, IReadOnlyCollection<int> live)
         {
+            int stackCount = Math.Max(left.Stack.Count, right.Stack.Count);
             var result = new LifeFlowState { Position = right.Position, Captures = LifeClosureFlow.Merge(left.Captures, right.Captures) };
-            for (int i = 0; i < System.Math.Max(left.Stack.Count, right.Stack.Count); i++)
+            result.Stack.EnsureCapacity(stackCount);
+            result.Locals.EnsureCapacity(Math.Min(live.Count, left.Locals.Count + right.Locals.Count));
+            for (int i = 0; i < stackCount; i++)
                 result.Stack.Add(LifeFlowValue.Merge(i < left.Stack.Count ? left.Stack[i] : LifeFlowValue.Empty,
                     i < right.Stack.Count ? right.Stack[i] : LifeFlowValue.Empty));
             foreach (int index in live)
@@ -60,6 +64,7 @@ namespace LihuatLib.Mechanisms
                 right.Locals.TryGetValue(index, out LifeFlowValue b);
                 if (a != null || b != null) result.Locals[index] = LifeFlowValue.Merge(a ?? LifeFlowValue.Empty, b ?? LifeFlowValue.Empty);
             }
+            if (left.Guards.Count == 0 && right.Guards.Count == 0) return result;
             foreach (var group in left.Guards.Concat(right.Guards).GroupBy(g => ((long)g.Start << 32) | (uint)g.End).OrderBy(g => g.Key))
             {
                 Guard first = group.First();

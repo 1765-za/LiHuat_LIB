@@ -10,7 +10,11 @@ namespace LihuatLib.Core
 {
     public sealed class GenerationAdmission
     {
-        private sealed class Identity { internal ulong Value; }
+        private sealed class Identity
+        {
+            internal ulong Value;
+            internal volatile bool DeathCommitted;
+        }
         public sealed class RecoveryPermit : IDisposable
         {
             private readonly GenerationAdmission owner;
@@ -36,18 +40,26 @@ namespace LihuatLib.Core
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal GenerationAdmission() { }
         ~GenerationAdmission() { NativeGenerationAdmission.Close(session); }
-        private ulong Find(Pawn pawn) => pawn != null && identities.TryGetValue(pawn, out Identity value) ? value.Value : 0;
-        private ulong Identify(Pawn pawn) => identities.GetValue(pawn,
-            _ => new Identity { Value = (ulong)Interlocked.Increment(ref nextIdentity) }).Value;
+        private Identity FindIdentity(Pawn pawn) => pawn != null && identities.TryGetValue(pawn, out Identity value) ? value : null;
+        private Identity Identify(Pawn pawn) => identities.GetValue(pawn,
+            _ => new Identity { Value = (ulong)Interlocked.Increment(ref nextIdentity) });
         public bool AllowsGeneration => NativeGenerationAdmission.Unrestricted(session) || NativeGenerationAdmission.Check(session, 0, 0);
-        public bool AllowsArrival(Pawn pawn) => pawn == null || NativeGenerationAdmission.Unrestricted(session)
-            || NativeGenerationAdmission.Check(session, Find(pawn), 1);
+        public bool AllowsArrival(Pawn pawn)
+        {
+            if (pawn == null || NativeGenerationAdmission.Unrestricted(session)) return true;
+            Identity subject = FindIdentity(pawn);
+            bool recovering = subject?.DeathCommitted == true || PawnLife.Dead(pawn) || pawn.Discarded || pawn.Destroyed;
+            return NativeGenerationAdmission.Check(session, subject?.Value ?? 0, recovering ? 2 : 1);
+        }
         public bool AllowsRestore(Pawn pawn) => pawn == null || NativeGenerationAdmission.Unrestricted(session)
-            || NativeGenerationAdmission.Check(session, Find(pawn), 2);
+            || NativeGenerationAdmission.Check(session, FindIdentity(pawn)?.Value ?? 0, 2);
+        internal bool AllowsContinuityRepair(Pawn pawn) => AllowsRestore(pawn)
+            || FindIdentity(pawn)?.DeathCommitted != true && pawn.Corpse?.InnerPawn != pawn
+                && Find.WorldPawns?.AllPawnsDead.Contains(pawn) != true;
         public bool Contains(Pawn pawn)
         {
-            ulong subject = Find(pawn);
-            return subject != 0 && NativeGenerationAdmission.Check(session, subject, 3);
+            Identity subject = FindIdentity(pawn);
+            return subject != null && !subject.DeathCommitted && NativeGenerationAdmission.Check(session, subject.Value, 3);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -80,33 +92,45 @@ namespace LihuatLib.Core
         internal void Registered(Pawn pawn)
         {
             if (pawn?.Spawned != true || PawnLife.Dead(pawn)) return;
-            if (DeveloperExecution.Active)
-            {
-                using var permit = Recover(pawn);
-                Remember(pawn);
-            }
-            else Remember(pawn);
+            Remember(pawn);
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal void Remember(Pawn pawn)
         {
             RequireCaller(InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
             if (pawn == null || PawnLife.Dead(pawn)) return;
-            if (!NativeGenerationAdmission.Remember(session, Identify(pawn), true)) return;
+            Identity subject = Identify(pawn);
+            lock (subject)
+            {
+                if (!PawnLife.Dead(pawn) && NativeGenerationAdmission.Remember(session, subject.Value, true))
+                    subject.DeathCommitted = false;
+            }
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal void MarkDead(Pawn pawn)
+        {
+            RequireCaller(InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
+            if (pawn == null) return;
+            Identity subject = Identify(pawn);
+            lock (subject)
+            {
+                subject.DeathCommitted = true;
+                NativeGenerationAdmission.Remember(session, subject.Value, false);
+            }
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal void Forget(Pawn pawn)
         {
             RequireCaller(InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
-            ulong identity = Find(pawn);
-            if (identity != 0) NativeGenerationAdmission.Remember(session, identity, false);
+            Identity subject = FindIdentity(pawn);
+            if (subject != null) NativeGenerationAdmission.Remember(session, subject.Value, false);
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
         public RecoveryPermit Recover(Pawn pawn)
         {
             RequireCaller(InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
             if (pawn == null) throw new ArgumentNullException(nameof(pawn));
-            return new RecoveryPermit(this, NativeGenerationAdmission.Recover(session, Identify(pawn)));
+            return new RecoveryPermit(this, NativeGenerationAdmission.Recover(session, Identify(pawn).Value));
         }
         private void RequireCaller(bool authorized)
         {

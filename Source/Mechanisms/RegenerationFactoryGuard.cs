@@ -77,7 +77,7 @@ namespace LihuatLib.Mechanisms
         {
             RegenerationFlow flow = LihuatGame.Current?.Regeneration;
             RegenerationFlow.Scope scope = default;
-            if (!DeveloperExecution.Active && flow != null && !flow.Begin(source, RegenerationKind.Replacement, out scope)) return null;
+            if (flow != null && !flow.Begin(source, RegenerationKind.Replacement, out scope)) return null;
             using (scope)
             {
                 try { return PawnGenerator.GeneratePawn(kind, faction, tile); }

@@ -44,6 +44,8 @@ namespace LihuatLib.Mechanisms
             return Matches(source, 0);
         }
 
+        internal bool MatchesSource(int source) => Stable && Matches(source, 0);
+
         private int Input(int at, MethodInfo call, int input)
         {
             int needed = call.GetParameters().Length + (call.IsStatic ? 0 : 1) - input;

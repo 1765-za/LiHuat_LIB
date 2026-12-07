@@ -3,15 +3,25 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 
 namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeAnalysisCodec
     {
+        private const int FileBody = -2;
+        private const int MinimumFileBodyBytes = 96;
+        private sealed record BodyProof(MethodInfo Method, byte[] Digest);
+        private static readonly ConditionalWeakTable<LifeMethodSnapshot, BodyProof> bodyProofs = new();
+        private readonly LifeIlReader fileBodies = new();
         private readonly Func<Guid, Module> module;
         private readonly Func<string, Assembly> assembly;
         private readonly LifeAnalysisSnapshots snapshots;
-        private readonly Dictionary<string, Type> types = new Dictionary<string, Type>(StringComparer.Ordinal);
+        private readonly Dictionary<Type, int> writtenTypes = new();
+        private readonly List<Type> readTypes = new();
+        private readonly Dictionary<Module, int> writtenModules = new();
+        private readonly List<Module> readModules = new();
         private readonly Dictionary<Type, Dictionary<int, MemberInfo>> members = new Dictionary<Type, Dictionary<int, MemberInfo>>();
         internal readonly HashSet<Module> Modules = new HashSet<Module>();
         private const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -33,8 +43,7 @@ namespace LihuatLib.Mechanisms
             foreach (var input in artifact.Inputs)
             {
                 Member(writer, input.Key);
-                writer.Write(input.Value.Body?.Length ?? -1);
-                if (input.Value.Body != null) writer.Write(input.Value.Body);
+                WriteBody(writer, input.Key, input.Value);
                 writer.Write(input.Value.Locals.Length);
                 foreach (Type local in input.Value.Locals)
                 {
@@ -80,10 +89,7 @@ namespace LihuatLib.Mechanisms
             for (int i = 0; i < count; i++)
             {
                 MethodInfo method = (MethodInfo)Member(reader);
-                int length = reader.ReadInt32();
-                if (length < -1 || length > reader.BaseStream.Length - reader.BaseStream.Position) throw new InvalidDataException();
-                byte[] body = length < 0 ? null : reader.ReadBytes(length);
-                if (body != null && body.Length != length) throw new EndOfStreamException();
+                byte[] body = ReadBody(reader, method);
                 var locals = new Type[Count(reader, 65536)];
                 for (int n = 0; n < locals.Length; n++) locals[n] = Type(reader, method, n);
                 inputs.Add(method, snapshots?.Intern(method, body, locals) ?? new LifeMethodSnapshot(body, locals));
@@ -119,6 +125,58 @@ namespace LihuatLib.Mechanisms
                 result.Availability[i] = new KeyValuePair<MethodInfo, bool>((MethodInfo)Member(reader), reader.ReadBoolean());
             return new LifeAnalysisArtifact(result, inputs);
         }
+        private void WriteBody(BinaryWriter writer, MethodInfo method, LifeMethodSnapshot snapshot)
+        {
+            byte[] body = snapshot.Body;
+            if (body is { Length: >= MinimumFileBodyBytes })
+            {
+                if (!bodyProofs.TryGetValue(snapshot, out BodyProof proof))
+                    proof = bodyProofs.GetValue(snapshot, input => new BodyProof(method, FileBodyDigest(method, input.Body)));
+                if (proof.Method == method && proof.Digest != null)
+                {
+                    writer.Write(FileBody);
+                    writer.Write(body.Length);
+                    writer.Write(proof.Digest);
+                    return;
+                }
+            }
+            writer.Write(body?.Length ?? -1);
+            if (body != null) writer.Write(body);
+        }
+        private byte[] FileBodyDigest(MethodInfo method, byte[] captured)
+        {
+            try
+            {
+                byte[] original = fileBodies.ReadFileBody(method);
+                return captured.AsSpan().SequenceEqual(original) ? SHA256.HashData(captured) : null;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is BadImageFormatException)
+            {
+                return null;
+            }
+        }
+        private byte[] ReadBody(BinaryReader reader, MethodInfo method)
+        {
+            int length = reader.ReadInt32();
+            if (length == FileBody)
+            {
+                length = reader.ReadInt32();
+                if (length < MinimumFileBodyBytes) throw new InvalidDataException();
+                Span<byte> expected = stackalloc byte[32];
+                reader.BaseStream.ReadExactly(expected);
+                byte[] original = fileBodies.ReadFileBody(method);
+                if (original?.Length != length) throw new InvalidDataException();
+                Span<byte> digest = stackalloc byte[32];
+                SHA256.HashData(original, digest);
+                if (!expected.SequenceEqual(digest)) throw new InvalidDataException();
+                return original;
+            }
+            if (length < -1 || length > reader.BaseStream.Length - reader.BaseStream.Position) throw new InvalidDataException();
+            if (length == -1) return null;
+            byte[] body = reader.ReadBytes(length);
+            if (body.Length != length) throw new EndOfStreamException();
+            return body;
+        }
         private void Track(Type type)
         {
             if (type.IsFunctionPointer)
@@ -135,12 +193,18 @@ namespace LihuatLib.Mechanisms
         private void Type(BinaryWriter writer, Type type)
         {
             if (type == null) throw new InvalidDataException();
+            if (writtenTypes.TryGetValue(type, out int index))
+            {
+                writer.Write((byte)0);
+                writer.Write7BitEncodedInt(index);
+                return;
+            }
             Track(type);
             if (type.IsGenericParameter)
             {
                 writer.Write((byte)1);
                 MemberInfo owner = (MemberInfo)type.DeclaringMethod ?? type.DeclaringType;
-                writer.Write(owner.Module.ModuleVersionId.ToString("N")); writer.Write(owner.MetadataToken);
+                WriteModule(writer, owner.Module); writer.Write(owner.MetadataToken);
                 writer.Write(type.GenericParameterPosition);
             }
             else if (type.ContainsGenericParameters && type.IsConstructedGenericType)
@@ -157,8 +221,11 @@ namespace LihuatLib.Mechanisms
             }
             else
             {
-                if (type.AssemblyQualifiedName == null) throw new InvalidDataException();
-                writer.Write((byte)0); writer.Write(type.AssemblyQualifiedName);
+                string name = type.AssemblyQualifiedName ?? throw new InvalidDataException();
+                writer.Write((byte)0);
+                writer.Write7BitEncodedInt(writtenTypes.Count);
+                writer.Write(name);
+                writtenTypes.Add(type, writtenTypes.Count);
             }
         }
         private Type Type(BinaryReader reader, MethodInfo localOwner = null, int localIndex = -1)
@@ -175,7 +242,7 @@ namespace LihuatLib.Mechanisms
             }
             if (kind == 1)
             {
-                Module owner = module(Guid.ParseExact(reader.ReadString(), "N")) ?? throw new InvalidDataException();
+                Module owner = ReadModule(reader);
                 int token = reader.ReadInt32(), position = reader.ReadInt32();
                 MemberInfo declaration = owner.ResolveMember(token);
                 Type[] arguments = declaration is MethodInfo method ? method.GetGenericArguments()
@@ -200,10 +267,37 @@ namespace LihuatLib.Mechanisms
                 return vector ? element.MakeArrayType() : element.MakeArrayType(rank);
             }
             if (kind != 0) throw new InvalidDataException();
-            string name = reader.ReadString();
-            if (!types.TryGetValue(name, out Type type))
-                types.Add(name, type = System.Type.GetType(name, identity => assembly(identity.FullName), null, true));
+            int index = reader.Read7BitEncodedInt();
+            if ((uint)index > (uint)readTypes.Count) throw new InvalidDataException();
+            if (index < readTypes.Count) return readTypes[index];
+            Type type = System.Type.GetType(reader.ReadString(), identity => assembly(identity.FullName), null, true);
+            readTypes.Add(type);
             return type;
+        }
+        private void WriteModule(BinaryWriter writer, Module value)
+        {
+            if (writtenModules.TryGetValue(value, out int index))
+            {
+                writer.Write7BitEncodedInt(index);
+                return;
+            }
+            writer.Write7BitEncodedInt(writtenModules.Count);
+            Span<byte> id = stackalloc byte[16];
+            value.ModuleVersionId.TryWriteBytes(id);
+            writer.Write(id);
+            writtenModules.Add(value, writtenModules.Count);
+            Modules.Add(value);
+        }
+        private Module ReadModule(BinaryReader reader)
+        {
+            int index = reader.Read7BitEncodedInt();
+            if ((uint)index > (uint)readModules.Count) throw new InvalidDataException();
+            if (index < readModules.Count) return readModules[index];
+            Span<byte> id = stackalloc byte[16];
+            reader.BaseStream.ReadExactly(id);
+            Module value = module(new Guid(id)) ?? throw new InvalidDataException();
+            readModules.Add(value);
+            return value;
         }
         private static string FunctionPointerShape(Type type)
         {
@@ -215,8 +309,7 @@ namespace LihuatLib.Mechanisms
         }
         private void Member(BinaryWriter writer, MemberInfo member)
         {
-            Modules.Add(member.Module);
-            writer.Write(member.Module.ModuleVersionId.ToString("N")); writer.Write(member.MetadataToken);
+            WriteModule(writer, member.Module); writer.Write(member.MetadataToken);
             Type(writer, member.DeclaringType);
             if (member is MethodInfo method && method.IsGenericMethod && !method.IsGenericMethodDefinition)
             {
@@ -227,11 +320,10 @@ namespace LihuatLib.Mechanisms
         }
         private MemberInfo Member(BinaryReader reader)
         {
-            Guid id = Guid.ParseExact(reader.ReadString(), "N"); int token = reader.ReadInt32(); Type declaring = Type(reader);
+            Module resolved = ReadModule(reader); int token = reader.ReadInt32(); Type declaring = Type(reader);
             int count = Count(reader, 32);
             Type[] arguments = count == 0 ? System.Type.EmptyTypes : new Type[count];
             for (int i = 0; i < arguments.Length; i++) arguments[i] = Type(reader);
-            Module resolved = module(id) ?? throw new InvalidDataException();
             if (declaring.Module != resolved) throw new InvalidDataException();
             if (!members.TryGetValue(declaring, out Dictionary<int, MemberInfo> declared))
             {

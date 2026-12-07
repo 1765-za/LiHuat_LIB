@@ -11,7 +11,7 @@ namespace LihuatLib.StarBlood
         internal static bool Allows(Pawn pawn, Lord lord)
         {
             if (pawn == null || lord?.faction == null || lord.faction == pawn.Faction
-                || pawn.Faction != Faction.OfPlayer || DeveloperExecution.Allows(pawn)) return true;
+                || pawn.Faction != Faction.OfPlayer) return true;
             return StarBloodRegistry.For(pawn)?.Subject.ContinuityEnabled != true;
         }
 

@@ -2,12 +2,57 @@ using LihuatLib.Dispatching;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
+using LihuatLib.Core;
 using LihuatLib.StarBlood;
 using Verse;
 
 namespace LihuatLib.Patches
 {
+    [DispatchTarget(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.SetDead))]
+    [DispatchOrder(184)]
+    internal static class PawnDeathCommitPatch
+    {
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            FieldInfo state = AccessTools.Field(typeof(Pawn_HealthTracker), "healthState");
+            MethodInfo commit = AccessTools.Method(typeof(PawnHealthStateAccess), nameof(PawnHealthStateAccess.Write));
+            foreach (CodeInstruction instruction in instructions)
+            {
+                if (instruction.StoresField(state))
+                {
+                    instruction.opcode = OpCodes.Call;
+                    instruction.operand = commit;
+                }
+                yield return instruction;
+            }
+        }
+    }
+
+    [DispatchTarget(typeof(Corpse), nameof(Corpse.ExposeData))]
+    [DispatchOrder(185)]
+    internal static class CorpseSaveOwnershipPatch
+    {
+        static void Prefix(ThingOwner<Pawn> ___innerContainer, out LookMode? __state)
+        {
+            __state = null;
+            if (Scribe.mode != LoadSaveMode.Saving || ___innerContainer?.Count != 1
+                || Find.WorldPawns is not { } world) return;
+            Pawn pawn = ___innerContainer[0];
+            if (pawn == null || pawn.holdingOwner != ___innerContainer) return;
+            LookMode ownership = world.Contains(pawn) ? LookMode.Reference : LookMode.Deep;
+            if (___innerContainer.contentsLookMode == ownership) return;
+            __state = ___innerContainer.contentsLookMode;
+            ___innerContainer.contentsLookMode = ownership;
+        }
+
+        static void Finalizer(ThingOwner<Pawn> ___innerContainer, LookMode? __state)
+        {
+            if (__state.HasValue) ___innerContainer.contentsLookMode = __state.Value;
+        }
+    }
+
     [DispatchTarget]
     [DispatchOrder(140)]
     internal static class RegistrationRemovalPatch

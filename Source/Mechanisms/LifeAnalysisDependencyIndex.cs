@@ -14,7 +14,7 @@ namespace LihuatLib.Mechanisms
         internal LifeAnalysisKey[] Roots(MethodInfo method) => byMethod.TryGetValue(MethodIdentity.Declaration(method), out HashSet<LifeAnalysisKey> roots)
             ? roots.ToArray() : Array.Empty<LifeAnalysisKey>();
 
-        internal void Replace(LifeAnalysisKey root, IEnumerable<MethodInfo> methods)
+        internal IReadOnlySet<MethodInfo> Replace(LifeAnalysisKey root, IEnumerable<MethodInfo> methods)
         {
             var current = new HashSet<MethodInfo>(methods.Select(MethodIdentity.Declaration));
             if (byRoot.TryGetValue(root, out HashSet<MethodInfo> previous))
@@ -32,6 +32,11 @@ namespace LihuatLib.Mechanisms
                 if (roots.Add(root)) Edges++;
             }
             if (current.Count == 0) byRoot.Remove(root); else byRoot[root] = current;
+            return current;
         }
+
+        internal bool IsCurrent(LifeAnalysisKey root, IReadOnlySet<MethodInfo> registered)
+            => byRoot.TryGetValue(root, out HashSet<MethodInfo> current)
+                ? ReferenceEquals(current, registered) : registered.Count == 0;
     }
 }

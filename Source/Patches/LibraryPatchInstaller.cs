@@ -8,6 +8,7 @@ namespace LihuatLib.Patches
     {
         internal static void Install()
         {
+            Mechanisms.TypeMetadataQueries.Install();
             Integrations.MissingPartCompatibility.Install();
             Integrations.OberoniaIncidentCompatibility.Install();
             Integrations.BackstoryAssignmentCompatibility.Install();
@@ -17,10 +18,9 @@ namespace LihuatLib.Patches
             if (LibraryCapabilities.Has(LibraryCapability.IlDispatch)) FixedPawnGenerationPatch.Install();
             if (LibraryCapabilities.Has(LibraryCapability.Lifecycle))
                 Patch(typeof(PawnGenerationStepPatch), typeof(PawnGenerationCallbackPatch), typeof(ApparelRemovalContinuationPatch),
+                typeof(PlacementCompletionPatch), typeof(PlacementHomeAreaPatch), typeof(ResurrectionPartRestorationPatch), typeof(CorpseSaveOwnershipPatch),
                 typeof(WorldPawnRetirementPatch), typeof(WorldPawnDiscardPatch),
-                typeof(DeveloperActionPatch), typeof(DeveloperToolPatch), typeof(DeveloperWindowCreationPatch),
-                typeof(DeveloperWindowActionPatch), typeof(DeveloperQueuedActionPatch),
-                typeof(ShouldDieEntryPatch), typeof(RuntimeComponentRemovalPatch), typeof(ColonistMoodPatch),
+                typeof(ShouldDieEntryPatch), typeof(PawnDeathCommitPatch), typeof(RuntimeComponentRemovalPatch), typeof(ColonistMoodPatch),
                 typeof(EndingWindowPatch), typeof(EndingCreditsPatch), typeof(EndingGameOverPatch));
             bool domains = LibraryCapabilities.Has(LibraryCapability.Domains);
             if (domains) Integrations.QuestDomainCompatibility.Install();

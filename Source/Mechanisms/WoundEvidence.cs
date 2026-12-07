@@ -16,12 +16,13 @@ namespace LihuatLib.Mechanisms
 
         public static bool Lethal(Pawn pawn)
         {
-            if (pawn?.health?.hediffSet == null || pawn.RaceProps?.body == null) return false;
+            List<Hediff> hediffs = pawn?.health?.hediffSet?.hediffs;
+            if (hediffs == null || pawn.def?.race?.body == null) return false;
             HashSet<Pawn> active = evaluating ??= new HashSet<Pawn>();
             // Patched health reads can ask the lifecycle gate about this pawn again.
             // Only the completed outer evaluation may authorize lethal removal.
             if (!active.Add(pawn)) return false;
-            try { return HasWounds(pawn.health.hediffSet.hediffs) && Evaluate(pawn); }
+            try { return HasWounds(hediffs) && Evaluate(pawn); }
             finally { active.Remove(pawn); }
         }
 

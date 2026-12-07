@@ -18,15 +18,15 @@ namespace LihuatLib.Mechanisms
         {
             if (field != mapState && field != discarded && field != healthState && field != healthTracker) return true;
             LihuatGame game = LihuatGame.Current;
-            if (game == null || game.Lifecycle.AllowsGeneration()) return true;
+            if (game == null) return true;
             Pawn pawn = target as Pawn ?? (target is Pawn_HealthTracker health ? healthOwner(health) : null);
             if (pawn == null) return true;
             if (field == mapState && value != null && Convert.ToInt32(value) >= 0)
-                return game.Lifecycle.AllowsRegistration(pawn);
+                return game.Lifecycle.AllowsGeneration() || game.Lifecycle.AllowsRegistration(pawn);
             if ((field == healthState && value != null && Convert.ToInt32(value) != (int)PawnHealthState.Dead
                     || field == healthTracker) && PawnLife.Dead(pawn)
                 || field == discarded && value is false && pawn.Discarded)
-                return game.Lifecycle.AllowsRestore(pawn);
+                return game.Regeneration.AllowsRestoration(pawn);
             return true;
         }
     }

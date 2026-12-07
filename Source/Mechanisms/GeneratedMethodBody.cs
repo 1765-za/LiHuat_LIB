@@ -39,11 +39,39 @@ namespace LihuatLib.Mechanisms
             {
                 DynamicMethod accessor = IndependentIl.New(source);
                 ILGenerator il = accessor.GetILGenerator();
-                if (!field.IsStatic) il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Call, GeneratedFieldWrites.Reference(field));
-                il.Emit(OpCodes.Ret);
+                if (source.ReturnType == field.FieldType.MakeByRefType())
+                {
+                    if (!field.IsStatic)
+                    {
+                        il.Emit(OpCodes.Ldarg_0);
+                        Type paramType = source.GetParameters()[0].ParameterType;
+                        if (paramType != field.DeclaringType && !field.DeclaringType.IsAssignableFrom(paramType)
+                            && !field.DeclaringType.IsValueType)
+                            il.Emit(OpCodes.Castclass, field.DeclaringType);
+                    }
+                    il.Emit(OpCodes.Call, GeneratedFieldWrites.Reference(field));
+                    il.Emit(OpCodes.Ret);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldstr, field.DeclaringType.FullName + "." + field.Name);
+                    il.Emit(OpCodes.Call, HarmonyLib.AccessTools.Method(typeof(GeneratedFieldWrites), nameof(GeneratedFieldWrites.DenyAccessor)));
+                    il.Emit(OpCodes.Ldnull);
+                    il.Emit(OpCodes.Throw);
+                }
                 methods.Add(source, accessor);
                 return accessor;
+            }
+            if (body == null && UnsafeFieldMetadata.SensitiveCall(source))
+            {
+                DynamicMethod denied = IndependentIl.New(source);
+                ILGenerator il = denied.GetILGenerator();
+                il.Emit(OpCodes.Ldstr, source.DeclaringType.FullName + "." + source.Name);
+                il.Emit(OpCodes.Call, HarmonyLib.AccessTools.Method(typeof(GeneratedFieldWrites), nameof(GeneratedFieldWrites.DenyAccessor)));
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Throw);
+                methods.Add(source, denied);
+                return denied;
             }
             if (body == null) throw new InvalidOperationException("Missing generated body: " + source);
             DynamicMethod result = IndependentIl.New(source);
@@ -54,7 +82,8 @@ namespace LihuatLib.Mechanisms
             methods.Add(source, result);
             if (!PortableIlEmitter.TryEmit(source, body, CilRewrite.ReadSource(source, body), result.GetILGenerator(), out string reason,
                 (called, virtualCall) => !virtualCall && called.Module.Assembly == assembly && !called.IsAbstract
-                    && !called.ContainsGenericParameters && (called.GetMethodBody() != null || UnsafeFieldMetadata.Resolve(called) != null)
+                    && !called.ContainsGenericParameters && (called.GetMethodBody() != null
+                        || UnsafeFieldMetadata.Resolve(called) != null || UnsafeFieldMetadata.SensitiveCall(called))
                         ? Clone(called, assembly, methods) : called,
                 GeneratedFieldWrites.Rewrite)) throw new InvalidOperationException("Generated body protection failed: " + reason);
             return result;

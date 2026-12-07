@@ -38,19 +38,5 @@ namespace LihuatLib.StarBlood
         {
             foreach (StarBloodRules engine in owners.Engines) engine.Anchor.AcceptLocation();
         }
-        internal void AcceptDeveloperChanges()
-        {
-            foreach (StarBloodRules engine in owners.Engines.ToArray())
-            {
-                StarBloodSubject subject = engine.Subject;
-                if (subject == null) continue;
-                Pawn pawn = subject.Pawn;
-                if (PawnLife.Dead(pawn) || pawn.Destroyed || pawn.health?.hediffSet == null)
-                { subject.State.DeveloperDeathPawnId = pawn.ThingID; continue; }
-                subject.State.DeveloperRemovedMarker = !pawn.health.hediffSet.HasHediff(subject.MarkerDef);
-                Mechanisms.PinnedHediffs.AcceptDeveloperChanges(pawn);
-                engine.AcceptRestoration();
-            }
-        }
     }
 }

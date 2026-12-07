@@ -42,9 +42,17 @@ namespace LihuatLib.Mechanisms
                     else if ((instruction.opcode == OpCodes.Stfld || instruction.opcode == OpCodes.Stsfld)
                         && GeneratedMethodCatalogue.Sensitive(field)) replacement = GeneratedFieldWrites.Write(field);
                     else if ((instruction.opcode == OpCodes.Ldflda || instruction.opcode == OpCodes.Ldsflda)
-                        && !LocalValueAddress.IsLocal(instructions, index) && GeneratedMethodCatalogue.Sensitive(field) && (returnsReference
+                        && !LocalValueAddress.IsLocal(instructions, index) && GeneratedMethodCatalogue.Sensitive(field)
+                        && (GeneratedIntegrity.Owns(field) || returnsReference
                             || IndirectFieldMutation.Writes(instructions, _ => false, address: line => ReferenceEquals(line, instruction))))
                         replacement = GeneratedFieldWrites.Reference(field);
+                }
+                else if ((instruction.opcode == OpCodes.Call || instruction.opcode == OpCodes.Callvirt)
+                    && instruction.operand is MethodInfo called
+                    && (UnsafeFieldMetadata.Resolve(called) is FieldInfo unsafeField && GeneratedMethodCatalogue.Sensitive(unsafeField)
+                        || UnsafeFieldMetadata.SensitiveCall(called)))
+                {
+                    replacement = GeneratedMethodBody.For(called);
                 }
                 if (replacement != null)
                 {

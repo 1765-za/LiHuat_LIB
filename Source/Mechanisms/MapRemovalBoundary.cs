@@ -12,7 +12,7 @@ namespace LihuatLib.Mechanisms
             NativeIlGuards.RegisterLayer(method, typeof(MapRemovalBoundary).FullName, NativeIlGuards.ScopeOrder,
                 body => IlBoundaryEmitter.Scope(method, body,
                     AccessTools.Method(typeof(MapRemovalBoundary), nameof(Begin)), new[] { 0, 1 },
-                    AccessTools.Method(typeof(MapRemovalBoundary), nameof(End)), Array.Empty<int>()), false);
+                    AccessTools.Method(typeof(MapRemovalBoundary), nameof(End)), Array.Empty<int>()));
         }
 
         private static bool Begin(Game game, Map map, out Map state)

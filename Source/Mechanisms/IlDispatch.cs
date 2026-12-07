@@ -34,7 +34,7 @@ namespace LihuatLib.Mechanisms
             if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(key) || owner.Contains(":") || key.Contains(":"))
                 throw new ArgumentException("An IL handler needs separate non-empty owner and key values without colons.");
             string identity = owner + ":" + key;
-            NativeIlGuards.RegisterLayer(method, identity, order, build, bypassDeveloper);
+            NativeIlGuards.RegisterLayer(method, identity, order, build);
             return new IlRegistration(method, identity, order);
         }
     }

@@ -13,7 +13,7 @@ namespace LihuatLib.Mechanisms
         private readonly Dictionary<LifeObjectPath, LifeFlowValue> captures;
         private readonly int hash;
         public LifeFlowMemo(int position, IEnumerable<LifeFlowValue> stack, Dictionary<int, LifeFlowValue> locals,
-            HashSet<int> live, IEnumerable<KeyValuePair<long, LifeFlowValue>> guards,
+            IReadOnlyCollection<int> live, IEnumerable<KeyValuePair<long, LifeFlowValue>> guards,
             Dictionary<LifeObjectPath, LifeFlowValue> captures = null)
         {
             this.position = position;

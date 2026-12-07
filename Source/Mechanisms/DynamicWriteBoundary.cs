@@ -55,7 +55,8 @@ namespace LihuatLib.Mechanisms
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
                 && (opcode == OpCodes.Ldflda || opcode == OpCodes.Ldsflda)
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
-                && DynamicWriteCatalogue.ReturnsReference(generator) && GeneratedMethodCatalogue.Sensitive(field)
+                && (GeneratedIntegrity.Owns(field) || DynamicWriteCatalogue.ReturnsReference(generator))
+                && GeneratedMethodCatalogue.Sensitive(field)
                 && !DynamicWriteCatalogue.For(generator).Trusted)
             {
                 generator.Emit(OpCodes.Call, GeneratedFieldWrites.Reference(field));
@@ -81,6 +82,16 @@ namespace LihuatLib.Mechanisms
                 && ObjectAddressCalls.Replacement(method) is MethodInfo address)
             {
                 generator.Emit(OpCodes.Call, address);
+                return false;
+            }
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && method != null
+                && (opcode == OpCodes.Call || opcode == OpCodes.Callvirt)
+                && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
+                && !DynamicWriteCatalogue.For(generator).Trusted
+                && (UnsafeFieldMetadata.Resolve(method) is FieldInfo unsafeField && GeneratedMethodCatalogue.Sensitive(unsafeField)
+                    || UnsafeFieldMetadata.SensitiveCall(method)))
+            {
+                generator.Emit(OpCodes.Call, GeneratedMethodBody.For(method));
                 return false;
             }
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && method != null

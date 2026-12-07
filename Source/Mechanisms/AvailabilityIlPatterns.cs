@@ -70,7 +70,12 @@ namespace LihuatLib.Mechanisms
         internal static int Input(List<CodeInstruction> code, int at, MethodInfo call, int input)
         {
             int count = call.GetParameters().Length + (call.IsStatic ? 0 : 1);
-            int needed = count - input - 1, cursor = at - 1;
+            return StackValue(code, at, count - input - 1);
+        }
+
+        internal static int StackValue(List<CodeInstruction> code, int at, int depth)
+        {
+            int needed = depth, cursor = at - 1;
             while (needed > 0 && cursor >= 0)
             {
                 CodeInstruction line = code[cursor--];

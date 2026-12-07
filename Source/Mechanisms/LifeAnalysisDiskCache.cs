@@ -12,7 +12,7 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeAnalysisDiskCache
     {
-        private const int Format = 9;
+        private const int Format = 10;
         private const int MaximumBytes = 8 * 1024 * 1024;
         private static readonly Module[] platformModules = { typeof(Verse.Pawn).Module, typeof(UnityEngine.Mathf).Module };
         private static readonly Lazy<string> platformPolicy = new(() => string.Join(":", platformModules
@@ -76,18 +76,22 @@ namespace LihuatLib.Mechanisms
             var bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes); return bytes;
         }
         private string Hash(Module module) => hashes.GetOrAdd(module,
-            m => new Lazy<string>(() => FileHash(m), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+            m => new Lazy<string>(() =>
+            {
+                string path = m.FullyQualifiedName;
+                return Path.IsPathFullyQualified(path) && File.Exists(path) ? FileHash(m) : null;
+            }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         private static string FileHash(Module module)
         {
             using (var stream = new FileStream(module.FullyQualifiedName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(stream));
         }
         private static string Hex(byte[] hash) => BitConverter.ToString(hash).Replace("-", string.Empty);
-        public LifeAnalysisArtifact Load(LifeAnalysisKey key)
+        public LifeAnalysisArtifact Load(LifeAnalysisKey key, LifeCachePackage.ReadBatch batch = null)
         {
             try
             {
-                using Stream stream = storage.Package(key).Open(key.ToString());
+                using Stream stream = storage.Package(key).Open(key.ToString(), batch);
                 if (stream == null) { Interlocked.Increment(ref misses); return null; }
                 LifeAnalysisArtifact result = Read(key, stream);
                 Accept(key); Interlocked.Increment(ref hits); return result;
@@ -105,11 +109,11 @@ namespace LihuatLib.Mechanisms
             }
             catch (Exception) { Interlocked.Increment(ref invalid); return null; }
         }
-        internal byte[] ReadPreparedPayload(LifeAnalysisKey key)
+        internal byte[] ReadPreparedPayload(LifeAnalysisKey key, LifeCachePackage.ReadBatch batch)
         {
             try
             {
-                using Stream stream = storage.Package(key).Open(key.ToString());
+                using Stream stream = storage.Package(key).Open(key.ToString(), batch);
                 if (stream == null) return null;
                 using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
                 ReadHeader(key, reader, out _);
@@ -187,9 +191,11 @@ namespace LihuatLib.Mechanisms
                     foreach (Module module in codec.Modules.OrderBy(m => m.ModuleVersionId))
                     {
                         int platform = Array.IndexOf(platformModules, module) + 1;
+                        string identity = platform == 0 ? Hash(module) : module.Assembly.FullName;
+                        if (identity == null) return null;
                         writer.Write(module.ModuleVersionId.ToString("N"));
                         writer.Write((byte)platform);
-                        writer.Write(platform == 0 ? Hash(module) : module.Assembly.FullName);
+                        writer.Write(identity);
                     }
                     writer.Flush();
                     long length = 32 + header.Length + data.Length;
@@ -204,14 +210,13 @@ namespace LihuatLib.Mechanisms
             }
             catch (Exception error) { Failed("encode " + key, error); return null; }
         }
-        internal LifePreparedCacheWrite PrepareWrite(LifeAnalysisKey key, byte[] bytes) => PrepareWrite(key, bytes, false);
-        internal LifePreparedCacheWrite PrepareWrite(LifeAnalysisKey key, byte[] bytes, bool retry)
+        internal LifeCachePackage Package(LifeAnalysisKey key) => storage.Package(key);
+        internal LifePreparedCacheWrite PrepareWrite(LifeAnalysisKey key, byte[] bytes)
         {
             try
             {
-                return storage.Package(key).Prepare(key.ToString(), bytes);
+                return Package(key).Prepare(new[] { new LifeCachePackage.Frame(key.ToString(), bytes) })[0];
             }
-            catch (IOException error) when (retry && Retryable(error)) { throw; }
             catch (Exception error)
             {
                 Failed("prepare " + key, error);
@@ -219,14 +224,14 @@ namespace LihuatLib.Mechanisms
             }
         }
         internal void PreparationFailed(LifeAnalysisKey key, Exception error) => Failed("prepare " + key, error);
-        internal bool Commit(LifePreparedCacheWrite write, bool finalAttempt)
+        internal bool Commit(LifePreparedCacheWrite write, bool finalAttempt, LifeCachePackage.WriteBatch batch = null)
         {
-            try { write.Commit(); Interlocked.Increment(ref writes); }
+            try { write.Commit(batch); Interlocked.Increment(ref writes); }
             catch (IOException error) when (!finalAttempt && Retryable(error)) { return false; }
             catch (Exception error) { Failed("commit", error); }
             write.Dispose(); return true;
         }
-        private static bool Retryable(IOException error)
+        internal static bool Retryable(IOException error)
         {
             int code = error.HResult & 0xffff;
             return code == 32 || code == 33 || code == 1175;

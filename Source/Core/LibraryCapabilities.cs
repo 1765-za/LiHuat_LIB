@@ -65,6 +65,7 @@ namespace LihuatLib.Core
                 + ". Call LibraryCapabilities.Enable in the consuming Mod constructor.");
         }
 
+        internal static bool OnPublicationThread => Thread.CurrentThread.ManagedThreadId == publicationThread;
         internal static void RequirePublicationThread()
         {
             if (Thread.CurrentThread.ManagedThreadId != publicationThread)

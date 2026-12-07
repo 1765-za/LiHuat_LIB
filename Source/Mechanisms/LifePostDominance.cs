@@ -6,12 +6,9 @@ namespace LihuatLib.Mechanisms
 {
     internal static class LifePostDominance
     {
-        internal static int[] Joins(int[][] next)
+        internal static int[] Joins(int[][] next, List<int>[] reverse)
         {
             int exit = next.Length;
-            var reverse = new List<int>[exit + 1];
-            for (int i = 0; i <= exit; i++) reverse[i] = new List<int>();
-            for (int i = 0; i < exit; i++) foreach (int target in next[i]) reverse[target].Add(i);
             int[] order = ReversePostOrder(reverse, exit);
             var rank = new int[exit + 1];
             var parent = Enumerable.Repeat(-1, exit + 1).ToArray();

@@ -20,7 +20,7 @@ namespace LihuatLib.Mechanisms
         }
         private static void Register(MethodInfo method, DestructiveEntry entry) => NativeIlGuards.RegisterLayer(method,
             typeof(LifecycleEntryBoundary).FullName, NativeIlGuards.ScopeOrder,
-            body => Wrap(method, body, entry), false);
+            body => Wrap(method, body, entry));
 
         private static DynamicMethod Wrap(MethodInfo method, MethodInfo body, DestructiveEntry entry)
         {

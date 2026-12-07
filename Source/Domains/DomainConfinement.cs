@@ -28,7 +28,7 @@ namespace LihuatLib.Domains
 
         internal bool AllowsDestination(Thing thing, Map destination)
         {
-            if (thing == null || byPawn.Count == 0 || DeveloperExecution.Active || Scribe.mode == LoadSaveMode.LoadingVars) return true;
+            if (thing == null || byPawn.Count == 0 || Scribe.mode == LoadSaveMode.LoadingVars) return true;
             if (thing is Pawn arrival && !byPawn.ContainsKey(arrival) && !AllowsSpawn(arrival, destination)) return false;
             foreach (Pawn pawn in ContainedBy(thing))
                 if (byPawn.TryGetValue(pawn, out Encounter group) && group.Map != destination
@@ -37,17 +37,17 @@ namespace LihuatLib.Domains
         }
         internal bool AllowsDeparture(Thing thing)
         {
-            if (thing == null || byPawn.Count == 0 || DeveloperExecution.Active || OperationScope.Terminates(thing)) return true;
+            if (thing == null || byPawn.Count == 0 || OperationScope.Terminates(thing)) return true;
             foreach (Pawn pawn in ContainedBy(thing))
                 if (!PawnLife.Dead(pawn) && !pawn.Destroyed && !Core.LifecycleExecution.EndingLife(pawn) && byPawn.TryGetValue(pawn, out Encounter group)
                     && !MapTransferIntent.AllowsDeparture(pawn, group.Map)) return false;
             return true;
         }
-        internal bool AllowsWorld(Pawn pawn) => pawn == null || DeveloperExecution.Active || PawnLife.Dead(pawn) || !byPawn.ContainsKey(pawn);
+        internal bool AllowsWorld(Pawn pawn) => pawn == null || PawnLife.Dead(pawn) || !byPawn.ContainsKey(pawn);
         internal bool AllowsCell(Thing thing, IntVec3 cell)
         {
             if (!Barriers.AllowsMove(thing, cell)) return false;
-            if (!(thing is Pawn pawn) || !byPawn.TryGetValue(pawn, out Encounter group) || DeveloperExecution.Active) return true;
+            if (!(thing is Pawn pawn) || !byPawn.TryGetValue(pawn, out Encounter group)) return true;
             return cell.InBounds(group.Map) || MapTransferIntent.AllowsDeparture(pawn, group.Map);
         }
         internal bool AllowsRegistrationRemoval(Thing thing, bool movement = false)
@@ -65,7 +65,7 @@ namespace LihuatLib.Domains
         {
             if (field.DeclaringType == typeof(Thing) && field.Name == "positionInt" && value is IntVec3 destination
                 && !Barriers.AllowsMove(thing, destination)) return false;
-            if (field.DeclaringType != typeof(Thing) || byPawn.Count == 0 || DeveloperExecution.Active
+            if (field.DeclaringType != typeof(Thing) || byPawn.Count == 0
                 || Scribe.mode == LoadSaveMode.LoadingVars || OperationScope.Terminates(thing)) return true;
             if (field.Name == "mapIndexOrState" && value is sbyte map)
                 return map < -1 || (map == -1 ? AllowsDeparture(thing)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace LihuatLib.Mechanisms
@@ -62,7 +63,14 @@ namespace LihuatLib.Mechanisms
                 preparation.GetAwaiter().GetResult();
                 ready.AddRange(running); running.Clear(); preparation = null;
             }
-            if (startup && canPrepare && ready.Count > 0) Schedule(true);
+            if (ready.Count == 0) return;
+            using (var batch = startup && ready.Count > 1 ? new LifeCachePackage.WriteBatch() : null)
+                CommitReady(batch);
+            if (startup && canPrepare) Schedule(true);
+        }
+
+        private void CommitReady(LifeCachePackage.WriteBatch batch)
+        {
             for (int i = ready.Count - 1; i >= 0; i--)
             {
                 Job done = ready[i];
@@ -84,7 +92,7 @@ namespace LihuatLib.Mechanisms
                 if (!finished)
                 {
                     if (Stopwatch.GetTimestamp() < done.RetryAt) continue;
-                    finished = cache.Commit(done.Prepared, ++done.Attempts >= 4);
+                    finished = cache.Commit(done.Prepared, ++done.Attempts >= 4, batch);
                     if (!finished) { Retries++; done.RetryAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 20; }
                 }
                 if (finished) { ready.RemoveAt(i); Bytes -= done.Length; }
@@ -111,16 +119,49 @@ namespace LihuatLib.Mechanisms
             if (running.Count == 0) return false;
             Job[] batch = running.ToArray();
             Batches++; MaximumBatch = Math.Max(MaximumBatch, batch.Length);
-            preparation = Task.Run(() =>
-            {
-                foreach (Job job in batch)
-                {
-                    try { job.Prepared = cache.PrepareWrite(job.Key, job.Bytes, true); }
-                    catch (IOException error) { job.PreparationError = error; }
-                    finally { if (job.PreparationError == null) job.Bytes = null; }
-                }
-            });
+            preparation = Task.Run(() => Prepare(batch));
             return true;
+        }
+        private void Prepare(Job[] batch)
+        {
+            var groups = new Dictionary<LifeCachePackage, List<(Job Job, LifeCachePackage.Frame Frame)>>();
+            foreach (Job job in batch)
+            {
+                try
+                {
+                    var frame = new LifeCachePackage.Frame(job.Key.ToString(), job.Bytes);
+                    LifeCachePackage package = cache.Package(job.Key);
+                    if (!groups.TryGetValue(package, out var group)) groups.Add(package, group = new());
+                    group.Add((job, frame));
+                }
+                catch (Exception error) { PreparationFailed(job, error); }
+            }
+            foreach (var group in groups)
+            {
+                try
+                {
+                    LifePreparedCacheWrite[] prepared = group.Key.Prepare(group.Value.Select(item => item.Frame).ToArray());
+                    for (int i = 0; i < prepared.Length; i++)
+                    {
+                        Job job = group.Value[i].Job;
+                        job.Prepared = prepared[i];
+                        job.Bytes = null;
+                    }
+                }
+                catch (Exception error)
+                {
+                    foreach (var item in group.Value) PreparationFailed(item.Job, error);
+                }
+            }
+        }
+        private void PreparationFailed(Job job, Exception error)
+        {
+            if (error is IOException io && LifeAnalysisDiskCache.Retryable(io)) job.PreparationError = io;
+            else
+            {
+                cache.PreparationFailed(job.Key, error);
+                job.Bytes = null;
+            }
         }
     }
 }

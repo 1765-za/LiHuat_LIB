@@ -11,7 +11,6 @@ namespace LihuatLib.Domains
 
         internal static void ApplyPressure(DomainCoordinator domains, StatDef stat, StatRequest req, ref float value)
         {
-            if (DeveloperExecution.Active) return;
             Pawn pawn = req.Thing as Pawn;
             if (pawn == null || domains == null) return;
             float strength = domains.PressureStrength(pawn, stat == StatDefOf.IncomingDamageFactor ? DomainPressure.Resistance : DomainPressure.Benefits);

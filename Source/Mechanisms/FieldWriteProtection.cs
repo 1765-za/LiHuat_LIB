@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using Verse;
 
 namespace LihuatLib.Mechanisms
 {
@@ -58,10 +57,8 @@ namespace LihuatLib.Mechanisms
         {
             if (GeneratedIntegrity.Owns(field))
             {
-                bool protectedPhase = protectInfrastructureFields
-                    ? Scribe.mode == LoadSaveMode.Inactive || Scribe.mode == LoadSaveMode.Saving
-                    : field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false);
-                if (protectedPhase) return false;
+                if (protectInfrastructureFields
+                    || field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false)) return false;
             }
             for (int i = 0; i < handlers.Count; i++) if (!handlers[i](field, target, value)) return false;
             return true;

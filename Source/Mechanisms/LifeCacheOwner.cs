@@ -20,9 +20,17 @@ namespace LihuatLib.Mechanisms
             var versions = new List<string>();
             foreach (Module module in Modules)
             {
-                var file = new FileInfo(module.FullyQualifiedName);
-                if (file.LastWriteTimeUtc > updated) updated = file.LastWriteTimeUtc;
-                versions.Add(module.Name + ":" + module.ModuleVersionId.ToString("N") + ":" + file.Length + ":" + file.LastWriteTimeUtc.Ticks);
+                string path = module.FullyQualifiedName;
+                var file = Path.IsPathFullyQualified(path) ? new FileInfo(path) : null;
+                string identity = module.Name + ":" + module.ModuleVersionId.ToString("N");
+                if (file?.Exists != true)
+                {
+                    versions.Add(identity + ":memory");
+                    continue;
+                }
+                DateTime stamp = file.LastWriteTimeUtc;
+                if (stamp > updated) updated = stamp;
+                versions.Add(identity + ":" + file.Length + ":" + stamp.Ticks);
             }
             Revision = string.Join("\n", versions);
             string label = new string(name.Take(40).Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());

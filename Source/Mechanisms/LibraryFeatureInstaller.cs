@@ -10,6 +10,7 @@ namespace LihuatLib.Mechanisms
             if (!LibraryCapabilities.Has(LibraryCapability.IlDispatch)) return;
             RuntimeProtectionBootstrap.Install();
             FieldWriteProtection.Install();
+            LifeRetirementGuard.DiscoverFieldGuards();
             if (LibraryCapabilities.Has(LibraryCapability.StarPaths)) Integrations.StarPathHitBoundary.Install();
             if (!LibraryCapabilities.Has(LibraryCapability.Lifecycle)) return;
             Integrations.HarmonyWorkflowCalls.Install();

@@ -1,7 +1,7 @@
 <Project>
   <ItemGroup>
     <AnalysisPolicySource Include="Mechanisms/Life*.cs;Mechanisms/Regeneration*.cs;Mechanisms/IndependentIl.cs;Mechanisms/AvailabilityIlPatterns.cs;Mechanisms/ManagedIlImage*.cs;Core/InfrastructureAssemblies.cs;StarBlood/LifeAnalysisPreparation.cs;SharedImports.cs;AnalysisPolicy.targets;lihuat_lib.csproj" />
-    <AnalysisPolicySource Include="Mechanisms/IndirectFieldMutation.cs;Mechanisms/UnsafeFieldMetadata.cs;Mechanisms/HarmonyFieldReference.cs;Mechanisms/DynamicWriteCatalogue.cs" />
+    <AnalysisPolicySource Include="Mechanisms/IndirectFieldMutation.cs;Mechanisms/UnsafeFieldMetadata.cs;Mechanisms/HarmonyFieldReference.cs;Mechanisms/DynamicWriteCatalogue.cs;Mechanisms/RuntimeAuthorityCalls.cs;Mechanisms/IlBoundaryPipeline.cs;Core/OperationScope.cs" />
     <AnalysisPolicySource Include="Configuration/AnalysisScanner.cs" />
     <AnalysisPolicySource Include="Mechanisms/HediffList*.cs;Mechanisms/HediffMutationGuard.cs;Mechanisms/GeneratedMethodCatalogue.cs;Mechanisms/GeneratedFieldWrites.cs" />
     <AnalysisPolicySource Include="Mechanisms/DynamicIlCatalogue.cs" />

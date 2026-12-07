@@ -68,10 +68,10 @@ namespace LihuatLib.Loading
                 AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(AllowClear)), new[] { 0 }));
             foreach (var control in controls)
                 NativeIlGuards.RegisterLayer(control.Key, typeof(DefinitionLoadBoundary).FullName, NativeIlGuards.BodyOrder,
-                    _ => control.Value, false);
+                    _ => control.Value);
             MethodInfo readXml = AccessTools.Method(typeof(LoadedModManager), nameof(LoadedModManager.LoadModXML));
             NativeIlGuards.RegisterLayer(readXml, typeof(LoadingInitializationCallbacks).FullName, NativeIlGuards.ScopeOrder,
-                body => BeforeRead(readXml, body), false);
+                body => BeforeRead(readXml, body));
             DefinitionMutationBoundary.Install(session.KnownTypes);
         }
         private static DynamicMethod BeforeRead(MethodInfo original, MethodInfo body)

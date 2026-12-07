@@ -20,6 +20,7 @@ namespace LihuatLib.Mechanisms
         private readonly Func<MethodInfo, byte[]> snapshot;
         private readonly Func<MethodInfo, Type[]> localTypes;
         private readonly Func<MethodInfo, List<CodeInstruction>> sharedCode;
+        private readonly Func<MethodInfo, List<CodeInstruction>, LifeControlFlow> sharedFlow;
         private readonly Dictionary<MethodInfo, List<CodeInstruction>> decoded;
         internal readonly Dictionary<MethodInfo, string> Unavailable = new Dictionary<MethodInfo, string>();
         private HashSet<MethodInfo> trace;
@@ -32,8 +33,11 @@ namespace LihuatLib.Mechanisms
             decoded = new Dictionary<MethodInfo, List<CodeInstruction>>();
         }
         internal LifeIlReader(Func<MethodInfo, byte[]> snapshot, Func<MethodInfo, Type[]> localTypes,
-            Func<MethodInfo, List<CodeInstruction>> sharedCode)
-        { this.snapshot = snapshot; this.localTypes = localTypes; this.sharedCode = sharedCode; }
+            Func<MethodInfo, List<CodeInstruction>> sharedCode, Func<MethodInfo, List<CodeInstruction>, LifeControlFlow> sharedFlow = null)
+        { this.snapshot = snapshot; this.localTypes = localTypes; this.sharedCode = sharedCode; this.sharedFlow = sharedFlow; }
+
+        internal LifeControlFlow ControlFlow(MethodInfo method, List<CodeInstruction> code)
+            => sharedFlow?.Invoke(method, code) ?? new LifeControlFlow(code);
 
         internal static bool HasMetadataBody(MethodInfo method)
         {
@@ -91,19 +95,27 @@ namespace LihuatLib.Mechanisms
                 if (managed != null) return managed;
             }
             Module module = method.Module;
+            ManagedIlImage image = FileImage(module);
+            if (image != null && image.ModuleId != module.ModuleVersionId) return null;
+            byte[] body = image?.Body(method.MetadataToken) ?? RuntimeMethodBodies.Read(method);
+            return body is { Length: > 0 } ? body : RuntimeMethodBodies.ReadCurrent(method);
+        }
+        internal byte[] ReadFileBody(MethodInfo method)
+        {
+            Module module = method.Module;
+            ManagedIlImage image = FileImage(module);
+            return image != null && image.ModuleId == module.ModuleVersionId ? image.Body(method.MetadataToken) : null;
+        }
+        private ManagedIlImage FileImage(Module module)
+        {
             if (!images.TryGetValue(module, out ManagedIlImage image))
             {
-                images[module] = null;
                 string path = module.FullyQualifiedName;
-                if (File.Exists(path))
-                {
+                if (Path.IsPathFullyQualified(path) && File.Exists(path))
                     image = sharedImages.Get(module, path);
-                    if (image.ModuleId != module.ModuleVersionId) return null;
-                    images[module] = image;
-                }
+                images[module] = image;
             }
-            byte[] body = image != null ? image.Body(method.MetadataToken) : NativeRuntime.SourceBody(method)?.GetILAsByteArray();
-            return body;
+            return image;
         }
         internal static List<CodeInstruction> Decode(MethodBase method, byte[] body)
         {

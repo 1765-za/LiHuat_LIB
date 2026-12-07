@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Verse;
 
@@ -12,6 +13,50 @@ namespace LihuatLib.Mechanisms
 
     internal sealed class LifeCallRelevance
     {
+        private sealed class BodyUse
+        {
+            internal readonly LifeCallUse Flags;
+            internal readonly Type[] FieldOwners;
+            internal readonly MethodInfo[] Calls;
+
+            internal BodyUse(List<CodeInstruction> code)
+            {
+                List<Type> owners = null;
+                List<MethodInfo> calls = null;
+                foreach (CodeInstruction line in code)
+                {
+                    string opcode = line.opcode.Name;
+                    if (line.opcode == OpCodes.Calli) Flags |= LifeCallUse.Unknown;
+                    if (opcode.StartsWith("ldarg")) Flags |= LifeCallUse.Value;
+                    if (line.operand is FieldInfo field)
+                    {
+                        if (opcode == "ldfld" || opcode == "ldflda")
+                            (owners ??= new List<Type>()).Add(field.DeclaringType);
+                        if (opcode == "stfld" && field.DeclaringType == typeof(Pawn_HealthTracker)) Flags |= LifeCallUse.Death;
+                        if ((opcode == "stfld" || opcode == "stsfld") && typeof(Delegate).IsAssignableFrom(field.FieldType)) Flags |= LifeCallUse.Deferred;
+                    }
+                    if (!(line.operand is MethodInfo called)) continue;
+                    foreach (ParameterInfo parameter in called.GetParameters())
+                        if (typeof(Delegate).IsAssignableFrom(parameter.ParameterType)) Flags |= LifeCallUse.Deferred;
+                    Type declaring = called.DeclaringType;
+                    string name = called.Name;
+                    if (typeof(Delegate).IsAssignableFrom(declaring) && name == "Invoke") Flags |= LifeCallUse.Deferred;
+                    if (typeof(Entity).IsAssignableFrom(declaring) && (name == "Kill" || name == "Destroy" || name == "Discard" || name == "DeSpawn")
+                        || declaring == typeof(Pawn_HealthTracker) && name == "SetDead") Flags |= LifeCallUse.Death;
+                    else if (typeof(FieldInfo).IsAssignableFrom(declaring) && name == "SetValue"
+                        || typeof(MethodBase).IsAssignableFrom(declaring) && name == "Invoke") Flags |= LifeCallUse.Unknown;
+                    else if (declaring == typeof(Hediff) && name == "get_Severity"
+                        || declaring == typeof(HediffComp) && name == "get_Pawn"
+                        || declaring.IsGenericType && (name == "get_Item" || name == "TryGetValue")) Flags |= LifeCallUse.Value;
+                    else (calls ??= new List<MethodInfo>()).Add(called);
+                }
+                FieldOwners = owners?.ToArray() ?? Type.EmptyTypes;
+                Calls = calls?.ToArray() ?? Array.Empty<MethodInfo>();
+            }
+        }
+
+        // The decoded list identifies the immutable body shared by analyses of the same snapshot.
+        private static readonly ConditionalWeakTable<List<CodeInstruction>, BodyUse> bodyUses = new();
         private readonly Type rootType;
         private readonly LifeIlReader reader;
         private readonly Dictionary<MethodInfo, LifeCallUse> cache = new Dictionary<MethodInfo, LifeCallUse>();
@@ -45,29 +90,12 @@ namespace LihuatLib.Mechanisms
                     if (cache.TryGetValue(current, out LifeCallUse known)) { use |= known; continue; }
                     List<CodeInstruction> code = reader.Read(current);
                     if (code == null) { use |= LifeCallUse.Unknown; continue; }
-                    foreach (CodeInstruction line in code)
-                    {
-                    if (line.opcode == OpCodes.Calli) use |= LifeCallUse.Unknown;
-                    if (line.opcode.Name.StartsWith("ldarg")) use |= LifeCallUse.Value;
-                    if (line.operand is FieldInfo field)
-                    {
-                        if ((line.opcode.Name == "ldfld" || line.opcode.Name == "ldflda") && field.DeclaringType.IsAssignableFrom(rootType)) use |= LifeCallUse.Value;
-                        if (line.opcode.Name == "stfld" && field.DeclaringType == typeof(Pawn_HealthTracker)) use |= LifeCallUse.Death;
-                        if ((line.opcode.Name == "stfld" || line.opcode.Name == "stsfld") && typeof(Delegate).IsAssignableFrom(field.FieldType)) use |= LifeCallUse.Deferred;
-                    }
-                    if (!(line.operand is MethodInfo called)) continue;
-                    foreach (ParameterInfo parameter in called.GetParameters())
-                        if (typeof(Delegate).IsAssignableFrom(parameter.ParameterType)) use |= LifeCallUse.Deferred;
-                    if (typeof(Delegate).IsAssignableFrom(called.DeclaringType) && called.Name == "Invoke") use |= LifeCallUse.Deferred;
-                    if (typeof(Entity).IsAssignableFrom(called.DeclaringType) && (called.Name == "Kill" || called.Name == "Destroy" || called.Name == "Discard" || called.Name == "DeSpawn")
-                        || called.DeclaringType == typeof(Pawn_HealthTracker) && called.Name == "SetDead") use |= LifeCallUse.Death;
-                    else if (typeof(FieldInfo).IsAssignableFrom(called.DeclaringType) && called.Name == "SetValue"
-                        || typeof(MethodBase).IsAssignableFrom(called.DeclaringType) && called.Name == "Invoke") use |= LifeCallUse.Unknown;
-                    else if (called.DeclaringType == typeof(Hediff) && called.Name == "get_Severity"
-                        || called.DeclaringType == typeof(HediffComp) && called.Name == "get_Pawn"
-                        || called.DeclaringType.IsGenericType && (called.Name == "get_Item" || called.Name == "TryGetValue")) use |= LifeCallUse.Value;
-                    else if (LifeResourceEvidence.IsCustom(called.DeclaringType)) pending.Push(called);
-                    }
+                    BodyUse direct = bodyUses.GetValue(code, static body => new BodyUse(body));
+                    use |= direct.Flags;
+                    foreach (Type owner in direct.FieldOwners)
+                        if (owner.IsAssignableFrom(rootType)) use |= LifeCallUse.Value;
+                    foreach (MethodInfo called in direct.Calls)
+                        if (LifeResourceEvidence.IsCustom(called.DeclaringType)) pending.Push(called);
                 }
                 cache[method] = use;
                 return use;

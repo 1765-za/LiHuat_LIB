@@ -12,28 +12,31 @@ namespace LihuatLib.Mechanisms
         internal static int Unavailable => diagnostics.Unavailable;
         internal static IDisposable Batch() => diagnostics.BeginBatch();
 
-        internal static Type[] Types(Assembly assembly)
+        internal static Type[] Types(Assembly assembly, Action unavailable = null)
         {
             try { return assembly.GetTypes(); }
             catch (ReflectionTypeLoadException error)
             {
+                unavailable?.Invoke();
                 foreach (Exception loader in error.LoaderExceptions)
                     if (loader != null) Report(assembly.FullName, loader.Message, loader);
                 return error.Types;
             }
             catch (Exception error) when (ResolutionFailure(error))
             {
+                unavailable?.Invoke();
                 Report(assembly.FullName, "types", error);
                 return Type.EmptyTypes;
             }
         }
 
-        internal static IEnumerable<MethodInfo> Methods(Type type, BindingFlags flags)
+        internal static IEnumerable<MethodInfo> Methods(Type type, BindingFlags flags, Action unavailable = null)
         {
             MethodInfo[] methods;
             try { methods = type.GetMethods(flags); }
             catch (Exception error) when (ResolutionFailure(error))
             {
+                unavailable?.Invoke();
                 Report(type, error);
                 yield break;
             }
@@ -49,6 +52,7 @@ namespace LihuatLib.Mechanisms
                 }
                 catch (Exception error) when (ResolutionFailure(error))
                 {
+                    unavailable?.Invoke();
                     Report(method, error);
                     resolved = false;
                 }

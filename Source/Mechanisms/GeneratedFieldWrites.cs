@@ -138,6 +138,11 @@ namespace LihuatLib.Mechanisms
             Denied(field);
             return false;
         }
+        internal static void DenyAccessor(string description)
+        {
+            DynamicWritePolicy.Denied();
+            throw new UnauthorizedAccessException("Unsafe accessor invocation of protected member was rejected: " + description);
+        }
         private static void Denied(FieldInfo field)
         {
             DynamicWritePolicy.Denied();

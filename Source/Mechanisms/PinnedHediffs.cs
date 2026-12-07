@@ -100,39 +100,26 @@ namespace LihuatLib.Mechanisms
             entry.Owner.Entries.Remove(entry);
             entries.Remove(hediff);
         }
-        internal static void AcceptDeveloperChanges(Pawn pawn)
-        {
-            if (game != Current.Game || pawn?.health?.hediffSet == null || !owners.TryGetValue(pawn, out Owner owner)) return;
-            for (int i = owner.Entries.Count - 1; i >= 0; i--)
-            {
-                Entry entry = owner.Entries[i];
-                if (!pawn.health.hediffSet.hediffs.Contains(entry.Hediff)) { Unpin(entry.Hediff); continue; }
-                entry.Def = entry.Hediff.def; entry.Part = entry.Hediff.Part; entry.Severity = severity(entry.Hediff);
-                foreach (FieldInfo field in IdentityFields(entry.Hediff.GetType())) entry.Identity[field] = field.GetValue(entry.Hediff);
-            }
-        }
         public static bool AllowRemoval(Hediff hediff)
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
-            if (DeveloperExecution.Active) { Unpin(hediff); return true; }
             if (!Contains(hediff)) return true;
             BlockedRemovals++; return false;
         }
         public static bool AllowSeverity(Hediff hediff, float value)
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
-            if (DeveloperExecution.Active) return true;
             if (game != Current.Game || hediff == null || !entries.TryGetValue(hediff, out Entry entry) || !Active(entry) || value == entry.Severity) return true;
             BlockedWrites++; return false;
         }
-        private static bool Protected(List<Hediff> list, Hediff hediff) => Configuration.HighMechanismPolicy.Maintenance && !DeveloperExecution.Active && game == Current.Game && list != null
+        private static bool Protected(List<Hediff> list, Hediff hediff) => Configuration.HighMechanismPolicy.Maintenance && game == Current.Game && list != null
             && lists.TryGetValue(list, out Owner owner) && ReferenceEquals(owner.Set.hediffs, list)
             && hediff != null && entries.TryGetValue(hediff, out Entry entry) && Active(entry) && ReferenceEquals(entry.Owner, owner);
 
         public static void Reconcile(Pawn pawn) => Reconcile(pawn, false);
         private static void Reconcile(Pawn pawn, bool explicitPin)
         {
-            if ((!Configuration.HighMechanismPolicy.Maintenance || DeveloperExecution.Active) && !explicitPin) return;
+            if (!Configuration.HighMechanismPolicy.Maintenance && !explicitPin) return;
             if (game != Current.Game || pawn == null || !owners.TryGetValue(pawn, out Owner owner) || writing) return;
             writing = true;
             try
@@ -176,7 +163,6 @@ namespace LihuatLib.Mechanisms
         public static bool BlocksWrite(FieldInfo field, object target, object value)
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return false;
-            if (DeveloperExecution.Active) return false;
             if (writing || game != Current.Game || field == null || target == null) return false;
             bool blocked = false;
             if (target is Hediff hediff && entries.TryGetValue(hediff, out Entry entry) && Active(entry))
@@ -207,7 +193,7 @@ namespace LihuatLib.Mechanisms
             if (Protected(list, list[index])) { BlockedRemovals++; return; }
             list.RemoveAt(index);
         }
-        private static bool HasPinnedEntries(List<Hediff> list) => !DeveloperExecution.Active && game == Current.Game && list != null
+        private static bool HasPinnedEntries(List<Hediff> list) => game == Current.Game && list != null
             && lists.TryGetValue(list, out Owner owner) && ReferenceEquals(owner.Set.hediffs, list) && owner.Entries.Count != 0;
         public static void Clear(List<Hediff> list)
         {

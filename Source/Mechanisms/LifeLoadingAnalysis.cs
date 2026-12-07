@@ -14,6 +14,7 @@ namespace LihuatLib.Mechanisms
     {
         private sealed record Prepared(LifeLoadingPayload Payload, bool FromCache);
         private const long MaximumBytes = 32 * 1024 * 1024;
+        private const int MaximumEntries = 32768;
         private readonly Dictionary<LifeAnalysisKey, Prepared> completed = new();
         private readonly string directory;
         private readonly LifeCacheOwner[] owners;
@@ -22,6 +23,7 @@ namespace LihuatLib.Mechanisms
         private readonly Stopwatch elapsed = new();
         private Task worker;
         private volatile bool stopped;
+        private volatile bool capacityReached;
         private volatile bool callGraphsRunning;
         internal bool CallGraphsRunning => callGraphsRunning;
         private double callGraphMilliseconds;
@@ -80,66 +82,91 @@ namespace LihuatLib.Mechanisms
         private void Run()
         {
             var snapshots = new LifeAnalysisSnapshots(1024, 8 * 1024 * 1024);
-            Thread thread = Thread.CurrentThread;
-            ThreadPriority priority = thread.Priority;
             try
             {
-                thread.Priority = ThreadPriority.BelowNormal;
                 var graphWatch = Stopwatch.StartNew();
-                foreach (Assembly assembly in LifeCallGraphPreparation.Sources(assemblies))
+                Assembly[] sources = LifeCallGraphPreparation.Sources(assemblies).ToArray();
+                for (int offset = 0; offset < sources.Length && !stopped; offset += LifeCallGraphPreparation.Workers)
                 {
-                    if (stopped) break;
-                    var graph = new LifeCallGraphBuilder(assembly);
-                    foreach (object step in graph.Build(() => stopped)) Thread.Sleep(1);
-                    if (graph.Result != null) CallGraph.Publish(graph.Result);
-                }
-                callGraphMilliseconds = graphWatch.Elapsed.TotalMilliseconds;
-                callGraphsRunning = false;
-                var cache = new LifeAnalysisDiskCache(directory, snapshots, owners);
-                long slice = Stopwatch.GetTimestamp();
-                foreach (LifeAnalysisKey key in LifeLoadingRoots.Discover(assemblies, () => stopped))
-                {
-                    if (stopped || policy != InfrastructureAssemblies.PolicyKey) break;
-                    long start = Stopwatch.GetTimestamp();
-                    try
+                    foreach (LifeCallGraphAssembly graph in LifeCallGraphPreparation.BuildBatch(sources, offset, () => stopped, true))
                     {
-                        byte[] encoded = cache.ReadPreparedPayload(key);
-                        bool fromCache = encoded != null;
-                        if (!fromCache)
-                        {
-                            LifeAnalysisArtifact artifact = Analyze(key, snapshots);
-                            if (artifact == null) break;
-                            if (!artifact.Persistable) continue;
-                            encoded = cache.Encode(key, artifact);
-                        }
-                        if (encoded == null) { lock (completed) failures++; continue; }
-                        var payload = new LifeLoadingPayload(encoded);
-                        long size = payload.Size + 256;
-                        lock (completed)
-                        {
-                            workMilliseconds += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                            if (stopped || bytes + size > MaximumBytes || completed.Count >= 32768) break;
-                            completed.Add(key, new Prepared(payload, fromCache));
-                            bytes += size; peakBytes = Math.Max(peakBytes, bytes); prepared++;
-                        }
+                        // Keep the published prefix in assembly order when XML loading requests a stop.
+                        if (graph == null) break;
+                        CallGraph.Publish(graph);
                     }
-                    catch (Exception) { lock (completed) failures++; }
-                    if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 8)
-                    { Thread.Sleep(1); slice = Stopwatch.GetTimestamp(); }
                 }
+                Volatile.Write(ref callGraphMilliseconds, graphWatch.Elapsed.TotalMilliseconds);
+                callGraphsRunning = false;
+                if (stopped || policy != InfrastructureAssemblies.PolicyKey) return;
+
+                var cache = new LifeAnalysisDiskCache(directory, snapshots, owners);
+                var options = new ParallelOptions { MaxDegreeOfParallelism = LifeCallGraphPreparation.Workers, TaskScheduler = TaskScheduler.Default };
+                Parallel.ForEach(assemblies.Distinct(), options, (assembly, loop) =>
+                {
+                    if (ShouldStop() || policy != InfrastructureAssemblies.PolicyKey) loop.Stop();
+                    else WithLoadingPriority(() => PrepareAssembly(assembly, cache, snapshots));
+                });
             }
             catch (Exception) { lock (completed) failures++; }
-            finally { callGraphsRunning = false; snapshots.Clear(); thread.Priority = priority; }
+            finally { callGraphsRunning = false; snapshots.Clear(); }
+        }
+
+        internal static void WithLoadingPriority(Action action)
+        {
+            Thread thread = Thread.CurrentThread;
+            ThreadPriority priority = thread.Priority;
+            try { thread.Priority = ThreadPriority.BelowNormal; action(); }
+            finally { thread.Priority = priority; }
+        }
+
+        private bool ShouldStop() => stopped || capacityReached;
+
+        private void PrepareAssembly(Assembly assembly, LifeAnalysisDiskCache cache, LifeAnalysisSnapshots snapshots)
+        {
+            using var reader = new LifeCachePackage.ReadBatch();
+            long slice = Stopwatch.GetTimestamp();
+            foreach (LifeAnalysisKey key in LifeLoadingRoots.Discover(new[] { assembly }, ShouldStop))
+            {
+                if (ShouldStop() || policy != InfrastructureAssemblies.PolicyKey) break;
+                long start = Stopwatch.GetTimestamp();
+                try
+                {
+                    byte[] encoded = cache.ReadPreparedPayload(key, reader);
+                    bool fromCache = encoded != null;
+                    if (!fromCache)
+                    {
+                        LifeAnalysisArtifact artifact = Analyze(key, snapshots);
+                        if (artifact == null) break;
+                        if (!artifact.Persistable) continue;
+                        encoded = cache.Encode(key, artifact);
+                    }
+                    if (encoded == null) { lock (completed) failures++; continue; }
+                    var payload = new LifeLoadingPayload(encoded);
+                    long size = payload.Size + 256;
+                    lock (completed)
+                    {
+                        workMilliseconds += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                        if (ShouldStop()) break;
+                        if (bytes + size > MaximumBytes || completed.Count >= MaximumEntries)
+                        { capacityReached = true; break; }
+                        completed.Add(key, new Prepared(payload, fromCache));
+                        bytes += size; peakBytes = Math.Max(peakBytes, bytes); prepared++;
+                    }
+                }
+                catch (Exception) { lock (completed) failures++; }
+                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 8)
+                { Thread.Sleep(1); slice = Stopwatch.GetTimestamp(); }
+            }
         }
 
         private LifeAnalysisArtifact Analyze(LifeAnalysisKey key, LifeAnalysisSnapshots snapshots)
         {
             var work = new LifeAnalysisWork(key, 0, false, snapshots);
-            while (!stopped)
+            while (!ShouldStop())
             {
                 foreach (MethodInfo method in work.Missing)
                 {
-                    if (stopped) return null;
+                    if (ShouldStop()) return null;
                     // Early reads do not register runtime watchers or install guards.
                     MethodBody body = method.GetMethodBody();
                     work.Inputs[method] = snapshots.Intern(method, body?.GetILAsByteArray(),

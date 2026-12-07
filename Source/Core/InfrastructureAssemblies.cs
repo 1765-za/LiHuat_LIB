@@ -23,6 +23,7 @@ namespace LihuatLib.Core
         private static int registrationDepth;
         private static string policyKey = ComputePolicyKey();
         internal static string PolicyKey { get { lock (assemblies) return policyKey; } }
+        internal static string ObservedPolicyKey => Volatile.Read(ref policyKey);
         internal static Assembly[] Snapshot() { lock (assemblies) return assemblies.ToArray(); }
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void Register(Assembly assembly)

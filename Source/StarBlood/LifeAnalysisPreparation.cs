@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.IO;
+using LihuatLib.Configuration;
 using LihuatLib.Mechanisms;
 using LihuatLib.Core;
 using Verse;
@@ -18,13 +19,15 @@ namespace LihuatLib.StarBlood
         private static LifeLoadingAnalysis loading;
         public static bool Ready => !LibraryCapabilities.NeedsAnalysis || ready;
         public static double ElapsedMilliseconds { get; private set; }
+        private static string CacheDirectory => Path.Combine(GenFilePaths.ConfigFolderPath, "LihuatLib",
+            LibraryMod.ActiveScanner == AnalysisScanner.Lab ? "StarBloodAnalysisLab" : "StarBloodAnalysis");
 
         internal static void BeginLoading()
         {
             if (ready || loading != null || StarBloodScanPolicy.StartupCacheOnly
                 || !LibraryCapabilities.Has(LibraryCapability.StarBlood)) return;
             ConsumerAssemblyRegistration.Initialize(LoadedModManager.RunningModsListForReading);
-            loading = new LifeLoadingAnalysis(Path.Combine(GenFilePaths.ConfigFolderPath, "LihuatLib", "StarBloodAnalysis"),
+            loading = new LifeLoadingAnalysis(CacheDirectory,
                 LifeCacheOwner.FromMods(LoadedModManager.RunningModsListForReading).ToArray(),
                 LoadedModManager.RunningModsListForReading.SelectMany(mod => mod.assemblies.loadedAssemblies).Distinct().ToArray());
             loading.Start();
@@ -42,7 +45,7 @@ namespace LihuatLib.StarBlood
             if (!LibraryCapabilities.NeedsAnalysis) yield break;
             var watch = Stopwatch.StartNew();
             loading?.Stop();
-            LifeAnalysisCoordinator.Initialize(Path.Combine(GenFilePaths.ConfigFolderPath, "LihuatLib", "StarBloodAnalysis"),
+            LifeAnalysisCoordinator.Initialize(CacheDirectory,
                 LifeCacheOwner.FromMods(LoadedModManager.RunningModsListForReading), loading);
             if (LifeCallGraphPreparation.Enabled)
                 foreach (object step in LifeCallGraphPreparation.Prepare(progress, loading)) yield return step;
@@ -115,13 +118,17 @@ namespace LihuatLib.StarBlood
                 AddType(type, types);
             foreach (Type type in typeof(Hediff).AllSubclassesNonAbstract()) AddType(type, types);
             foreach (Type type in typeof(HediffComp).AllSubclassesNonAbstract()) AddType(type, types);
+            LifeAnalysisCoordinator coordinator = LifeAnalysisCoordinator.Shared;
+            int batchSize = coordinator.StartupRequestBatchSize;
             int completed = 0;
             progress.Report(0, types.Count);
             foreach (Type type in types)
             {
                 LifeResourceEvidence.PrepareType(type);
-                LifeAnalysisCoordinator.Shared.Pump(true);
-                progress.Report(++completed, types.Count);
+                completed++;
+                if (completed % batchSize != 0 && completed != types.Count) continue;
+                coordinator.Pump(true);
+                progress.Report(completed, types.Count);
                 yield return null;
             }
             var counters = new LifeCounterWatch(new LifeResourceEvidence(), () => 0);

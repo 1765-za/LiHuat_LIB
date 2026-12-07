@@ -28,6 +28,14 @@ namespace LihuatLib.Experimental.VirtualEntities
         internal void Require(VmExperimentFeature feature)
         { RequireActive(); if ((Features & feature) != feature) throw new InvalidOperationException("VM experiment feature is disabled: " + feature); }
 
+        public VmHostRegistration RegisterHost(object identity, ulong generation, VmHostPhase phases)
+        {
+            Require(VmExperimentFeature.Host);
+            if (phases == VmHostPhase.None || (phases & ~VmHostPhase.All) != 0)
+                throw new ArgumentOutOfRangeException(nameof(phases));
+            return new VmHostRegistration(Track(identity, generation), phases);
+        }
+
         public VmTarget Track(object instance, ulong generation)
         {
             RequireActive();

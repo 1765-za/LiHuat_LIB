@@ -5,7 +5,10 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
+using LihuatLib.Core;
 using LihuatLib.StarBlood;
 using RimWorld;
 using Verse;
@@ -15,7 +18,15 @@ namespace LihuatLib.Mechanisms
     public static class LifeRetirementGuard
     {
         private sealed class Entry { internal bool Active; internal MethodInfo Method; internal int Recipient; internal LifeRetirementTarget Target; }
-        private static readonly HashSet<Assembly> examined = new HashSet<Assembly>();
+        private sealed class FieldGuardScan
+        {
+            internal string AttemptedPolicy;
+            internal volatile string ReadyPolicy;
+        }
+        private static readonly HashSet<Assembly> incompleteFieldGuards = new();
+        private static readonly HashSet<Assembly> incompleteCandidates = new();
+        private static readonly ConditionalWeakTable<Assembly, FieldGuardScan> fieldGuards = new();
+        private static readonly ConcurrentQueue<Assembly> loadedAssemblies = new ConcurrentQueue<Assembly>();
         private static readonly Queue<MethodInfo> pending = new Queue<MethodInfo>();
         private static readonly HashSet<MethodInfo> queued = new HashSet<MethodInfo>();
         private static readonly Dictionary<Assembly, HashSet<MethodInfo>> candidates = new();
@@ -27,6 +38,10 @@ namespace LihuatLib.Mechanisms
         private static int lastFrame = -1;
         private static int lastPublication = -1;
         private static bool pendingChanged;
+        private static volatile bool assemblyWatcherInstalled;
+        private static volatile string lastFieldGuardPolicyKey;
+        private static int retryMetadata;
+        [ThreadStatic] private static bool scanningFieldGuards;
         public static int Installed => guarded.Count;
         public static int Pending => pending.Count;
         public static int Unreadable { get; private set; }
@@ -40,46 +55,186 @@ namespace LihuatLib.Mechanisms
         internal static IEnumerable<MethodInfo> Candidates(Assembly assembly) => candidates.TryGetValue(assembly, out HashSet<MethodInfo> methods)
             ? (IEnumerable<MethodInfo>)methods : Array.Empty<MethodInfo>();
 
+        internal static void InstallAssemblyWatcher()
+        {
+            if (assemblyWatcherInstalled) return;
+            assemblyWatcherInstalled = true;
+            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoaded;
+        }
+
+        private static void OnAssemblyLoaded(object sender, AssemblyLoadEventArgs args)
+        {
+            Assembly loaded = args?.LoadedAssembly;
+            if (loaded == null || loaded.IsDynamic) return;
+            Interlocked.Exchange(ref retryMetadata, 1);
+            if (!IsExternalAssembly(loaded)) return;
+            fieldGuards.GetOrCreateValue(loaded);
+            loadedAssemblies.Enqueue(loaded);
+            if (!scanningFieldGuards && LibraryCapabilities.OnPublicationThread
+                && Configuration.HighMechanismPolicy.NativeProtection && DynamicWriteCatalogue.Ready)
+            {
+                try { DrainLoadedAssemblies(); }
+                catch (Exception error)
+                {
+                    Log.Warning("[LihuatLib.Protection] Assembly field guard scan skipped for " + loaded.FullName
+                        + ": " + error.GetType().Name + ": " + error.Message);
+                }
+            }
+        }
+
+        private static bool IsExternalAssembly(Assembly assembly) => assembly != null
+            && !assembly.IsDynamic
+            && !InfrastructureAssemblies.Contains(assembly)
+            && assembly != typeof(Pawn).Assembly
+            && !OriginalGameMetadata.IsReplica(assembly.ManifestModule)
+            && !LifePlatformAssemblies.Contains(assembly)
+            && assembly != typeof(object).Assembly
+            && assembly != typeof(HashSet<>).Assembly
+            && assembly != typeof(Uri).Assembly
+            && assembly != typeof(System.Xml.XmlReader).Assembly
+            && assembly != typeof(System.Xml.Linq.XElement).Assembly
+            && assembly != typeof(UnityEngine.Mathf).Assembly
+            && assembly != typeof(Harmony).Assembly;
+
+        private static bool IsExternalCodeType(Type type) => type != null
+            && IsExternalAssembly(type.Assembly)
+            && !typeof(Delegate).IsAssignableFrom(type);
+
+        internal static bool RequiresFieldPolicy(Assembly assembly) => !scanningFieldGuards
+            && fieldGuards.TryGetValue(assembly, out FieldGuardScan scan)
+            && scan.ReadyPolicy != InfrastructureAssemblies.ObservedPolicyKey;
+
+        internal static void DiscoverFieldGuards()
+        {
+            InstallAssemblyWatcher();
+            DrainLoadedAssemblies();
+        }
+
+        internal static void DrainLoadedAssemblies()
+        {
+            if (!LibraryCapabilities.OnPublicationThread || scanningFieldGuards) return;
+            bool fieldScan = Configuration.HighMechanismPolicy.NativeProtection && DynamicWriteCatalogue.Ready;
+            bool retirement = Configuration.HighMechanismPolicy.ScannedProtection && LibraryCapabilities.Has(LibraryCapability.StarBlood);
+            if (!fieldScan && !retirement) return;
+            string policyKey = fieldScan ? InfrastructureAssemblies.ObservedPolicyKey : null;
+            bool policyChanged = fieldScan && lastFieldGuardPolicyKey != policyKey;
+            if (loadedAssemblies.IsEmpty && !policyChanged && Volatile.Read(ref retryMetadata) == 0) return;
+            scanningFieldGuards = true;
+            try
+            {
+                bool retry = Interlocked.Exchange(ref retryMetadata, 0) != 0;
+                if (policyChanged)
+                {
+                    lastFieldGuardPolicyKey = policyKey;
+                    GeneratedMethodBoundary.Invalidate();
+                    foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                        ScanFieldGuards(assembly, policyKey);
+                }
+                bool added = false;
+                while (loadedAssemblies.TryDequeue(out Assembly loaded))
+                {
+                    if (fieldScan) ScanFieldGuards(loaded, policyKey);
+                    added = true;
+                }
+                if (retirement && added) DiscoverCandidates(false);
+                if (!retry && !added) return;
+                if (fieldScan && incompleteFieldGuards.Count != 0)
+                {
+                    if (!policyChanged) GeneratedMethodBoundary.Invalidate();
+                    foreach (Assembly assembly in incompleteFieldGuards.ToArray())
+                        ScanFieldGuards(assembly, policyKey, true);
+                }
+                if (retirement && incompleteCandidates.Count != 0) DiscoverCandidates(true);
+            }
+            finally { scanningFieldGuards = false; }
+        }
+
+        private static void ScanFieldGuards(Assembly assembly, string policyKey, bool retry = false)
+        {
+            if (!IsExternalAssembly(assembly)) return;
+            FieldGuardScan scan = fieldGuards.GetOrCreateValue(assembly);
+            bool firstAttempt = scan.AttemptedPolicy != policyKey;
+            if (!firstAttempt && (!retry || scan.ReadyPolicy == policyKey)) return;
+            scan.AttemptedPolicy = policyKey;
+            bool complete = true;
+            Action unavailable = () => complete = false;
+            using var diagnostics = LifeDiscoveryMetadata.Batch();
+            Type[] types = LifeDiscoveryMetadata.Types(assembly, unavailable);
+            var references = new LifeIlReader();
+            foreach (Type type in types)
+            {
+                if (!IsExternalCodeType(type)) continue;
+                foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, BindingFlags.Static | BindingFlags.Instance
+                    | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, unavailable))
+                {
+                    try
+                    {
+                        FieldReferenceWriterGuard.Discover(method, types);
+                        if (!FieldReferenceGetterGuard.DiscoverWithReader(method, references, policyKey)) complete = false;
+                    }
+                    catch (Exception error)
+                    {
+                        complete = false;
+                        LifeDiscoveryMetadata.Report(method, error);
+                    }
+                }
+            }
+            if (complete)
+            {
+                scan.ReadyPolicy = policyKey;
+                incompleteFieldGuards.Remove(assembly);
+            }
+            else
+            {
+                incompleteFieldGuards.Add(assembly);
+                if (firstAttempt) Log.Warning("[LihuatLib.Protection] Assembly field guards are incomplete: " + assembly.FullName);
+            }
+        }
+
         internal static void Discover()
+        {
+            DiscoverFieldGuards();
+            DiscoverCandidates(false);
+        }
+
+        private static void DiscoverCandidates(bool retry)
         {
             if (!Configuration.HighMechanismPolicy.ScannedProtection) return;
             if (!LibraryCapabilities.Has(LibraryCapability.StarBlood)) return;
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            IEnumerable<Assembly> assemblies = retry ? incompleteCandidates.ToArray() : AppDomain.CurrentDomain.GetAssemblies();
+            foreach (Assembly assembly in assemblies)
             {
-                if (assembly.IsDynamic || !examined.Add(assembly)
-                    || InfrastructureAssemblies.Contains(assembly) || assembly == typeof(Pawn).Assembly) continue;
-                Type[] types = LifeDiscoveryMetadata.Types(assembly);
-                var references = new LifeIlReader();
-                var methods = new HashSet<MethodInfo>(); candidates[assembly] = methods;
+                if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly) || assembly == typeof(Pawn).Assembly) continue;
+                if (!candidates.TryGetValue(assembly, out var methods)) candidates.Add(assembly, methods = new());
+                else if (!retry) continue;
+                bool complete = true;
+                Action unavailable = () => complete = false;
+                Type[] types = LifeDiscoveryMetadata.Types(assembly, unavailable);
                 foreach (Type type in types)
                 {
-                    if (type == null || !LifeResourceEvidence.IsCustom(type)) continue;
-                    foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    if (type == null || !LifeResourceEvidence.IsCustom(type) || type.IsValueType) continue;
+                    foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, BindingFlags.Static | BindingFlags.Instance
+                        | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, unavailable))
                     {
-                        try
-                        {
-                            FieldReferenceWriterGuard.Discover(method, types);
-                            FieldReferenceGetterGuard.DiscoverWithReader(method, references);
-                        }
-                        catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error))
-                        {
-                            LifeDiscoveryMetadata.Report(method, error);
-                            continue;
-                        }
-                        if (type.IsValueType) continue;
-                        if (LifeRetirementRecipient.Candidate(method) && !PatchProvenance.IsReplacement(method))
-                        { methods.Add(method); if (queued.Add(method)) { pending.Enqueue(method); pendingChanged = true; } }
+                        if (LifeRetirementRecipient.Candidate(method) && !PatchProvenance.IsReplacement(method)
+                            && methods.Add(method) && queued.Add(method))
+                        { pending.Enqueue(method); pendingChanged = true; }
                     }
                 }
+                if (complete) incompleteCandidates.Remove(assembly);
+                else incompleteCandidates.Add(assembly);
             }
         }
         internal static void Update()
         {
+            DrainLoadedAssemblies();
             if (!Configuration.HighMechanismPolicy.ScannedProtection) return;
+            LifeAnalysisCoordinator coordinator = LifeAnalysisCoordinator.Shared;
+            if (coordinator == null) return;
             if (lastFrame == UnityEngine.Time.frameCount) return;
             lastFrame = UnityEngine.Time.frameCount;
-            if (pending.Count == 0 || !pendingChanged && lastPublication == LifeAnalysisCoordinator.Shared.Published) return;
-            pendingChanged = false; lastPublication = LifeAnalysisCoordinator.Shared.Published;
+            if (pending.Count == 0 || !pendingChanged && lastPublication == coordinator.Published) return;
+            pendingChanged = false; lastPublication = coordinator.Published;
             int queued = pending.Count;
             for (int i = 0; i < queued; i++)
                 AnalyzeNext();
@@ -99,8 +254,9 @@ namespace LihuatLib.Mechanisms
             try
             {
                 Unreadable += result.Unreadable;
-                LifeRetirementTarget target = (LifeRetirementTarget)(result.Retirement & 48);
-                if ((result.Retirement & ~48) != 1 || target is not (LifeRetirementTarget.Argument or LifeRetirementTarget.Instance or LifeRetirementTarget.ComponentParent))
+                LifeRetirementTarget target = (LifeRetirementTarget)(result.Retirement & (int)LifeRetirementTarget.Mask);
+                if (!LifeRetirementAnalysis.RequiresRemovalGuard(result.Retirement)
+                    || target is not (LifeRetirementTarget.Argument or LifeRetirementTarget.Instance or LifeRetirementTarget.ComponentParent))
                 {
                     guarded.TryRemove(method, out _);
                     if (installed.TryGetValue(method, out int inactive)) entries[inactive].Active = false;

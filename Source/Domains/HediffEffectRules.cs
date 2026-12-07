@@ -28,7 +28,7 @@ namespace LihuatLib.Domains
             ? UnityEngine.Mathf.Clamp(factor(), -1f, 1f) : -1f;
         private static float Strength(Pawn pawn) => LihuatGame.Current?.Domains.PressureStrength(pawn, DomainPressure.Benefits) ?? 0f;
         public bool HasOverrides => stages.Count != 0;
-        public HediffStage Read(Hediff hediff, HediffStage original) => !DeveloperExecution.Active && hediff != null && stages.TryGetValue(hediff, out CachedStage result) ? result.Stage : original;
+        public HediffStage Read(Hediff hediff, HediffStage original) => hediff != null && stages.TryGetValue(hediff, out CachedStage result) ? result.Stage : original;
         public void Remove(Hediff hediff)
         {
             if (hediff == null || !stages.TryGetValue(hediff, out CachedStage entry)) return;

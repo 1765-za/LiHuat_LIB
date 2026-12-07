@@ -12,7 +12,7 @@ namespace LihuatLib.Mechanisms
         internal readonly int Length, FrameLength;
         internal LifePreparedCacheWrite(LifeCachePackage package, string key, long offset, int length, int frameLength)
         { this.package = package; Key = key; Offset = offset; Length = length; FrameLength = frameLength; }
-        internal void Commit() => package.Commit(this);
+        internal void Commit(LifeCachePackage.WriteBatch batch = null) => package.Commit(this, batch);
         public void Dispose()
         {
             if (Interlocked.Exchange(ref disposed, 1) == 0) package.Release();

@@ -15,7 +15,7 @@ namespace LihuatLib.Integrations
         {
             MethodInfo emit = AccessTools.Method(typeof(Harmony).Assembly.GetType("HarmonyLib.MethodCreatorTools", true), "EmitCodes");
             NativeIlGuards.RegisterLayer(emit, typeof(HarmonyWorkflowCalls).FullName, NativeIlGuards.TransformOrder,
-                body => Wrap(emit, body), false);
+                body => Wrap(emit, body));
             foreach (MethodInfo definition in LifecycleWorkflowCalls.Definitions) PatchIntegrity.RefreshExisting(definition);
         }
 
