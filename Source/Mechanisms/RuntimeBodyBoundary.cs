@@ -14,6 +14,18 @@ namespace LihuatLib.Mechanisms
         private static readonly Func<object, RuntimeMethodHandle> runtimeHandle = CreateRuntimeHandleReader();
         private static HashSet<IntPtr> protectedMethods = new HashSet<IntPtr>();
         private static HashSet<MethodBase> genericDefinitions = new();
+        private static volatile bool installed;
+        private static MethodInfo guardedReplace;
+        private static MethodInfo guardedRevert;
+        internal static bool Installed => installed && guardedReplace != null && guardedRevert != null
+            && NativeIlGuards.Contains(guardedReplace) && NativeIlGuards.Contains(guardedRevert);
+        internal static void MarkCommitted()
+        {
+            if (guardedReplace != null && guardedRevert != null
+                && NativeIlGuards.Contains(guardedReplace) && NativeIlGuards.Contains(guardedRevert))
+                installed = true;
+        }
+
         internal static MethodBase Resolve(RuntimeMethodHandle method) => metadata(method);
 
         internal static void Track(MethodBase method)
@@ -25,6 +37,26 @@ namespace LihuatLib.Mechanisms
             }
             var next = new HashSet<IntPtr>(Volatile.Read(ref protectedMethods)) { method.MethodHandle.Value };
             Volatile.Write(ref protectedMethods, next);
+        }
+
+        internal static void TrackBatch(IReadOnlyList<MethodBase> methods)
+        {
+            if (methods == null || methods.Count == 0) return;
+            HashSet<MethodBase> definitions = null;
+            var next = new HashSet<IntPtr>(Volatile.Read(ref protectedMethods));
+            bool changed = false;
+            for (int i = 0; i < methods.Count; i++)
+            {
+                MethodBase method = methods[i];
+                if (GenericMethodIdentity.Applies(method))
+                {
+                    definitions ??= new HashSet<MethodBase>(Volatile.Read(ref genericDefinitions));
+                    definitions.Add(GenericMethodIdentity.Definition((MethodInfo)method));
+                }
+                if (next.Add(method.MethodHandle.Value)) changed = true;
+            }
+            if (definitions != null) Volatile.Write(ref genericDefinitions, definitions);
+            if (changed) Volatile.Write(ref protectedMethods, next);
         }
 
         internal static void Release(MethodBase method)
@@ -54,8 +86,50 @@ namespace LihuatLib.Mechanisms
                 ?? throw new MissingMethodException(updater.FullName, "ReplaceMethodBodiesCore");
             MethodInfo revert = updater.GetMethod("Revert", new[] { typeof(ReadOnlySpan<RuntimeMethodHandle>) })
                 ?? throw new MissingMethodException(updater.FullName, "Revert(ReadOnlySpan<RuntimeMethodHandle>)");
-            NativeIlGuards.Guard(replace, typeof(RuntimeBodyBoundary).GetMethod(nameof(RequireBatch), flags), 0);
-            NativeIlGuards.Guard(revert, typeof(RuntimeBodyBoundary).GetMethod(nameof(RequireHandles), flags), 0);
+            Type boundary = typeof(RuntimeBodyBoundary);
+            if (LibraryMod.UseDualNative)
+            {
+                MethodInfo end = boundary.GetMethod(nameof(EndExternalWrite), flags);
+                NativeIlGuards.Scoped(replace, boundary.GetMethod(nameof(BeginBatch), flags), new[] { 0 }, end, Array.Empty<int>());
+                NativeIlGuards.Scoped(revert, boundary.GetMethod(nameof(BeginRevert), flags), new[] { 0 }, end, Array.Empty<int>());
+            }
+            else
+            {
+                NativeIlGuards.Guard(replace, boundary.GetMethod(nameof(RequireBatch), flags), 0);
+                NativeIlGuards.Guard(revert, boundary.GetMethod(nameof(RequireHandles), flags), 0);
+            }
+            guardedReplace = replace;
+            guardedRevert = revert;
+            if (!NativeIlGuards.InInstallScope) installed = true;
+        }
+
+        private static bool BeginBatch(object[] infos, out bool tracked)
+        {
+            tracked = false;
+            if (!RuntimeMethodBodies.Writing)
+            {
+                RuntimeBodyEvents.NotifyWriting(null);
+                tracked = true;
+            }
+            RequireBatch(infos);
+            return true;
+        }
+
+        private static bool BeginRevert(ReadOnlySpan<RuntimeMethodHandle> methods, out bool tracked)
+        {
+            tracked = false;
+            if (!RuntimeMethodBodies.Writing)
+            {
+                RuntimeBodyEvents.NotifyWriting(null);
+                tracked = true;
+            }
+            RequireHandles(methods);
+            return true;
+        }
+
+        private static void EndExternalWrite(bool tracked)
+        {
+            if (tracked) RuntimeBodyEvents.NotifyWritten(null);
         }
 
         private static void RequireBatch(object[] infos)
@@ -63,8 +137,14 @@ namespace LihuatLib.Mechanisms
             if (RuntimeMethodBodies.Writing) return;
             HashSet<IntPtr> protectedSnapshot = Volatile.Read(ref protectedMethods);
             foreach (object methodInfo in infos)
-                if (protectedSnapshot.Contains(handle(methodInfo)) || ProtectedDefinition(runtimeHandle(methodInfo)))
+            {
+                RuntimeMethodHandle runtime = runtimeHandle(methodInfo);
+                if (protectedSnapshot.Contains(handle(methodInfo)) || ProtectedDefinition(runtime))
                     throw new UnauthorizedAccessException("Cannot replace or revert a protected method body.");
+                MethodBase mutated = metadata(runtime);
+                if (NativePePrescan.Enabled) RuntimeDynamicVerification.RecordRuntimeBodyMutation(mutated);
+                RuntimeBodyEvents.NotifyExternalMutating(mutated);
+            }
         }
 
         private static void RequireHandles(ReadOnlySpan<RuntimeMethodHandle> methods)
@@ -72,8 +152,13 @@ namespace LihuatLib.Mechanisms
             if (RuntimeMethodBodies.Writing) return;
             HashSet<IntPtr> protectedSnapshot = Volatile.Read(ref protectedMethods);
             foreach (RuntimeMethodHandle method in methods)
+            {
                 if (protectedSnapshot.Contains(method.Value) || ProtectedDefinition(method))
                     throw new UnauthorizedAccessException("Cannot replace or revert a protected method body.");
+                MethodBase mutated = metadata(method);
+                if (NativePePrescan.Enabled) RuntimeDynamicVerification.RecordRuntimeBodyMutation(mutated);
+                RuntimeBodyEvents.NotifyExternalMutating(mutated);
+            }
         }
 
         private static Func<object, IntPtr> CreateHandleReader()

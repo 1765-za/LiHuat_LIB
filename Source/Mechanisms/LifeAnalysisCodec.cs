@@ -92,7 +92,7 @@ namespace LihuatLib.Mechanisms
                 byte[] body = ReadBody(reader, method);
                 var locals = new Type[Count(reader, 65536)];
                 for (int n = 0; n < locals.Length; n++) locals[n] = Type(reader, method, n);
-                inputs.Add(method, snapshots?.Intern(method, body, locals) ?? new LifeMethodSnapshot(body, locals));
+                inputs.Add(method, snapshots?.ReuseOrCreate(method, body, locals) ?? new LifeMethodSnapshot(body, locals));
             }
             result.Methods = new MethodInfo[Count(reader, 65536)];
             for (int i = 0; i < result.Methods.Length; i++) result.Methods[i] = (MethodInfo)Member(reader);

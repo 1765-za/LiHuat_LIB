@@ -81,15 +81,61 @@ namespace LihuatLib.Mechanisms
 
         internal sealed class WriteBatch : IDisposable
         {
+            internal static Action<LifeCachePackage> BeforeFlushForTest { get; set; }
             private LifeCachePackage package;
             internal BinaryWriter Writer;
+            private readonly List<LifePreparedCacheWrite> staged = new();
 
             internal void Enter(LifeCachePackage owner)
             {
                 if (package == owner) return;
+                if (staged.Count > 0)
+                    throw new InvalidOperationException("Cannot switch cache package with uncommitted staged writes.");
                 Dispose();
                 if (!Monitor.TryEnter(owner.gate)) throw Busy();
                 package = owner;
+            }
+
+            internal bool HasNewerStaged(string key, long offset)
+            {
+                for (int i = staged.Count - 1; i >= 0; i--)
+                    if (staged[i].Key == key && staged[i].Offset > offset) return true;
+                return false;
+            }
+
+            internal void AddStaged(LifePreparedCacheWrite write) => staged.Add(write);
+
+            internal void CommitPackage()
+            {
+                LifeCachePackage owner = package;
+                BinaryWriter writer = Writer;
+                package = null;
+                Writer = null;
+                try
+                {
+                    if (owner != null && staged.Count > 0) BeforeFlushForTest?.Invoke(owner);
+                    if (writer != null)
+                    {
+                        writer.Flush();
+                        writer.Dispose();
+                        writer = null;
+                    }
+                    if (owner != null && staged.Count > 0) owner.ApplyStaged(staged);
+                }
+                catch
+                {
+                    if (writer != null)
+                    {
+                        try { writer.Dispose(); }
+                        catch { }
+                    }
+                    throw;
+                }
+                finally
+                {
+                    staged.Clear();
+                    if (owner != null) Monitor.Exit(owner.gate);
+                }
             }
 
             public void Dispose()
@@ -98,6 +144,7 @@ namespace LihuatLib.Mechanisms
                 BinaryWriter writer = Writer;
                 package = null;
                 Writer = null;
+                staged.Clear();
                 try { writer?.Dispose(); }
                 finally { if (owner != null) Monitor.Exit(owner.gate); }
             }
@@ -183,12 +230,19 @@ namespace LihuatLib.Mechanisms
         internal void Commit(LifePreparedCacheWrite write, WriteBatch batch)
         {
             using var single = batch == null ? new WriteBatch() : null;
-            batch ??= single;
+            WriteBatch target = batch ?? single;
+            StageCommit(write, target);
+            if (single != null) single.CommitPackage();
+        }
+
+        private void StageCommit(LifePreparedCacheWrite write, WriteBatch batch)
+        {
             batch.Enter(this);
             try
             {
                 bool replaced = index.TryGetValue(write.Key, out Entry previous);
                 if (replaced && previous.Offset > write.Offset) return;
+                if (batch.HasNewerStaged(write.Key, write.Offset)) return;
                 if (staging != null)
                 {
                     if (File.Exists(Path)) File.Replace(staging, Path, null);
@@ -197,13 +251,24 @@ namespace LihuatLib.Mechanisms
                 }
                 BinaryWriter writer = batch.Writer ??= new BinaryWriter(new FileStream(Path, FileMode.Open, FileAccess.Write, FileShare.Read));
                 writer.BaseStream.Position = write.Offset + write.Length;
-                writer.Write(Published); writer.Flush();
+                writer.Write(Published);
+                batch.AddStaged(write);
+            }
+            catch { batch.Dispose(); throw; }
+        }
+
+        private void ApplyStaged(List<LifePreparedCacheWrite> staged)
+        {
+            for (int i = 0; i < staged.Count; i++)
+            {
+                LifePreparedCacheWrite write = staged[i];
+                bool replaced = index.TryGetValue(write.Key, out Entry previous);
+                if (replaced && previous.Offset > write.Offset) continue;
                 if (replaced) staleBytes += previous.FrameLength;
                 index[write.Key] = new Entry(write.Offset, write.Length, write.FrameLength);
                 staleBytes -= write.FrameLength;
                 Used = true;
             }
-            catch { batch.Dispose(); throw; }
         }
 
         internal void Release() => Interlocked.Decrement(ref reservations);

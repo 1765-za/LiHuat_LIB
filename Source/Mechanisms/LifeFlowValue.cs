@@ -77,21 +77,36 @@ namespace LihuatLib.Mechanisms
         public readonly LifeObjectPath[] Paths;
         public readonly LifeObjectPath[] CounterOwners;
         public readonly LifeObjectPath[] IndexedOwners;
-        public readonly object Constant;
+        internal const int MaxMergedConstants = 16;
+        public readonly object[] Constants;
+        public readonly bool HasUnknownConstant;
+        public readonly bool ConstantsTruncated;
+        public object Constant => Constants.Length == 1 && !HasUnknownConstant && !ConstantsTruncated ? Constants[0] : null;
         public readonly int Address;
         internal readonly int ShapeHash;
+        internal bool HasDependencies => Fields.Count > 0 || StateFields.Count > 0 || CounterOwners.Length > 0;
+        internal LifeFlowValue DependencyProjection()
+        {
+            if (!HasDependencies) return Empty;
+            if (Paths.Length == 0 && IndexedOwners.Length == 0 && Constants.Length == 0 && !HasUnknownConstant && !ConstantsTruncated && Address == -1) return this;
+            return new LifeFlowValue(Fields, counterOwners: CounterOwners, stateFields: StateFields);
+        }
         public LifeFlowValue(IEnumerable<FieldInfo> fields = null, IEnumerable<LifeObjectPath> paths = null, object constant = null,
             IEnumerable<LifeObjectPath> counterOwners = null, IEnumerable<LifeObjectPath> indexedOwners = null, int address = -1,
-            IEnumerable<FieldInfo> stateFields = null)
+            IEnumerable<FieldInfo> stateFields = null, object[] constants = null, bool hasUnknownConstant = false, bool constantsTruncated = false)
         {
             Fields = LifeFlowSet.Collect(fields);
             StateFields = LifeFlowSet.Collect(stateFields);
             Paths = paths == null ? Array.Empty<LifeObjectPath>() : LifeFlowSet.Collect(paths).ToArray();
-            Constant = constant;
+            if (constants != null) Constants = constants;
+            else Constants = constant == null ? Array.Empty<object>() : new[] { constant };
+            ConstantsTruncated = constantsTruncated;
+            HasUnknownConstant = hasUnknownConstant || constantsTruncated;
             CounterOwners = counterOwners == null ? Array.Empty<LifeObjectPath>() : LifeFlowSet.Collect(counterOwners).ToArray();
             IndexedOwners = indexedOwners == null ? Array.Empty<LifeObjectPath>() : LifeFlowSet.Collect(indexedOwners).ToArray();
             Address = address;
-            int hash = Address ^ (Constant?.GetHashCode() ?? 0);
+            int hash = Address ^ (HasUnknownConstant ? 0x5A5A5A5A : 0) ^ (ConstantsTruncated ? 0x2B2B2B2B : 0);
+            for (int i = 0; i < Constants.Length; i++) hash ^= unchecked(Constants[i].GetHashCode() * 13);
             foreach (FieldInfo field in Fields) hash ^= field.GetHashCode();
             foreach (FieldInfo field in StateFields) hash ^= unchecked(field.GetHashCode() * 7);
             foreach (LifeObjectPath path in Paths) hash ^= unchecked(path.GetHashCode() * 17);
@@ -103,14 +118,80 @@ namespace LihuatLib.Mechanisms
             new LifeFlowValue(values.SelectMany(v => v.Fields), values.SelectMany(v => v.Paths),
                 counterOwners: values.SelectMany(v => v.CounterOwners), indexedOwners: values.SelectMany(v => v.IndexedOwners),
                 stateFields: values.SelectMany(v => v.StateFields));
-        internal static LifeFlowValue Merge(LifeFlowValue left, LifeFlowValue right) => Same(left, right) ? left : new LifeFlowValue(
-            left.Fields.Concat(right.Fields), left.Paths.Concat(right.Paths), Equals(left.Constant, right.Constant) ? left.Constant : null,
-            left.CounterOwners.Concat(right.CounterOwners), left.IndexedOwners.Concat(right.IndexedOwners),
-            left.Address == right.Address ? left.Address : -1, left.StateFields.Concat(right.StateFields));
+        internal static LifeFlowValue Merge(LifeFlowValue left, LifeFlowValue right)
+        {
+            if (Same(left, right)) return left;
+            bool unknownConstant = false, truncated = false;
+            object[] mergedConstants;
+            if (LibraryMod.UseDualNative)
+            {
+                mergedConstants = MergeConstants(left.Constants, right.Constants,
+                    left.HasUnknownConstant || right.HasUnknownConstant || ((left.Constants.Length == 0) != (right.Constants.Length == 0)),
+                    left.ConstantsTruncated || right.ConstantsTruncated, out unknownConstant, out truncated);
+            }
+            else mergedConstants = Equals(left.Constant, right.Constant) ? left.Constants : Array.Empty<object>();
+            return new LifeFlowValue(
+                left.Fields.Concat(right.Fields), left.Paths.Concat(right.Paths),
+                counterOwners: left.CounterOwners.Concat(right.CounterOwners), indexedOwners: left.IndexedOwners.Concat(right.IndexedOwners),
+                address: left.Address == right.Address ? left.Address : -1, stateFields: left.StateFields.Concat(right.StateFields),
+                constants: mergedConstants, hasUnknownConstant: unknownConstant, constantsTruncated: truncated);
+        }
+        internal static object[] MergeConstants(object[] left, object[] right, bool initialUnknown, bool initialTruncated, out bool unknown, out bool truncated)
+        {
+            unknown = initialUnknown;
+            truncated = initialTruncated;
+            if (left.Length == 0) return right;
+            if (right.Length == 0) return left;
+            if (SameConstants(left, right)) return left;
+            var combined = new List<object>(Math.Min(MaxMergedConstants, left.Length + right.Length));
+            for (int i = 0; i < left.Length; i++) AddConstant(combined, left[i], ref unknown, ref truncated);
+            for (int i = 0; i < right.Length; i++) AddConstant(combined, right[i], ref unknown, ref truncated);
+            return combined.ToArray();
+        }
+        private static void AddConstant(List<object> list, object item, ref bool unknown, ref bool truncated)
+        {
+            if (item == null) { unknown = true; return; }
+            if (item is LifeDelegateCall incoming)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i] is LifeDelegateCall existing && existing.Method == incoming.Method)
+                    {
+                        if (!LifeFlowValue.Same(existing.Target, incoming.Target))
+                            list[i] = new LifeDelegateCall(existing.Method, Merge(existing.Target, incoming.Target));
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < list.Count; i++)
+                    if (Equals(list[i], item)) return;
+            }
+            if (list.Count >= MaxMergedConstants) { unknown = true; truncated = true; return; }
+            list.Add(item);
+        }
         internal static bool Same(LifeFlowValue left, LifeFlowValue right) => ReferenceEquals(left, right)
-            || left.ShapeHash == right.ShapeHash && left.Address == right.Address && Equals(left.Constant, right.Constant)
+            || left.ShapeHash == right.ShapeHash && left.Address == right.Address
+                && left.HasUnknownConstant == right.HasUnknownConstant && left.ConstantsTruncated == right.ConstantsTruncated
+                && SameConstants(left.Constants, right.Constants)
                 && left.Fields.SetEquals(right.Fields) && left.StateFields.SetEquals(right.StateFields)
                 && SamePaths(left.Paths, right.Paths) && SamePaths(left.CounterOwners, right.CounterOwners) && SamePaths(left.IndexedOwners, right.IndexedOwners);
+        private static bool SameConstants(object[] left, object[] right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left.Length != right.Length) return false;
+            bool ordered = true;
+            for (int i = 0; i < left.Length; i++) if (!Equals(left[i], right[i])) { ordered = false; break; }
+            if (ordered) return true;
+            for (int i = 0; i < left.Length; i++)
+            {
+                bool found = false;
+                for (int j = 0; j < right.Length; j++) if (Equals(left[i], right[j])) { found = true; break; }
+                if (!found) return false;
+            }
+            return true;
+        }
         private static bool SamePaths(LifeObjectPath[] left, LifeObjectPath[] right)
         {
             if (ReferenceEquals(left, right)) return true;
@@ -123,7 +204,15 @@ namespace LihuatLib.Mechanisms
         }
         public static LifeFlowValue Dependencies(IEnumerable<LifeFlowValue> values)
         {
-            LifeFlowValue[] sources = values.ToArray();
+            LifeFlowValue[] sources = values as LifeFlowValue[] ?? values.ToArray();
+            int nonEmpty = 0;
+            LifeFlowValue single = null;
+            for (int i = 0; i < sources.Length; i++)
+            {
+                if (sources[i].HasDependencies) { nonEmpty++; single = sources[i]; }
+            }
+            if (nonEmpty == 0) return Empty;
+            if (nonEmpty == 1) return single.DependencyProjection();
             return new LifeFlowValue(sources.SelectMany(v => v.Fields), counterOwners: sources.SelectMany(v => v.CounterOwners),
                 stateFields: sources.SelectMany(v => v.StateFields));
         }

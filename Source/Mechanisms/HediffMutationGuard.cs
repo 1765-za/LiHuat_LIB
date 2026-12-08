@@ -14,6 +14,7 @@ namespace LihuatLib.Mechanisms
     {
         private static readonly HashSet<Assembly> examined = new HashSet<Assembly>();
         private static readonly Queue<MethodInfo> pending = new Queue<MethodInfo>();
+        private static readonly List<MethodInfo> deferredInstalls = new List<MethodInfo>();
         private static readonly HashSet<MethodInfo> selected = new();
         private static readonly LifeIlReader reader = new LifeIlReader();
         private static readonly Dictionary<MethodInfo, MethodInfo> calls = new Dictionary<MethodInfo, MethodInfo>();
@@ -37,24 +38,86 @@ namespace LihuatLib.Mechanisms
         private static bool Related(Type type) => typeof(Thing).IsAssignableFrom(type) || typeof(Hediff).IsAssignableFrom(type)
             || type == typeof(HediffSet) || type == typeof(Pawn_HealthTracker) || type == typeof(List<Hediff>) || type == typeof(List<ThingComp>);
 
+        private static bool MatchesExternalScope(MethodInfo method)
+        {
+            Type type = method?.DeclaringType;
+            if (type == null || type.IsValueType || !LifeResourceEvidence.IsCustom(type)) return false;
+            if (method.IsAbstract || PatchProvenance.IsReplacement(method)) return false;
+            if (Related(type) || Related(method.ReturnType)) return true;
+            foreach (ParameterInfo parameter in method.GetParameters())
+                if (Related(parameter.ParameterType)) return true;
+            return false;
+        }
+
         internal static void Discover()
         {
             if (!Configuration.HighMechanismPolicy.ScannedProtection) return;
             if (!LibraryCapabilities.Has(LibraryCapability.HediffProtection)) return;
             if (active && !changed) return;
             active = true; changed = false;
+            LifeCallGraphRepository callGraph = LifeAnalysisCoordinator.Shared?.CallGraph;
+            if (callGraph != null)
+            {
+                foreach (MethodInfo target in calls.Keys)
+                {
+                    foreach (LifeCallEdge edge in callGraph.Callers(target))
+                    {
+                        MethodInfo method = edge.Caller;
+                        if (method.Module.Assembly != typeof(Pawn).Assembly && !InfrastructureAssemblies.Contains(method.Module.Assembly)
+                            && MatchesExternalScope(method) && selected.Add(method))
+                            pending.Enqueue(method);
+                    }
+                }
+            }
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (assembly.IsDynamic || !examined.Add(assembly) || InfrastructureAssemblies.Contains(assembly)) continue;
-                Type[] types = LifeDiscoveryMetadata.Types(assembly);
+                if (assembly == typeof(Pawn).Assembly)
+                {
+                    foreach (Type type in new[] { typeof(HediffSet), typeof(Pawn_HealthTracker) })
+                    {
+                        foreach (MethodInfo method in StartupMetadataIndex.DeclaredMethods(type))
+                            if (!method.IsAbstract && !PatchProvenance.IsReplacement(method) && selected.Add(method))
+                                pending.Enqueue(method);
+                    }
+                    continue;
+                }
+                NativePeModule peModule = null;
+                bool fastPruned = callGraph != null
+                    && callGraph.Find(assembly) is LifeCallGraphAssembly graph && !graph.Limited
+                    && NativePePrescan.TryGetVerifiedModuleCached(assembly, out peModule) && !peModule.Limited;
+                Dictionary<int, bool> stfldCache = fastPruned ? new Dictionary<int, bool>() : null;
+                Module manifest = fastPruned ? assembly.ManifestModule : null;
+                Type[] types = StartupMetadataIndex.Types(assembly);
                 foreach (Type type in types)
                 {
-                    if (type == null || type.IsValueType) continue;
-                    if (assembly == typeof(Pawn).Assembly && type != typeof(HediffSet) && type != typeof(Pawn_HealthTracker)) continue;
-                    if (assembly != typeof(Pawn).Assembly && !LifeResourceEvidence.IsCustom(type)) continue;
-                    foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-                        if (!method.IsAbstract && !PatchProvenance.IsReplacement(method) && (Related(type) || Related(method.ReturnType)
-                            || method.GetParameters().Any(p => Related(p.ParameterType))) && selected.Add(method)) pending.Enqueue(method);
+                    if (type == null || type.IsValueType || !LifeResourceEvidence.IsCustom(type)) continue;
+                    bool typeRelated = Related(type);
+                    foreach (MethodInfo method in StartupMetadataIndex.DeclaredMethods(type))
+                    {
+                        if (method.IsAbstract || PatchProvenance.IsReplacement(method)) continue;
+                        if (!typeRelated && !Related(method.ReturnType) && !method.GetParameters().Any(p => Related(p.ParameterType))) continue;
+                        if (selected.Contains(method)) continue;
+                        if (fastPruned)
+                        {
+                            if (!LifeIlReader.HasMetadataBody(method)) continue;
+                            if (method.Module != manifest || RuntimeDynamicVerification.IsMethodMutated(method)
+                                || !peModule.TryGetMethod(method.MetadataToken, out PeMethodRecord rec)
+                                || (rec.Flags & (uint)PeMethodFlags.InvalidIl) != 0)
+                            {
+                                if (selected.Add(method)) pending.Enqueue(method);
+                                continue;
+                            }
+                            if ((rec.Flags & (uint)PeMethodFlags.HasStore) == 0) continue;
+                            if (!NativePePrescan.TryReadIlBody(manifest, method.MetadataToken, out byte[] rawIl)
+                                || LifeIlReader.ContainsStfldToken(rawIl, manifest, method, listField, stfldCache))
+                            {
+                                if (selected.Add(method)) pending.Enqueue(method);
+                            }
+                            continue;
+                        }
+                        if (selected.Add(method)) pending.Enqueue(method);
+                    }
                 }
             }
         }
@@ -69,25 +132,76 @@ namespace LihuatLib.Mechanisms
                         && !PatchProvenance.IsReplacement(method) && selected.Add(method)) pending.Enqueue(method);
                 }
         }
-        internal static void Update()
+        internal static void Update() => Update(false);
+        internal static void Update(bool startup)
         {
             if (!Configuration.HighMechanismPolicy.ScannedProtection) return;
             if (!active) return;
             if (changed) Discover();
-            if (pending.Count == 0) return;
+            if (pending.Count == 0 && deferredInstalls.Count == 0) return;
+            bool batch = startup && LibraryMod.UseDualNative;
+            long budgetMs = batch ? 40 : startup ? 12 : 3;
+            int maxItems = startup ? int.MaxValue : 24;
             var watch = Stopwatch.StartNew();
-            for (int i = 0; i < 24 && pending.Count > 0 && watch.ElapsedMilliseconds < 3; i++)
+            if (batch)
             {
-                MethodInfo method = pending.Dequeue();
-                try
+                for (int i = 0; i < maxItems && pending.Count > 0 && watch.ElapsedMilliseconds < budgetMs; i++)
                 {
-                    List<CodeInstruction> code = reader.Read(method);
-                    bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
-                    if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
-                    NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(HediffMutationGuard), nameof(Transpile)) { priority = int.MinValue, order = 200 });
-                    Installed++;
+                    MethodInfo method = pending.Dequeue();
+                    try
+                    {
+                        List<CodeInstruction> code = reader.Read(method);
+                        bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
+                        if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
+                        deferredInstalls.Add(method);
+                    }
+                    catch (Exception) { Rejected++; }
                 }
-                catch (Exception) { Rejected++; }
+                if (deferredInstalls.Count > 0 && (pending.Count == 0 || deferredInstalls.Count >= 256))
+                    FlushDeferredInstalls();
+                return;
+            }
+            if (deferredInstalls.Count > 0) FlushDeferredInstalls();
+            using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+            {
+                for (int i = 0; i < maxItems && pending.Count > 0 && watch.ElapsedMilliseconds < budgetMs; i++)
+                {
+                    MethodInfo method = pending.Dequeue();
+                    try
+                    {
+                        List<CodeInstruction> code = reader.Read(method);
+                        bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
+                        if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
+                        NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(HediffMutationGuard), nameof(Transpile)) { priority = int.MinValue, order = 200 });
+                        Installed++;
+                        if (NativeIlGuards.InInstallScope)
+                            NativeIlGuards.OnDeferredFailure(method, _ => { Installed--; Rejected++; });
+                    }
+                    catch (Exception) { Rejected++; }
+                }
+                scope.Commit();
+            }
+        }
+        internal static void FlushDeferredInstalls()
+        {
+            if (deferredInstalls.Count == 0) return;
+            MethodInfo[] batch = deferredInstalls.ToArray();
+            deferredInstalls.Clear();
+            using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+            {
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    MethodInfo method = batch[i];
+                    try
+                    {
+                        NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(HediffMutationGuard), nameof(Transpile)) { priority = int.MinValue, order = 200 });
+                        Installed++;
+                        if (NativeIlGuards.InInstallScope)
+                            NativeIlGuards.OnDeferredFailure(method, _ => { Installed--; Rejected++; });
+                    }
+                    catch (Exception) { Rejected++; }
+                }
+                scope.Commit();
             }
         }
         private static MethodInfo Replacement(CodeInstruction line, bool insertion)

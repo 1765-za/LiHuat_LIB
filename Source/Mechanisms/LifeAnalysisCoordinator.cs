@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using LihuatLib.Integrations;
 using LihuatLib.StarBlood;
 using Verse;
 
@@ -12,7 +13,7 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeAnalysisCoordinator
     {
-        private const int StartupBatchSize = 8;
+        private static int StartupBatchSize => LibraryMod.UseDualNative ? 32 : 8;
 
         private sealed class Entry
         {
@@ -30,6 +31,7 @@ namespace LihuatLib.Mechanisms
             internal MethodInfo[] Validate;
             internal IReadOnlySet<MethodInfo> RegisteredDependencies;
             internal int Cursor;
+            internal long ValidationVersion;
             internal bool CacheMiss;
             internal bool Runtime;
             internal int WorkerThread;
@@ -44,12 +46,30 @@ namespace LihuatLib.Mechanisms
         private readonly Dictionary<LifeAnalysisKey, MethodInfo[]> unresolved = new Dictionary<LifeAnalysisKey, MethodInfo[]>();
         private readonly LifeAnalysisWriteQueue writes;
         private readonly LifeIlReader capture = new LifeIlReader(true);
-        private readonly LifeAnalysisSnapshots snapshots = new();
+        private readonly LifeAnalysisSnapshots snapshots = LibraryMod.UseDualNative
+            ? new LifeAnalysisSnapshots(8192, 64 * 1024 * 1024)
+            : new LifeAnalysisSnapshots();
+        private readonly Dictionary<MethodInfo, LifeMethodSnapshot> startupValidated = new();
+        private readonly HashSet<MethodInfo> startupValidationUncacheable = new();
+        private readonly object startupValidationGate = RuntimeBodyEvents.Gate;
+        private long validationVersion;
+        private bool startupValidationDisabled;
         private LifeLoadingAnalysis loading;
-        internal void FinishLoading() { MainThread(); loading = null; }
+        internal void FinishLoading()
+        {
+            MainThread();
+            loading = null;
+            lock (startupValidationGate)
+            {
+                startupValidated.Clear(); startupValidated.TrimExcess();
+                startupValidationUncacheable.Clear(); startupValidationUncacheable.TrimExcess();
+                startupValidationDisabled = false;
+            }
+        }
         private readonly bool cacheOnly = StarBloodScanPolicy.CacheOnly;
         private readonly int ownerThread = Thread.CurrentThread.ManagedThreadId;
         private readonly int workerLimit = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+        private readonly int startupWorkerLimit = Math.Max(2, Math.Min(12, Math.Max(4, Environment.ProcessorCount - 2)));
         internal readonly LifeAnalysisDiskCache Cache;
         internal readonly LifeDamageEntryIndex DamageEntries = new LifeDamageEntryIndex();
         internal readonly LifeCallGraphRepository CallGraph;
@@ -88,6 +108,25 @@ namespace LihuatLib.Mechanisms
         internal int SnapshotCount => snapshots.Count;
         internal long SnapshotBytes => snapshots.Bytes;
         internal void ReleaseSnapshots() { MainThread(); if (Pending == 0) snapshots.Clear(); }
+        internal bool WaitForWorker(int maxMilliseconds)
+        {
+            MainThread();
+            if (maxMilliseconds <= 0) return false;
+            Task writeTask = writes.ActiveTask;
+            int count = running.Count + startupBatches.Count + (writeTask != null ? 1 : 0);
+            if (count == 0) return false;
+            if (count == 1)
+            {
+                Task single = running.Count == 1 ? running[0] : startupBatches.Count == 1 ? startupBatches[0] : writeTask;
+                return single.Wait(maxMilliseconds);
+            }
+            var active = new Task[count];
+            int idx = 0;
+            for (int i = 0; i < running.Count; i++) active[idx++] = running[i];
+            for (int i = 0; i < startupBatches.Count; i++) active[idx++] = startupBatches[i];
+            if (writeTask != null) active[idx] = writeTask;
+            return Task.WaitAny(active, maxMilliseconds) >= 0;
+        }
         private int lastFrame = -1;
         private int assemblyRevision;
         private long nextProgress;
@@ -97,9 +136,93 @@ namespace LihuatLib.Mechanisms
             this.loading = loading;
             CallGraph = loading?.CallGraph ?? new LifeCallGraphRepository();
             Cache = new LifeAnalysisDiskCache(directory, snapshots, owners);
-            writes = new LifeAnalysisWriteQueue(Cache, (key, generation) => entries.TryGetValue(key, out Entry entry) && entry.Generation == generation);
+            writes = new LifeAnalysisWriteQueue(Cache, (key, generation) => entries.TryGetValue(key, out Entry entry) && entry.Generation == generation,
+                LibraryMod.UseDualNative ? 48 * 1024 * 1024 : 16 * 1024 * 1024);
             PatchIntegrity.WrapperCommitted += DamageEntries.Invalidate;
+            if (LibraryMod.UseDualNative)
+            {
+                PatchIntegrity.WrapperCommitted += InvalidateStartupValidation;
+                RuntimeBodyEvents.ExternalBodyMutating += OnExternalBodyMutating;
+                RuntimeBodyEvents.BodyWriting += OnBodyWriting;
+                RuntimeBodyEvents.BodyWritten += OnBodyWritten;
+                LifeMethodRevisions.Changed += InvalidateStartupValidation;
+                RuntimeDynamicVerification.AssemblyInvalidated += InvalidateStartupValidationAssembly;
+            }
         }
+        private bool TryReadStableValidationVersion(out long version)
+        {
+            if (!LibraryMod.UseDualNative)
+            {
+                version = 0;
+                return true;
+            }
+            lock (startupValidationGate)
+            {
+                version = validationVersion;
+                return RuntimeBodyEvents.ActiveWrites == 0;
+            }
+        }
+        private void OnExternalBodyMutating(MethodBase method)
+        {
+            lock (startupValidationGate)
+            {
+                validationVersion++;
+                if (method is MethodInfo info)
+                {
+                    MethodInfo decl = MethodIdentity.Declaration(info);
+                    startupValidated.Remove(decl);
+                    startupValidationUncacheable.Add(decl);
+                }
+                else
+                {
+                    startupValidationDisabled = true;
+                    startupValidated.Clear();
+                }
+            }
+        }
+        private void OnBodyWriting(MethodBase method)
+        {
+            lock (startupValidationGate)
+            {
+                validationVersion++;
+                if (method is MethodInfo info) startupValidated.Remove(MethodIdentity.Declaration(info));
+                else startupValidated.Clear();
+            }
+        }
+        private void OnBodyWritten(MethodBase method)
+        {
+            lock (startupValidationGate)
+            {
+                validationVersion++;
+                if (method is MethodInfo info) startupValidated.Remove(MethodIdentity.Declaration(info));
+                else startupValidated.Clear();
+            }
+        }
+        private void InvalidateStartupValidation(MethodBase method)
+        {
+            lock (startupValidationGate)
+            {
+                validationVersion++;
+                if (method is MethodInfo info) startupValidated.Remove(MethodIdentity.Declaration(info));
+                else startupValidated.Clear();
+            }
+        }
+        private void InvalidateStartupValidationAssembly(Assembly assembly)
+        {
+            lock (startupValidationGate)
+            {
+                validationVersion++;
+                if (assembly == null) { startupValidated.Clear(); return; }
+                if (startupValidated.Count == 0) return;
+                List<MethodInfo> remove = null;
+                foreach (MethodInfo key in startupValidated.Keys)
+                    if (key.Module.Assembly == assembly) (remove ??= new List<MethodInfo>()).Add(key);
+                if (remove != null)
+                    for (int i = 0; i < remove.Count; i++) startupValidated.Remove(remove[i]);
+            }
+        }
+        private static bool CanReuseStartupValidation(bool startup) => startup && LibraryMod.UseDualNative && !LifeAnalysisPreparation.Ready
+            && RuntimeBodyBoundary.Installed && PatchIntegrity.Installed;
         internal static void Initialize(string directory, IEnumerable<LifeCacheOwner> owners, LifeLoadingAnalysis loading = null)
         {
             if (!LibraryCapabilities.NeedsAnalysis) throw new InvalidOperationException("No library analysis capability is enabled.");
@@ -131,6 +254,7 @@ namespace LihuatLib.Mechanisms
             if (!Request(key)) return new LifeAnalysisResult { Limited = 1 };
             Entry entry = entries[key];
             if (entry.Result != null) return entry.Result;
+            if (!TryReadStableValidationVersion(out _)) return new LifeAnalysisResult { Limited = 1 };
             bool runtime = LifeAnalysisPreparation.Ready;
             long started = runtime ? Stopwatch.GetTimestamp() : 0;
             if (runtime) RuntimeDemandAnalyses++;
@@ -140,31 +264,52 @@ namespace LihuatLib.Mechanisms
                 entry.Work = NewWork(key, entry.Generation);
             }
             LifeAnalysisWork work = entry.Work;
-            while (Current(work))
+            try
             {
-                foreach (MethodInfo method in work.Missing) work.Inputs[method] = Capture(method);
-                work.Missing.Clear();
-                Completion done = Execute(work);
-                if (done.Error != null) { Fail(work, done.Error.ToString()); break; }
-                if (work.Missing.Count > 0)
+                while (Current(work))
                 {
-                    continue;
+                    if (!TryReadStableValidationVersion(out long version)) return DeferResolution(entry, key);
+                    foreach (MethodInfo method in work.Missing) work.Inputs[method] = Capture(method);
+                    work.Missing.Clear();
+                    Completion done = Execute(work);
+                    if (done.Error != null) { Fail(work, done.Error.ToString()); break; }
+                    if (work.Missing.Count > 0) continue;
+
+                    bool inputsMatch = true;
+                    foreach (var input in done.Artifact.Inputs)
+                    {
+                        LifeMethodSnapshot current = CaptureForValidation(input.Key, false, version, out bool stable);
+                        if (!stable) return DeferResolution(entry, key);
+                        if (!input.Value.Matches(current)) { inputsMatch = false; break; }
+                    }
+                    if (!inputsMatch)
+                    {
+                        if (LibraryMod.UseDualNative) return DeferResolution(entry, key);
+                        entry.Work = work = NewWork(key, ++entry.Generation);
+                        work.CacheChecked = true; Discarded++; continue;
+                    }
+                    if (!TryPublish(done, version)) return DeferResolution(entry, key);
+                    break;
                 }
-                if (done.Artifact.Inputs.Any(input => !input.Value.Matches(Capture(input.Key, true))))
-                {
-                    entry.Generation++;
-                    entry.Work = work = NewWork(key, entry.Generation);
-                    work.CacheChecked = true; Discarded++; continue;
-                }
-                Publish(done); break;
+                return entry.Result;
             }
-            if (runtime) RuntimeDemandMilliseconds += Elapsed(started);
-            return entry.Result;
+            finally
+            {
+                if (runtime) RuntimeDemandMilliseconds += Elapsed(started);
+            }
+        }
+
+        private LifeAnalysisResult DeferResolution(Entry entry, LifeAnalysisKey key)
+        {
+            entry.Work = NewWork(key, ++entry.Generation);
+            waiting.Enqueue(entry.Work);
+            return new LifeAnalysisResult { Limited = 1 };
         }
         internal void Invalidate(MethodInfo method)
         {
             MainThread();
             method = MethodIdentity.Declaration(method);
+            lock (startupValidationGate) { validationVersion++; startupValidated.Remove(method); }
             snapshots.Invalidate(method);
             LifeExecutionGuard.Invalidate(method);
             foreach (LifeAnalysisKey key in dependencies.Roots(method))
@@ -203,8 +348,15 @@ namespace LihuatLib.Mechanisms
         private bool Current(LifeAnalysisWork work) => entries.TryGetValue(work.Key, out Entry entry)
             && entry.Generation == work.Generation && ReferenceEquals(entry.Work, work);
         private LifeAnalysisWork NewWork(LifeAnalysisKey key, int generation) => new(key, generation, UsesCacheOnly(key), snapshots);
-        private LifeMethodSnapshot Capture(MethodInfo method, bool fresh = false)
+        private LifeMethodSnapshot Capture(MethodInfo method, bool fresh = false, bool startup = false)
         {
+            method = MethodIdentity.Declaration(method);
+            if (!fresh && CanReuseStartupValidation(startup))
+            {
+                lock (startupValidationGate)
+                    if (!startupValidationDisabled && RuntimeBodyEvents.ActiveWrites == 0 && !startupValidationUncacheable.Contains(method)
+                        && startupValidated.TryGetValue(method, out LifeMethodSnapshot validated)) return validated;
+            }
             if (!fresh && snapshots.Find(method) is LifeMethodSnapshot shared) return shared;
             try
             {
@@ -212,6 +364,44 @@ namespace LihuatLib.Mechanisms
                 return snapshots.Intern(method, body, body == null ? Type.EmptyTypes : capture.Locals(method));
             }
             catch (Exception) { return snapshots.Intern(method, null, Type.EmptyTypes); }
+        }
+        private LifeMethodSnapshot CaptureForValidation(MethodInfo method, bool startup, long expectedVersion, out bool versionStable)
+        {
+            method = MethodIdentity.Declaration(method);
+            if (CanReuseStartupValidation(startup))
+            {
+                bool allowCache;
+                lock (startupValidationGate)
+                {
+                    if (RuntimeBodyEvents.ActiveWrites != 0 || validationVersion != expectedVersion)
+                    {
+                        versionStable = false;
+                        return null;
+                    }
+                    allowCache = !startupValidationDisabled && !startupValidationUncacheable.Contains(method);
+                    if (allowCache && startupValidated.TryGetValue(method, out LifeMethodSnapshot cached))
+                    {
+                        versionStable = true;
+                        return cached;
+                    }
+                }
+                LifeMethodSnapshot fresh = Capture(method, fresh: true);
+                lock (startupValidationGate)
+                {
+                    versionStable = RuntimeBodyEvents.ActiveWrites == 0 && validationVersion == expectedVersion;
+                    if (versionStable && allowCache && !startupValidationDisabled && !startupValidationUncacheable.Contains(method))
+                        startupValidated[method] = fresh;
+                }
+                return fresh;
+            }
+            if (!TryReadStableValidationVersion(out long before) || before != expectedVersion)
+            {
+                versionStable = false;
+                return null;
+            }
+            LifeMethodSnapshot live = Capture(method, fresh: true);
+            versionStable = TryReadStableValidationVersion(out long after) && after == expectedVersion;
+            return live;
         }
         internal void Pump(bool startup = false)
         {
@@ -222,7 +412,9 @@ namespace LihuatLib.Mechanisms
             { snapshots.Clear(); return; }
             long started = Stopwatch.GetTimestamp();
             RefreshAssemblies();
-            writes.Poll(startup, RunningWorkers < workerLimit);
+            bool nativeStartup = startup && LibraryMod.UseDualNative;
+            int activeWorkerLimit = nativeStartup ? startupWorkerLimit : workerLimit;
+            writes.Poll(startup, nativeStartup || RunningWorkers < activeWorkerLimit);
             PeakWorkers = Math.Max(PeakWorkers, RunningWorkers + writes.Running);
             for (int i = running.Count - 1; i >= 0; i--)
             {
@@ -244,39 +436,66 @@ namespace LihuatLib.Mechanisms
                 {
                     Completion done = completing.Peek();
                     if (!Current(done.Work)) { completing.Dequeue(); Discarded++; continue; }
-                    if (done.Cursor < done.Validate.Length)
+                    if (!TryReadStableValidationVersion(out long currentVersion)) break;
+                    if (done.Cursor == 0) done.ValidationVersion = currentVersion;
+                    else if (done.ValidationVersion != currentVersion) { done.Cursor = 0; done.ValidationVersion = currentVersion; }
+                    bool valid = true;
+                    bool unstable = false;
+                    while (done.Cursor < done.Validate.Length)
                     {
-                        MethodInfo method = done.Validate[done.Cursor++];
-                        if (!done.Artifact.Inputs[method].Matches(Capture(method, true)))
+                        MethodInfo method = done.Validate[done.Cursor];
+                        LifeMethodSnapshot current = CaptureForValidation(method, startup, done.ValidationVersion, out bool stable);
+                        if (!stable)
                         {
+                            done.Cursor = 0;
+                            unstable = true;
+                            break;
+                        }
+                        done.Cursor++;
+                        if (!done.Artifact.Inputs[method].Matches(current))
+                        {
+                            snapshots.Intern(method, current.Body, current.Locals);
                             completing.Dequeue(); Discarded++;
                             Entry entry = entries[done.Work.Key]; entry.Generation++;
                             entry.Work = NewWork(done.Work.Key, entry.Generation);
                             entry.Work.CacheChecked = true;
                             waiting.Enqueue(entry.Work);
+                            valid = false;
+                            break;
                         }
-                        continue;
+                        if (!startup && LibraryMod.UseDualNative && Stopwatch.GetTimestamp() - started >= Stopwatch.Frequency / 500) break;
                     }
+                    if (!valid) continue;
+                    if (unstable)
+                    {
+                        break;
+                    }
+                    if (done.Cursor < done.Validate.Length) break;
                     if (startup && done.Encoded != null && !writes.CanEnqueue(done.Encoded.Length))
                     { writes.Schedule(startup); break; }
-                    completing.Dequeue(); Publish(done);
+                    if (!TryPublish(done, done.ValidationVersion))
+                    {
+                        done.Cursor = 0;
+                        break;
+                    }
+                    completing.Dequeue();
                     continue;
                 }
-                if (RunningWorkers + writes.Running >= workerLimit) break;
-                if (writes.Pending >= 8 || writes.Bytes >= 8 * 1024 * 1024)
+                if (writes.Pending >= (nativeStartup ? 64 : 8) || writes.Bytes >= (nativeStartup ? 16 * 1024 * 1024 : 8 * 1024 * 1024))
                 {
-                    if (writes.Schedule(startup)) continue;
-                    if (startup && writes.Bytes >= 8 * 1024 * 1024) break;
+                    if (writes.Schedule(startup) && !nativeStartup) continue;
+                    if (startup && writes.Bytes >= (nativeStartup ? 32 * 1024 * 1024 : 8 * 1024 * 1024)) break;
                 }
+                if (RunningWorkers + (nativeStartup ? 0 : writes.Running) >= activeWorkerLimit) break;
                 if (waiting.Count > 0)
                 {
                     LifeAnalysisWork work = waiting.Peek();
                     if (!Current(work)) { waiting.Dequeue(); continue; }
                     if (work.CacheChecked && work.Missing.Count > 0)
                     {
-                        MethodInfo method = work.Missing.First(); work.Missing.Remove(method);
-                        work.Inputs[method] = Capture(method);
-                        continue;
+                        foreach (MethodInfo method in work.Missing)
+                            work.Inputs[method] = Capture(method, false, startup);
+                        work.Missing.Clear();
                     }
                     bool runtime = LifeAnalysisPreparation.Ready;
                     if (startup && !runtime && !work.CacheChecked && waiting.Count > 1) ScheduleStartupBatch();
@@ -379,6 +598,28 @@ namespace LihuatLib.Mechanisms
             done.Milliseconds = Elapsed(started);
             return done;
         }
+        private bool TryPublish(Completion done, long version)
+        {
+            if (!LibraryMod.UseDualNative)
+            {
+                Publish(done);
+                return true;
+            }
+            // Harmony registrations can start a body write. Take their lock before the validation gate.
+            object protocol = HarmonyBodyPublication.ProtocolLock;
+            if (!Monitor.TryEnter(protocol)) return false;
+            try
+            {
+                lock (startupValidationGate)
+                {
+                    if (RuntimeBodyEvents.ActiveWrites != 0 || validationVersion != version || !Current(done.Work)) return false;
+                    Publish(done);
+                    return true;
+                }
+            }
+            finally { Monitor.Exit(protocol); }
+        }
+
         private void Publish(Completion done)
         {
             LifeAnalysisResult result = done.Artifact.Result;
@@ -391,6 +632,8 @@ namespace LihuatLib.Mechanisms
             else unresolved.Remove(done.Work.Key);
             if (done.Work.Key.Kind == LifeAnalysisKind.Counter)
                 LifeExecutionGuard.Register(result.Sites.Where(s => !s.RequiresBinding));
+            if (done.Work.Key.Kind == LifeAnalysisKind.Reconstruction && result.Reconstruction)
+                SerializedPawnReconstruction.Install((MethodInfo)done.Work.Key.Root);
             LifeDeferredGuard.Register(result.Deferred);
             Entry entry = entries[done.Work.Key]; entry.Result = result;
             if (done.RegisteredDependencies == null || !dependencies.IsCurrent(done.Work.Key, done.RegisteredDependencies))
@@ -422,6 +665,7 @@ namespace LihuatLib.Mechanisms
         {
             if (assemblyRevision == LifeMethodRevisions.AssemblyRevision) return;
             assemblyRevision = LifeMethodRevisions.AssemblyRevision; Cache.RegisterAssemblies(); snapshots.Clear();
+            lock (startupValidationGate) { validationVersion++; startupValidated.Clear(); }
             if (unresolved.Count > 0)
             {
                 var methods = unresolved.Values.SelectMany(value => value).Distinct().ToArray(); unresolved.Clear();

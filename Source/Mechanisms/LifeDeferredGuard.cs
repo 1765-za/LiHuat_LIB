@@ -42,7 +42,7 @@ namespace LihuatLib.Mechanisms
                 candidate.Id = sites.Count;
                 sites.Add(candidate); group.Add(candidate); changed.Add(method);
             }
-            LifeExecutionGuard.Refresh(changed);
+            if (changed.Count > 0) LifeExecutionGuard.Refresh(changed);
         }
 
         private static void Bind(int id, Delegate work, object source)

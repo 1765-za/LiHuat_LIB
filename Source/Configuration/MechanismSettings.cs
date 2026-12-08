@@ -7,17 +7,28 @@ namespace LihuatLib.Configuration
     {
         private GameplayMechanic disabled;
         private AnalysisScanner scanner;
+        private ProtectionInstaller installer;
+        private long analysisCacheRevision;
         private bool militaryMode;
         public bool MilitaryMode => militaryMode;
         public HighMechanism DisabledHighMechanisms => militaryMode ? HighMechanism.None
             : HighMechanism.Native | HighMechanism.Scanning | HighMechanism.Maintenance;
         internal void SelectMilitaryMode(bool value) => militaryMode = value;
         public AnalysisScanner Scanner => scanner;
+        public ProtectionInstaller Installer => scanner == AnalysisScanner.Native ? installer : ProtectionInstaller.Normal;
+        internal long AnalysisCacheRevision => analysisCacheRevision;
         internal void SelectScanner(AnalysisScanner value)
         {
-            if (value != AnalysisScanner.Normal && value != AnalysisScanner.Lab)
-                throw new ArgumentOutOfRangeException(nameof(value));
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            if (scanner == value) return;
             scanner = value;
+            analysisCacheRevision++;
+            if (scanner != AnalysisScanner.Native) installer = ProtectionInstaller.Normal;
+        }
+        internal void SelectInstaller(ProtectionInstaller value)
+        {
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            installer = scanner == AnalysisScanner.Native ? value : ProtectionInstaller.Normal;
         }
         public event Action<GameplayMechanic> Changed;
         public GameplayMechanic Enabled => GameplayMechanic.All & ~disabled;
@@ -29,7 +40,14 @@ namespace LihuatLib.Configuration
         {
             Scribe_Values.Look(ref disabled, "disabledMechanics", GameplayMechanic.None);
             Scribe_Values.Look(ref scanner, "analysisScanner", AnalysisScanner.Normal);
+            Scribe_Values.Look(ref installer, "protectionInstaller", ProtectionInstaller.Normal);
+            Scribe_Values.Look(ref analysisCacheRevision, "analysisCacheRevision", 0L);
             Scribe_Values.Look(ref militaryMode, "militaryMode", false);
+            if (Scribe.mode == LoadSaveMode.LoadingVars)
+            {
+                if (!Enum.IsDefined(scanner)) scanner = AnalysisScanner.Normal;
+                if (scanner != AnalysisScanner.Native || !Enum.IsDefined(installer)) installer = ProtectionInstaller.Normal;
+            }
         }
     }
 }

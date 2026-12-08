@@ -22,19 +22,25 @@ namespace LihuatLib.Mechanisms
             ParameterInfo[] parameters = method.GetParameters();
             if (parameters.Length != 2 || parameters[0].ParameterType != typeof(string)
                 || parameters[1].ParameterType != typeof(Pawn).MakeByRefType() || !parameters[1].IsOut || !examined.Add(method)) return;
+            try { LifeAnalysisCoordinator.Shared?.Resolve(new LifeAnalysisKey(LifeAnalysisKind.Reconstruction, method)); }
+            catch (Exception error) { Reject(method, error); }
+        }
+
+        internal static void Install(MethodInfo method)
+        {
             try
             {
-                LifeAnalysisResult result = LifeAnalysisCoordinator.Shared?.Resolve(new LifeAnalysisKey(LifeAnalysisKind.Reconstruction, method));
-                if (result?.Reconstruction != true) return;
                 if (NativeIlGuards.Contains(method) || Integrations.HarmonyRegistrations.ReadPatches(method)?.Owners.Any() == true) return;
                 NativeIlGuards.InstallControls(new[] { method }, new[] { SerializedPawnEmitter.Build(method) });
                 Installed++;
             }
-            catch (Exception error)
-            {
-                Rejected++;
-                Log.Warning("[LihuatLib.Regeneration] Snapshot reader was not guarded: " + method + ": " + error.Message);
-            }
+            catch (Exception error) { Reject(method, error); }
+        }
+
+        private static void Reject(MethodInfo method, Exception error)
+        {
+            Rejected++;
+            Log.Warning("[LihuatLib.Regeneration] Snapshot reader was not guarded: " + method + ": " + error.Message);
         }
         internal static RegenerationFlow.SnapshotFrame Begin() => Current.ProgramState == ProgramState.Playing
             ? LihuatGame.Current?.Regeneration.BeginSnapshot() : null;

@@ -34,6 +34,24 @@ struct Record {
     lihuat::EntryRoute route;
 };
 struct Snapshot { uint32_t state, publications, sites, intact; void* current; void* control; };
+struct BatchRegisterItem {
+    void* key;
+    void* precode;
+    uint8_t* previous;
+    int64_t expected;
+    uint8_t* control;
+    int32_t result;
+    int32_t reserved;
+};
+struct BatchRetainItem {
+    void* key;
+    uint8_t* address;
+    int64_t expected;
+    int32_t result;
+    int32_t reserved;
+};
+static_assert(sizeof(BatchRegisterItem) == 48, "BatchRegisterItem ABI mismatch");
+static_assert(sizeof(BatchRetainItem) == 32, "BatchRetainItem ABI mismatch");
 constexpr size_t InitialRecords = 4096, InitialSites = 16;
 SRWLOCK registryLock = SRWLOCK_INIT;
 std::unordered_map<void*, std::unique_ptr<Record>> registry;
@@ -104,6 +122,55 @@ bool Restore(const Record& record) {
     }
     return false;
 }
+
+int RegisterLocked(void* key, void* precode, uint8_t* previous, int64_t expected, uint8_t* control) {
+    void** slot; uint8_t* current;
+    if (!key || registry.count(key)) return -1;
+    if (!lihuat::CodeEntry(precode, slot, current) || current != control || previous == control) return -2;
+    if ((reinterpret_cast<uintptr_t>(previous) & 7) || !lihuat::Readable(previous, 8, true)) return -3;
+    int64_t observed;
+    if (!lihuat::TryRead(previous, observed) || observed != expected) return -4;
+    try {
+        auto record = std::make_unique<Record>();
+        if (!lihuat::CodeEntry(precode, slot, current, &record->route) || current != control) return -2;
+        record->generation = nextGeneration.fetch_add(1, std::memory_order_release) + 1;
+        record->precode = precode; record->control = control;
+        if (!lihuat::TryRead(control, record->controlBytes)) return -4;
+        record->sites.reserve(InitialSites);
+        record->sites.push_back({previous, expected});
+        record->relay = lihuat::AllocateRelay(control);
+        if (!record->relay) return 0;
+        record->installed = lihuat::Branch(record->relay);
+        Record* value = record.get();
+        registry.emplace(key, std::move(record));
+        if (!lihuat::Exchange(previous, expected, value->installed)) { registry.erase(key); return 0; }
+        activeEntries.store(static_cast<uint32_t>(registry.size()), std::memory_order_release);
+        value->publications = 1;
+        return 1;
+    } catch (...) { return 0; }
+}
+
+int RetainLocked(void* key, uint8_t* address, int64_t expected, bool& mutated, bool& reallocated) {
+    auto found = registry.find(key);
+    if (found == registry.end()) return -1;
+    if (!Intact(*found->second)) return -2;
+    Record& record = *found->second;
+    if (address == record.control) return 1;
+    for (const Site& site : record.sites) if (site.address == address) return 1;
+    if (reinterpret_cast<uintptr_t>(address) & 7) return -4;
+    if (!lihuat::Readable(address, 8, true)) return -5;
+    int64_t observed;
+    if (!lihuat::TryRead(address, observed) || observed != expected) return -6;
+    try {
+        const Site* storage = record.sites.data();
+        record.sites.reserve(record.sites.size() + 1);
+        if (storage != record.sites.data()) reallocated = true;
+        if (!lihuat::Exchange(address, expected, record.installed)) return -7;
+        record.sites.push_back({address, expected});
+        mutated = true;
+        return 1;
+    } catch (...) { return -8; }
+}
 }
 
 #define API extern "C" __declspec(dllexport)
@@ -160,31 +227,29 @@ API int __cdecl LihuatNative_Register(uint64_t authority, void* key, void* preco
     lihuat::CodeWriteScope writing;
     if (!writing) return -9;
     Exclusive lock;
-    void** slot; uint8_t* current;
-    if (!key || registry.count(key)) return -1;
-    if (!lihuat::CodeEntry(precode, slot, current) || current != control || previous == control) return -2;
-    if ((reinterpret_cast<uintptr_t>(previous) & 7) || !lihuat::Readable(previous, 8, true)) return -3;
-    int64_t observed;
-    if (!lihuat::TryRead(previous, observed) || observed != expected) return -4;
-    try {
-        auto record = std::make_unique<Record>();
-        if (!lihuat::CodeEntry(precode, slot, current, &record->route) || current != control) return -2;
-        record->generation = nextGeneration.fetch_add(1, std::memory_order_release) + 1;
-        record->precode = precode; record->control = control;
-        if (!lihuat::TryRead(control, record->controlBytes)) return -4;
-        record->sites.reserve(InitialSites);
-        record->sites.push_back({previous, expected});
-        record->relay = lihuat::AllocateRelay(control);
-        if (!record->relay) return 0;
-        record->installed = lihuat::Branch(record->relay);
-        Record* value = record.get();
-        registry.emplace(key, std::move(record));
-        if (!lihuat::Exchange(previous, expected, value->installed)) { registry.erase(key); return 0; }
-        activeEntries.store(static_cast<uint32_t>(registry.size()), std::memory_order_release);
-        value->publications = 1;
-        IndexWrites();
-        return 1;
-    } catch (...) { return 0; }
+    int result = RegisterLocked(key, precode, previous, expected, control);
+    if (result == 1) IndexWrites();
+    return result;
+}
+
+API int __cdecl LihuatNative_RegisterBatch(uint64_t authority, BatchRegisterItem* items, uint32_t count) {
+    if (!lihuat::Authorized(authority)) return -10;
+    if (count == 0) return 1;
+    if (!items || count > (SIZE_MAX / sizeof(BatchRegisterItem))
+        || !lihuat::NativeOutputAllowed(items, static_cast<size_t>(count) * sizeof(BatchRegisterItem))) return -12;
+    lihuat::NativeWriteScope nativeWrite;
+    if (!nativeWrite) return -11;
+    lihuat::CodeWriteScope writing;
+    if (!writing) return -9;
+    Exclusive lock;
+    bool mutated = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        int result = RegisterLocked(items[i].key, items[i].precode, items[i].previous, items[i].expected, items[i].control);
+        items[i].result = result;
+        if (result == 1) mutated = true;
+    }
+    if (mutated) IndexWrites();
+    return 1;
 }
 
 API int __cdecl LihuatNative_Publish(uint64_t authority, void* key, uint8_t* previous, int64_t expected, uint8_t* control) {
@@ -239,23 +304,32 @@ API int __cdecl LihuatNative_Retain(uint64_t authority, void* key, uint8_t* addr
     lihuat::CodeWriteScope writing;
     if (!writing) return -9;
     Exclusive lock;
-    auto found = registry.find(key);
-    if (found == registry.end()) return -1;
-    if (!Intact(*found->second)) return -2;
-    Record& record = *found->second;
-    if (address == record.control) return 1;
-    for (const Site& site : record.sites) if (site.address == address) return 1;
-    if (reinterpret_cast<uintptr_t>(address) & 7) return -4;
-    if (!lihuat::Readable(address, 8, true)) return -5;
-    int64_t observed;
-    if (!lihuat::TryRead(address, observed) || observed != expected) return -6;
-    try {
-        record.sites.reserve(record.sites.size() + 1);
-        if (!lihuat::Exchange(address, expected, record.installed)) return -7;
-        record.sites.push_back({address, expected});
-        IndexWrites();
-        return 1;
-    } catch (...) { return -8; }
+    bool mutated = false, reallocated = false;
+    int result = RetainLocked(key, address, expected, mutated, reallocated);
+    if (reallocated) IndexWrites();
+    else if (mutated) {
+        auto previous = writeEntries.Include(address, 16);
+        writeSnapshot.Publish(writeEntries);
+    }
+    return result;
+}
+
+API int __cdecl LihuatNative_RetainBatch(uint64_t authority, BatchRetainItem* items, uint32_t count) {
+    if (!lihuat::Authorized(authority)) return -10;
+    if (count == 0) return 1;
+    if (!items || count > (SIZE_MAX / sizeof(BatchRetainItem))
+        || !lihuat::NativeOutputAllowed(items, static_cast<size_t>(count) * sizeof(BatchRetainItem))) return -12;
+    lihuat::NativeWriteScope nativeWrite;
+    if (!nativeWrite) return -11;
+    lihuat::CodeWriteScope writing;
+    if (!writing) return -9;
+    Exclusive lock;
+    bool mutated = false, reallocated = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        items[i].result = RetainLocked(items[i].key, items[i].address, items[i].expected, mutated, reallocated);
+    }
+    if (mutated || reallocated) IndexWrites();
+    return 1;
 }
 
 API int __cdecl LihuatNative_Status(void* key, Snapshot* status, uint32_t size) {

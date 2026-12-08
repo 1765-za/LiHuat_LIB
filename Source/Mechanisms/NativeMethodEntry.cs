@@ -9,7 +9,12 @@ namespace LihuatLib.Mechanisms
         private readonly MethodBase original;
         private readonly byte[] canonical;
         private bool registered;
+        internal MethodBase Original => original;
+        internal byte[] Canonical => canonical;
+        internal bool IsRegistered => registered && NativeRuntime.Status(original).State != NativeIlState.Missing;
         internal bool Intact => registered && NativeRuntime.Status(original).Intact;
+        internal void MarkBatchRegistered() => registered = true;
+        internal void ClearBatchRegistered() => registered = false;
 
         internal NativeMethodEntry(MethodBase original)
         {

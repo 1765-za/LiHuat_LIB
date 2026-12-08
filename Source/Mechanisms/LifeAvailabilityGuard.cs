@@ -75,26 +75,41 @@ namespace LihuatLib.Mechanisms
                 observed.UnionWith(catalog.Roots);
                 Unreadable = catalog.Unreadable;
                 foreach (Entry entry in entries) entry.Active = false;
-                foreach (var candidate in catalog.Guards)
+                using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
                 {
-                    MethodInfo method = candidate.Key;
-                    try
+                    foreach (var candidate in catalog.Guards)
                     {
-                        if (!installed.TryGetValue(method, out int id))
+                        MethodInfo method = candidate.Key;
+                        try
                         {
-                            id = entries.Count;
-                            entries.Add(new Entry { Method = method, Denied = candidate.Value });
-                            int argument = AvailabilityIlPatterns.Recipient(method);
-                            int tag = id;
-                            NativeIlGuards.RegisterTransform(method, typeof(LifeAvailabilityGuard).FullName, NativeIlGuards.GateOrder + 100,
-                                continuation => AvailabilityEntryEmitter.Wrap(method, continuation, gate, denied, tag, argument));
-                            installed.Add(method, id);
+                            if (!installed.TryGetValue(method, out int id))
+                            {
+                                id = entries.Count;
+                                entries.Add(new Entry { Method = method, Denied = candidate.Value });
+                                int argument = AvailabilityIlPatterns.Recipient(method);
+                                int tag = id;
+                                NativeIlGuards.RegisterTransform(method, typeof(LifeAvailabilityGuard).FullName, NativeIlGuards.GateOrder + 100,
+                                    continuation => AvailabilityEntryEmitter.Wrap(method, continuation, gate, denied, tag, argument));
+                                installed.Add(method, id);
+                                if (NativeIlGuards.InInstallScope)
+                                {
+                                    int capturedId = id;
+                                    NativeIlGuards.OnDeferredFailure(method, error =>
+                                    {
+                                        entries[capturedId].Active = false;
+                                        installed.Remove(method);
+                                        Rejected++;
+                                        Log.Warning("[LihuatLib.StarBlood] Availability entry unavailable: " + method + ": " + error.GetType().Name);
+                                    });
+                                }
+                            }
+                            entries[id].Denied = candidate.Value;
+                            entries[id].Active = true;
                         }
-                        entries[id].Denied = candidate.Value;
-                        entries[id].Active = true;
+                        catch (Exception error)
+                        { Rejected++; Log.Warning("[LihuatLib.StarBlood] Availability entry unavailable: " + method + ": " + error.GetType().Name); }
                     }
-                    catch (Exception error)
-                    { Rejected++; Log.Warning("[LihuatLib.StarBlood] Availability entry unavailable: " + method + ": " + error.GetType().Name); }
+                    scope.Commit();
                 }
                 dirty = false;
             }

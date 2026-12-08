@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -31,7 +32,9 @@ namespace LihuatLib.Mechanisms
         private readonly ConcurrentDictionary<Module, Lazy<string>> hashes = new ConcurrentDictionary<Module, Lazy<string>>();
         private readonly string analyzer = typeof(LifeAnalysisDiskCache).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "LifeAnalysisPolicy").Value + ":" + LifePlatformAssemblies.PolicyKey
-            + ":" + platformPolicy.Value;
+            + ":" + platformPolicy.Value + (LibraryMod.ActiveAnalysisCacheRevision == 0
+                ? "" : ":" + LibraryMod.ActiveAnalysisCacheRevision.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            + (LibraryMod.UseDualNative ? ":dual-native" : "");
         private readonly LifeAnalysisSnapshots snapshots;
         private int hits, misses, invalid, writes, failures;
         private string lastFailure;
@@ -78,6 +81,7 @@ namespace LihuatLib.Mechanisms
         private string Hash(Module module) => hashes.GetOrAdd(module,
             m => new Lazy<string>(() =>
             {
+                if (NativePePrescan.TryGetVerifiedSha256(m, out string prescanned)) return prescanned;
                 string path = m.FullyQualifiedName;
                 return Path.IsPathFullyQualified(path) && File.Exists(path) ? FileHash(m) : null;
             }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
@@ -93,8 +97,17 @@ namespace LihuatLib.Mechanisms
             {
                 using Stream stream = storage.Package(key).Open(key.ToString(), batch);
                 if (stream == null) { Interlocked.Increment(ref misses); return null; }
-                LifeAnalysisArtifact result = Read(key, stream);
-                Accept(key); Interlocked.Increment(ref hits); return result;
+                long rawLength = stream.Length;
+                if (rawLength < 32 || rawLength > MaximumBytes) throw new InvalidDataException();
+                int length = (int)rawLength;
+                byte[] rented = ArrayPool<byte>.Shared.Rent(length);
+                try
+                {
+                    stream.ReadExactly(rented, 0, length);
+                    LifeAnalysisArtifact result = ReadBuffer(key, rented, length);
+                    Accept(key); Interlocked.Increment(ref hits); return result;
+                }
+                finally { ArrayPool<byte>.Shared.Return(rented); }
             }
             catch (Exception) { Interlocked.Increment(ref invalid); return null; }
         }
@@ -102,8 +115,8 @@ namespace LihuatLib.Mechanisms
         {
             try
             {
-                using var stream = new MemoryStream(encoded, false);
-                LifeAnalysisArtifact result = Read(key, stream);
+                if (encoded == null || encoded.Length < 32 || encoded.Length > MaximumBytes) throw new InvalidDataException();
+                LifeAnalysisArtifact result = ReadBuffer(key, encoded, encoded.Length);
                 result.Result.FromCache = fromCache;
                 return result;
             }
@@ -160,17 +173,17 @@ namespace LihuatLib.Mechanisms
             }
             return bindings;
         }
-        private LifeAnalysisArtifact Read(LifeAnalysisKey key, Stream stream)
+        private LifeAnalysisArtifact ReadBuffer(LifeAnalysisKey key, byte[] buffer, int length)
         {
+            Span<byte> actual = stackalloc byte[32];
+            if (!SHA256.TryHashData(buffer.AsSpan(32, length - 32), actual, out int written)
+                || written != 32 || !actual.SequenceEqual(buffer.AsSpan(0, 32)))
+                throw new InvalidDataException();
+            using var stream = new MemoryStream(buffer, 0, length, false);
             using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
-            Bindings bindings = ReadHeader(key, reader, out byte[] expected);
-            long payload = stream.Position;
-            stream.Position = 32;
-            using (var sha = SHA256.Create())
-                if (!sha.ComputeHash(stream).SequenceEqual(expected)) throw new InvalidDataException();
-            stream.Position = payload;
+            Bindings bindings = ReadHeader(key, reader, out _);
             LifeAnalysisArtifact result = Codec(bindings).Read(reader);
-            if (result.Result.Unreadable < 0 || result.Result.Limited < 0 || stream.Position != stream.Length) throw new InvalidDataException();
+            if (result.Result.Unreadable < 0 || result.Result.Limited < 0 || stream.Position != length) throw new InvalidDataException();
             return result;
         }
         public byte[] Encode(LifeAnalysisKey key, LifeAnalysisArtifact result)
@@ -203,8 +216,7 @@ namespace LihuatLib.Mechanisms
                     var encoded = new byte[(int)length];
                     Buffer.BlockCopy(header.GetBuffer(), 0, encoded, 32, (int)header.Length);
                     Buffer.BlockCopy(data.GetBuffer(), 0, encoded, 32 + (int)header.Length, (int)data.Length);
-                    using (var sha = SHA256.Create())
-                        Buffer.BlockCopy(sha.ComputeHash(encoded, 32, encoded.Length - 32), 0, encoded, 0, 32);
+                    SHA256.HashData(encoded.AsSpan(32), encoded.AsSpan(0, 32));
                     return encoded;
                 }
             }
@@ -231,6 +243,27 @@ namespace LihuatLib.Mechanisms
             catch (Exception error) { Failed("commit", error); }
             write.Dispose(); return true;
         }
+        internal bool TryCommitPackage(IReadOnlyList<LifePreparedCacheWrite> items, out Exception error)
+        {
+            error = null;
+            if (items == null || items.Count == 0) return true;
+            try
+            {
+                using (var batch = new LifeCachePackage.WriteBatch())
+                {
+                    for (int i = 0; i < items.Count; i++) items[i].Commit(batch);
+                    batch.CommitPackage();
+                }
+                Interlocked.Add(ref writes, items.Count);
+                return true;
+            }
+            catch (Exception failure)
+            {
+                error = failure;
+                return false;
+            }
+        }
+        internal void CommitFailed(Exception error) => Failed("commit", error);
         internal static bool Retryable(IOException error)
         {
             int code = error.HResult & 0xffff;

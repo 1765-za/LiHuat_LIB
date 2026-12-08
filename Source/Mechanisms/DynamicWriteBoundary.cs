@@ -38,7 +38,7 @@ namespace LihuatLib.Mechanisms
             Integrations.HarmonyNativeAddressBoundary.Install();
             GeneratedMethodBoundary.Install();
             ReflectionInvocationBoundary.Install();
-            DynamicWriteCatalogue.Ready = true;
+            NativeIlGuards.OnScopeCommitted(() => DynamicWriteCatalogue.Ready = true);
         }
         private static bool EmitField(ILGenerator generator, OpCode opcode, FieldInfo field)
         {

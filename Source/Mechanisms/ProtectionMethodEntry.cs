@@ -9,10 +9,13 @@ namespace LihuatLib.Mechanisms
     internal sealed class ProtectionMethodEntry
     {
         private readonly NativeMethodEntry native;
+        internal NativeMethodEntry Native => native;
         internal ProtectionRoute Route { get; private set; }
         internal string Failure { get; private set; }
         internal bool NativeIntact => Route == ProtectionRoute.Native && native.Intact;
         internal bool Intact => native.Intact;
+        internal void MarkBatchPublished() { Route = ProtectionRoute.Native; Failure = null; }
+        internal void MarkBatchFailed(Exception error) { Failure = error.GetType().Name + ": " + error.Message; }
 
         internal ProtectionMethodEntry(MethodBase original)
         { native = new NativeMethodEntry(original); }

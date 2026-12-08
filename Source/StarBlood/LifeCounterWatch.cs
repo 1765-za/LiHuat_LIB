@@ -123,5 +123,19 @@ namespace LihuatLib.StarBlood
             foreach (MethodInfo nested in methods) Enqueue(nested);
             Analyzed++;
         }
+
+        internal int DrainReady()
+        {
+            int count = pending.Count;
+            if (count == 0) return 0;
+            int drained = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int before = Analyzed;
+                AnalyzeNext();
+                if (Analyzed > before) drained++;
+            }
+            return drained;
+        }
     }
 }

@@ -45,24 +45,28 @@ namespace LihuatLib.Mechanisms
             LifeCallGraphRepository repository = LifeAnalysisCoordinator.Shared.CallGraph;
             progress.Report(0, sources.Length);
             while (loading?.CallGraphsRunning == true) yield return null;
-            Assembly[] remaining = sources.Where(assembly => !repository.Analyzed(assembly)).ToArray();
-            int completed = sources.Length - remaining.Length;
-            progress.Report(completed, sources.Length);
             using var cancellation = new CancellationTokenSource();
             CancellationToken token = cancellation.Token;
             Func<bool> stopped = () => token.IsCancellationRequested;
             try
             {
-                for (int offset = 0; offset < remaining.Length; offset += Workers)
+                for (int pass = 0; pass < 3; pass++)
                 {
-                    int start = offset;
-                    Task<LifeCallGraphAssembly[]> batch = Task.Run(() => BuildBatch(remaining, start, stopped, false));
-                    while (!batch.IsCompleted) yield return null;
-                    foreach (LifeCallGraphAssembly graph in batch.GetAwaiter().GetResult())
+                    Assembly[] remaining = sources.Where(assembly => !repository.Analyzed(assembly)).ToArray();
+                    if (remaining.Length == 0) break;
+                    int completed = sources.Length - remaining.Length;
+                    progress.Report(completed, sources.Length);
+                    for (int offset = 0; offset < remaining.Length; offset += Workers)
                     {
-                        repository.Publish(graph);
-                        progress.Report(++completed, sources.Length);
-                        yield return null;
+                        int start = offset;
+                        Task<LifeCallGraphAssembly[]> batch = Task.Run(() => BuildBatch(remaining, start, stopped, false));
+                        while (!batch.IsCompleted) yield return null;
+                        foreach (LifeCallGraphAssembly graph in batch.GetAwaiter().GetResult())
+                        {
+                            if (graph != null && repository.Publish(graph))
+                                progress.Report(++completed, sources.Length);
+                            yield return null;
+                        }
                     }
                 }
             }

@@ -93,7 +93,7 @@ namespace LihuatLib.Mechanisms
         public LifeAnalysisWork(LifeAnalysisKey key, int generation, bool cacheOnly = false, LifeAnalysisSnapshots snapshots = null)
         {
             Key = key; Generation = generation; this.snapshots = snapshots;
-            reader = new LifeIlReader(Read, Locals, Code, LibraryMod.ActiveScanner == AnalysisScanner.Lab ? ControlFlow : null);
+            reader = new LifeIlReader(Read, Locals, Code, LibraryMod.ActiveScanner != AnalysisScanner.Normal ? ControlFlow : null);
             if (cacheOnly) { Roots = Array.Empty<MethodInfo>(); return; }
             var methods = new List<MethodInfo>();
             if (key.Root is MethodInfo method) methods.Add(method);
@@ -145,6 +145,20 @@ namespace LihuatLib.Mechanisms
                 if (RegenerationAnalysis.Proven((RegenerationEvidence)evidence, true))
                     result.Supplies = new RegenerationSupplyAnalysis(reader).Find(regeneration.Visited);
                 return Artifact(result, reader);
+            }
+            if (Key.Kind == LifeAnalysisKind.Retirement && Key.Root is MethodInfo retirementRoot
+                && NativePePrescan.TryGetVerifiedModuleCached(retirementRoot.Module.Assembly, out NativePeModule pe)
+                && pe.TryGetMethod(retirementRoot.MetadataToken, out PeMethodRecord peRecord)
+                && peRecord.Flags == 0
+                && !RuntimeDynamicVerification.IsMethodMutated(retirementRoot)
+                && Available(retirementRoot)
+                && Inputs.TryGetValue(retirementRoot, out LifeMethodSnapshot rootSnapshot)
+                && rootSnapshot.Body != null
+                && (uint)rootSnapshot.Body.Length == peRecord.IlSize
+                && RuntimeDynamicVerification.Fnv1a64(rootSnapshot.Body) == peRecord.IlHash64)
+            {
+                NativePePrescan.RecordPrunedNoEffect();
+                return Artifact(new LifeAnalysisResult { Retirement = 0 }, reader);
             }
             traversal.Resume(this, reader);
             if (Missing.Count > 0) return Artifact(new LifeAnalysisResult(), reader);

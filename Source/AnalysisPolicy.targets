@@ -9,6 +9,7 @@
     <AnalysisPolicySource Include="Mechanisms/OriginalGameMetadata.cs" />
     <AnalysisPolicySource Include="Mechanisms/AvailabilityRecordIdentity.cs;Mechanisms/AvailabilityEntryEmitter.cs" />
     <AnalysisPolicySource Include="Mechanisms/LocalValueAddress.cs;Mechanisms/DynamicRootMutation.cs;Mechanisms/DynamicAddressWrites.cs;Mechanisms/OriginalMethods.cs;Mechanisms/DeferredCallbacks.cs" />
+    <AnalysisPolicySource Include="Mechanisms/NativePePrescan.cs;Mechanisms/RuntimeDynamicVerification.cs;Mechanisms/StartupMetadataIndex.cs" />
     <AnalysisPolicySource Remove="Mechanisms/LifeAnalysisDiskCache.cs;Mechanisms/LifeAnalysisWriteQueue.cs;Mechanisms/LifeCacheOwner.cs;Mechanisms/LifeCachePackage.cs;Mechanisms/LifeCacheSlice.cs;Mechanisms/LifeCacheStorage.cs;Mechanisms/LifeLoadingPayload.cs" />
   </ItemGroup>
   <Target Name="FingerprintAnalysisPolicy" BeforeTargets="GetAssemblyAttributes">

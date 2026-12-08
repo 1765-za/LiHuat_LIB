@@ -35,8 +35,8 @@ namespace LihuatLib.Mechanisms
             if (!LifeIlReader.HasMetadataBody(method)) return null;
             try
             {
-                byte[] body = NativeRuntime.SourceBody(method)?.GetILAsByteArray();
-                return body;
+                MethodBody body = NativeRuntime.SourceBody(method);
+                return body == null ? null : CilRewrite.ReadSource(method, body);
             }
             catch (Exception) { return null; }
         }

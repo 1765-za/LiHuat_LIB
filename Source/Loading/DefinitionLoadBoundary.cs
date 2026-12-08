@@ -125,7 +125,11 @@ namespace LihuatLib.Loading
         {
             if (registry == null || added.Length == 0) return;
             LoadingQueryBoundary.AddTypes(added);
-            DefinitionMutationBoundary.Install(added);
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                DefinitionMutationBoundary.Install(added);
+                scope.Commit();
+            }
         }
         private static void StartConstructors()
         {

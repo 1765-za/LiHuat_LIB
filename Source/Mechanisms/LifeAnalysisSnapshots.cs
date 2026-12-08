@@ -27,6 +27,19 @@ namespace LihuatLib.Mechanisms
                 return node.Value.Snapshot;
             }
         }
+        internal LifeMethodSnapshot ReuseOrCreate(MethodInfo method, byte[] body, Type[] locals)
+        {
+            method = MethodIdentity.Declaration(method);
+            lock (entries)
+            {
+                if (entries.TryGetValue(method, out var node) && node.Value.Snapshot.Matches(body, locals))
+                {
+                    recent.Remove(node); recent.AddLast(node); Hits++;
+                    return node.Value.Snapshot;
+                }
+            }
+            return new LifeMethodSnapshot(body, locals);
+        }
         internal LifeMethodSnapshot Intern(MethodInfo method, byte[] body, Type[] locals)
         {
             method = MethodIdentity.Declaration(method);

@@ -25,7 +25,7 @@ namespace LihuatLib.Integrations
             NativeDispatcher.Register(copy, transpiler: new DispatchMethod(typeof(HarmonySourceBody), nameof(Transpiler)));
             NativeDispatcher.Register(AccessTools.DeclaredMethod(reader, "FinalizeILCodes"),
                 prefix: new DispatchMethod(typeof(HarmonySourceBody), nameof(IncludeTransforms)));
-            installed = true;
+            NativeIlGuards.OnScopeCommitted(() => installed = true);
         }
 
         private static void IncludeTransforms(MethodBase ___method, ref List<MethodInfo> transpilers) =>

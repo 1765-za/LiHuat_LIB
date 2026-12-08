@@ -33,8 +33,24 @@ namespace LihuatLib.Mechanisms
         public static LifeFlowValue Construct(ConstructorInfo constructor, LifeFlowValue[] args, MethodInfo method, int instruction)
         {
             Type type = constructor.DeclaringType;
-            if (typeof(Delegate).IsAssignableFrom(type) && args.Length == 2 && args[1].Constant is MethodInfo callback)
-                return new LifeFlowValue(constant: new LifeDelegateCall(callback, args[0]));
+            if (typeof(Delegate).IsAssignableFrom(type) && args.Length == 2 && (args[1].Constants.Length > 0 || args[1].ConstantsTruncated))
+            {
+                List<object> delegates = null;
+                bool unknown = args[1].HasUnknownConstant;
+                bool truncated = args[1].ConstantsTruncated;
+                for (int i = 0; i < args[1].Constants.Length; i++)
+                {
+                    if (args[1].Constants[i] is MethodInfo callback)
+                    {
+                        delegates ??= new List<object>(args[1].Constants.Length);
+                        if (delegates.Count >= LifeFlowValue.MaxMergedConstants) { unknown = true; truncated = true; }
+                        else delegates.Add(new LifeDelegateCall(callback, args[0]));
+                    }
+                    else unknown = true;
+                }
+                if (delegates != null || truncated)
+                    return new LifeFlowValue(constants: delegates?.ToArray() ?? Array.Empty<object>(), hasUnknownConstant: unknown, constantsTruncated: truncated);
+            }
             return type.IsDefined(typeof(CompilerGeneratedAttribute), false)
                 ? new LifeFlowValue(paths: new[] { LifeObjectPath.Symbol(new LifeClosureAllocation(method, instruction)) })
                 : LifeFlowValue.Empty;

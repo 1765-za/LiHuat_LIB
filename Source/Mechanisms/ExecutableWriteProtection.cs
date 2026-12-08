@@ -45,6 +45,23 @@ namespace LihuatLib.Mechanisms
             }
         }
 
+        internal static void TrackBatch(IReadOnlyList<IntPtr> addresses)
+        {
+            if (addresses == null || addresses.Count == 0) return;
+            lock (entries)
+            {
+                bool added = false;
+                for (int i = 0; i < addresses.Count; i++)
+                {
+                    IntPtr address = addresses[i];
+                    if (address != IntPtr.Zero && entries.Add(address.ToInt64())) added = true;
+                }
+                if (!added) return;
+                var copy = new long[entries.Count]; entries.CopyTo(copy);
+                Volatile.Write(ref published, copy);
+            }
+        }
+
         internal static void RequireWrite(IntPtr destination, int length)
         {
             if (writing != 0 || length <= 0 || destination == IntPtr.Zero) return;

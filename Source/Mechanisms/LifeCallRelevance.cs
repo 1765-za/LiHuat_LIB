@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -9,7 +9,7 @@ using Verse;
 namespace LihuatLib.Mechanisms
 {
     [Flags]
-    internal enum LifeCallUse { None = 0, Value = 1, Death = 2, Unknown = 4, Deferred = 8 }
+    internal enum LifeCallUse { None = 0, Value = 1, Death = 2, Unknown = 4, Deferred = 8, FunctionPointer = 16 }
 
     internal sealed class LifeCallRelevance
     {
@@ -21,17 +21,18 @@ namespace LihuatLib.Mechanisms
 
             internal BodyUse(List<CodeInstruction> code)
             {
-                List<Type> owners = null;
-                List<MethodInfo> calls = null;
+                HashSet<Type> owners = null;
+                HashSet<MethodInfo> calls = null;
                 foreach (CodeInstruction line in code)
                 {
                     string opcode = line.opcode.Name;
                     if (line.opcode == OpCodes.Calli) Flags |= LifeCallUse.Unknown;
-                    if (opcode.StartsWith("ldarg")) Flags |= LifeCallUse.Value;
+                    if (line.opcode == OpCodes.Ldftn || line.opcode == OpCodes.Ldvirtftn) Flags |= LifeCallUse.FunctionPointer;
+                    if (opcode.StartsWith("ldarg", StringComparison.Ordinal)) Flags |= LifeCallUse.Value;
                     if (line.operand is FieldInfo field)
                     {
                         if (opcode == "ldfld" || opcode == "ldflda")
-                            (owners ??= new List<Type>()).Add(field.DeclaringType);
+                            (owners ??= new HashSet<Type>()).Add(field.DeclaringType);
                         if (opcode == "stfld" && field.DeclaringType == typeof(Pawn_HealthTracker)) Flags |= LifeCallUse.Death;
                         if ((opcode == "stfld" || opcode == "stsfld") && typeof(Delegate).IsAssignableFrom(field.FieldType)) Flags |= LifeCallUse.Deferred;
                     }
@@ -48,10 +49,10 @@ namespace LihuatLib.Mechanisms
                     else if (declaring == typeof(Hediff) && name == "get_Severity"
                         || declaring == typeof(HediffComp) && name == "get_Pawn"
                         || declaring.IsGenericType && (name == "get_Item" || name == "TryGetValue")) Flags |= LifeCallUse.Value;
-                    else (calls ??= new List<MethodInfo>()).Add(called);
+                    else (calls ??= new HashSet<MethodInfo>()).Add(called);
                 }
-                FieldOwners = owners?.ToArray() ?? Type.EmptyTypes;
-                Calls = calls?.ToArray() ?? Array.Empty<MethodInfo>();
+                FieldOwners = owners == null ? Type.EmptyTypes : new List<Type>(owners).ToArray();
+                Calls = calls == null ? Array.Empty<MethodInfo>() : new List<MethodInfo>(calls).ToArray();
             }
         }
 
@@ -72,6 +73,7 @@ namespace LihuatLib.Mechanisms
         }
 
         internal bool HasEffects(MethodInfo method) => (Inspect(method) & (LifeCallUse.Death | LifeCallUse.Unknown | LifeCallUse.Deferred)) != 0;
+        internal bool HasFunctionPointers(MethodInfo method) => (Inspect(method) & LifeCallUse.FunctionPointer) != 0;
 
         private LifeCallUse Inspect(MethodInfo method)
         {

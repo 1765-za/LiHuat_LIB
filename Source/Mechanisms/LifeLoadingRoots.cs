@@ -19,7 +19,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (stopped()) yield break;
                 if (assembly.IsDynamic || assembly == typeof(Pawn).Assembly || InfrastructureAssemblies.Contains(assembly)) continue;
-                foreach (Type type in LifeDiscoveryMetadata.Types(assembly))
+                foreach (Type type in StartupMetadataIndex.Types(assembly))
                 {
                     if (stopped()) yield break;
                     if (type == null || type.ContainsGenericParameters || type.IsValueType || !LifeResourceEvidence.IsCustom(type)) continue;
@@ -31,7 +31,7 @@ namespace LihuatLib.Mechanisms
                     }
                     bool component = typeof(GameComponent).IsAssignableFrom(type) || typeof(MapComponent).IsAssignableFrom(type)
                         || typeof(RimWorld.Planet.WorldComponent).IsAssignableFrom(type);
-                    foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, Declared))
+                    foreach (MethodInfo method in StartupMetadataIndex.DeclaredMethods(type))
                     {
                         if (stopped()) yield break;
                         if (!LifeIlReader.HasMetadataBody(method)) continue;

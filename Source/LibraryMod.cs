@@ -9,19 +9,29 @@ namespace LihuatLib
     {
         public static MechanismSettings Mechanics { get; private set; } = new MechanismSettings();
         public static AnalysisScanner ActiveScanner { get; private set; }
+        public static ProtectionInstaller ActiveInstaller { get; private set; }
+        internal static bool UseDualNative => ActiveInstaller == ProtectionInstaller.Native && Mechanisms.NativePePrescan.Enabled;
+        internal static long ActiveAnalysisCacheRevision { get; private set; }
         private static LibraryMod instance;
         public LibraryMod(ModContentPack content) : base(content)
         {
             Core.LibraryCapabilities.Enable(Core.LibraryCapability.IlDispatch | Core.LibraryCapability.RuntimeIl);
             instance = this;
             Mechanics = GetSettings<MechanismSettings>();
+            ConfigureStartup(Mechanics);
             Loading.LoadingDiagnostics.Open(LoadedModManager.RunningModsListForReading, Mechanics.MilitaryMode);
             if (Mechanics.MilitaryMode) Mechanics.Apply(GameplayMechanic.All);
             HighMechanismPolicy.Initialize(Mechanics.DisabledHighMechanisms);
             Mechanisms.NativeEntryBackend.Initialize();
             Mechanisms.PatchIntegrity.Install();
-            ActiveScanner = Mechanics.Scanner;
             Patches.AnalysisLoadingPatch.Install();
+        }
+        internal static void ConfigureStartup(MechanismSettings settings)
+        {
+            ActiveScanner = settings.Scanner;
+            ActiveInstaller = settings.Installer;
+            ActiveAnalysisCacheRevision = settings.AnalysisCacheRevision;
+            LihuatLib.Mechanisms.NativePePrescan.Enabled = settings.MilitaryMode && ActiveScanner == AnalysisScanner.Native;
         }
         public override string SettingsCategory() => Content.Name;
         public static void OpenMechanismSettings() => Find.WindowStack.Add(new MechanismSettingsWindow(instance));
@@ -35,6 +45,12 @@ namespace LihuatLib
         {
             if (Mechanics.Scanner == scanner) return;
             Mechanics.SelectScanner(scanner);
+            WriteSettings();
+        }
+        internal void SelectInstaller(ProtectionInstaller installer)
+        {
+            if (Mechanics.Installer == installer) return;
+            Mechanics.SelectInstaller(installer);
             WriteSettings();
         }
         public void ApplyMechanisms(GameplayMechanic enabled)

@@ -6,6 +6,7 @@ namespace LihuatLib.Mechanisms
     internal sealed class LifePreparedCacheWrite : IDisposable
     {
         private readonly LifeCachePackage package;
+        internal LifeCachePackage Package => package;
         private int disposed;
         internal readonly string Key;
         internal readonly long Offset;

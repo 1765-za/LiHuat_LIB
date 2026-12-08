@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using LihuatLib.Configuration;
+using LihuatLib.Mechanisms;
 using Verse;
 
 namespace LihuatLib.Loading
@@ -18,6 +19,7 @@ namespace LihuatLib.Loading
         private ModLoadingCapture(MechanismSettings settings)
         {
             Settings = settings;
+            LibraryMod.ConfigureStartup(settings);
             Packs = LoadedModManager.RunningModsListForReading.ToArray();
             foreach (ModContentPack pack in Packs)
             {
@@ -25,6 +27,8 @@ namespace LihuatLib.Loading
                 assemblies.Add(pack, new ModAssemblyRegistration(pack));
             }
             AppDomain.CurrentDomain.AssemblyLoad += Loaded;
+            NativePePrescan.StartFromPacks(Packs);
+            if (NativePePrescan.Enabled) RuntimeDynamicVerification.InstallAssemblyWatcher();
             try
             {
                 foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) Record(assembly);
@@ -44,6 +48,7 @@ namespace LihuatLib.Loading
         private void Record(Assembly assembly)
         {
             if (assembly.IsDynamic || string.IsNullOrEmpty(assembly.Location)) return;
+            NativePePrescan.EnqueueAssembly(assembly);
             string directory = Path.GetDirectoryName(assembly.Location);
             while (!string.IsNullOrEmpty(directory))
             {

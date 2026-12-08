@@ -7,10 +7,15 @@ namespace LihuatLib.Mechanisms
         {
             if (installed) return;
             PatchIntegrity.Install();
-            RuntimeBodyBoundary.Install();
-            ExecutableWriteProtection.Install();
-            FieldWriteProtection.Prepare();
-            DynamicWriteBoundary.Install();
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                RuntimeBodyBoundary.Install();
+                ExecutableWriteProtection.Install();
+                FieldWriteProtection.Prepare();
+                DynamicWriteBoundary.Install();
+                scope.Commit();
+            }
+            RuntimeBodyBoundary.MarkCommitted();
             installed = true;
         }
     }

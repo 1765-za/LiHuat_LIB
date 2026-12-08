@@ -26,9 +26,13 @@ namespace LihuatLib.Loading
             ConsumerAssemblyRegistration.Initialize(session.Packs);
             NativeEntryBackend.Initialize();
             RuntimeProtectionBootstrap.Install();
-            ModConstructionBoundary.Install(session);
-            ModConfigurationBoundary.Install();
-            DefinitionLoadBoundary.Install(session);
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                ModConstructionBoundary.Install(session);
+                ModConfigurationBoundary.Install();
+                DefinitionLoadBoundary.Install(session);
+                scope.Commit();
+            }
             initialized = true;
         }
     }

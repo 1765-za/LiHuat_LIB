@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -20,7 +20,11 @@ namespace LihuatLib.Mechanisms
             public HashSet<MethodInfo> Traversed;
             public long Incomplete;
         }
+        private static readonly LifeFlowValue deadStateConstant = new LifeFlowValue(constant: (int)PawnHealthState.Dead);
+        private static readonly LifeFlowValue healthStateNameConstant = new LifeFlowValue(constant: "healthState");
+        private static readonly LifeFlowValue healthTrackerTypeConstant = new LifeFlowValue(constant: typeof(Pawn_HealthTracker));
         private readonly Type rootType;
+        private readonly bool useWorklist = LibraryMod.UseDualNative;
         private readonly LifeIlReader reader;
         private readonly LifeObjectPath recordOwner;
         private readonly LifeObjectPath componentOwner;
@@ -114,8 +118,7 @@ namespace LihuatLib.Mechanisms
             if (callers.Count > 0)
             {
                 if (!summaries.TryGetValue(method, out group)) summaries[method] = group = new Dictionary<LifeFlowMemo, CallSummary>();
-                callKey = new LifeFlowMemo(0, args, new Dictionary<int, LifeFlowValue>(), Array.Empty<int>(),
-                    new[] { new KeyValuePair<long, LifeFlowValue>(0, inherited) }, captures);
+                callKey = new LifeFlowMemo(0, args, inherited, captures);
                 if (group.TryGetValue(callKey, out CallSummary cached) && !cached.Traversed.Overlaps(callers))
                 {
                     if (traversal.Count > 0) traversal.Peek().UnionWith(cached.Traversed);
@@ -140,13 +143,50 @@ namespace LihuatLib.Mechanisms
             traversal.Push(traversed);
             HashSet<MethodInfo> parentCallers = callers;
             callers = new HashSet<MethodInfo>(callers) { method };
-            var pending = new Stack<State>(); pending.Push(new State { Captures = LifeClosureFlow.Copy(captures) });
+            var pending = useWorklist ? new PriorityQueue<(int Pc, State Direct), int>() : null;
+            var depthFirst = useWorklist ? null : new Stack<State>();
+            var queuedAtCheckpoint = useWorklist ? new State[flow.CheckpointCount] : null;
+            var inQueue = useWorklist ? new bool[flow.CheckpointCount] : null;
+            void Enqueue(State nextState)
+            {
+                if (!useWorklist) { depthFirst.Push(nextState); return; }
+                int nextPc = nextState.Position;
+                if (nextPc < 0 || nextPc >= flow.Code.Count) return;
+                nextState.EndGuards(nextPc);
+                int cp = flow.Checkpoint[nextPc];
+                if (cp >= 0)
+                {
+                    queuedAtCheckpoint[cp] = queuedAtCheckpoint[cp] == null
+                        ? nextState
+                        : State.Merge(queuedAtCheckpoint[cp], nextState, flow.LiveLocals[nextPc]);
+                    if (!inQueue[cp])
+                    {
+                        inQueue[cp] = true;
+                        pending.Enqueue((nextPc, null), flow.RpoRank[nextPc]);
+                    }
+                }
+                else pending.Enqueue((nextPc, nextState), flow.RpoRank[nextPc]);
+            }
+            Enqueue(new State { Captures = LifeClosureFlow.Copy(captures) });
             var reached = new State[flow.CheckpointCount];
             var visited = new LifeFlowMemo[flow.CheckpointCount];
             LifeFlowValue returned = LifeFlowValue.Empty;
-            while (pending.Count > 0)
+            while ((pending?.Count ?? depthFirst.Count) > 0)
             {
-                State state = pending.Pop();
+                State state;
+                if (!useWorklist) state = depthFirst.Pop();
+                else
+                {
+                    var queued = pending.Dequeue();
+                    if (queued.Direct != null) state = queued.Direct;
+                    else
+                    {
+                        int cp = flow.Checkpoint[queued.Pc];
+                        inQueue[cp] = false;
+                        state = queuedAtCheckpoint[cp];
+                        queuedAtCheckpoint[cp] = null;
+                    }
+                }
                 while (state.Position < flow.Code.Count)
                 {
                     int pc = state.Position;
@@ -156,8 +196,7 @@ namespace LihuatLib.Mechanisms
                     if (checkpoint >= 0)
                     {
                         if (reached[checkpoint] != null) state = State.Merge(reached[checkpoint], state, flow.LiveLocals[pc]);
-                        var memo = new LifeFlowMemo(pc, state.Stack, state.Locals, flow.LiveLocals[pc],
-                            state.Guards.Select(g => new KeyValuePair<long, LifeFlowValue>(((long)g.Start << 32) | (uint)g.End, g.Condition)), state.Captures);
+                        var memo = new LifeFlowMemo(pc, state.Stack, state.Locals, flow.LiveLocals[pc], state.Guards, state.Captures);
                         if (memo.Equals(visited[checkpoint])) break;
                         visited[checkpoint] = memo;
                         reached[checkpoint] = state.Fork(pc);
@@ -165,15 +204,17 @@ namespace LihuatLib.Mechanisms
                     LifeFlowValue condition = state.Condition(inherited);
                     CodeInstruction line = flow.Code[pc];
                     string op = line.opcode.Name;
-                    if (op.StartsWith("ldarg")) { int i = Index(line, method); state.Stack.Add(i < args.Length ? args[i] : LifeFlowValue.Empty); }
-                    else if (op.StartsWith("ldloca"))
+                    if (op.StartsWith("ldarg", StringComparison.Ordinal)) { int i = Index(line, method); state.Stack.Add(i < args.Length ? args[i] : LifeFlowValue.Empty); }
+                    else if (op.StartsWith("ldloca", StringComparison.Ordinal))
                     {
                         int i = Index(line, method);
                         LifeFlowValue v = state.Locals.TryGetValue(i, out LifeFlowValue local) ? local : LifeFlowValue.Empty;
-                        state.Stack.Add(new LifeFlowValue(v.Fields, v.Paths, v.Constant, v.CounterOwners, v.IndexedOwners, i, v.StateFields));
+                        state.Stack.Add(new LifeFlowValue(v.Fields, v.Paths, counterOwners: v.CounterOwners, indexedOwners: v.IndexedOwners,
+                            address: i, stateFields: v.StateFields, constants: v.Constants, hasUnknownConstant: v.HasUnknownConstant,
+                            constantsTruncated: v.ConstantsTruncated));
                     }
-                    else if (op.StartsWith("ldloc")) { int i = Index(line, method); state.Stack.Add(state.Locals.TryGetValue(i, out LifeFlowValue v) ? v : LifeFlowValue.Empty); }
-                    else if (op.StartsWith("stloc")) state.Locals[Index(line, method)] = state.Pop();
+                    else if (op.StartsWith("ldloc", StringComparison.Ordinal)) { int i = Index(line, method); state.Stack.Add(state.Locals.TryGetValue(i, out LifeFlowValue v) ? v : LifeFlowValue.Empty); }
+                    else if (op.StartsWith("stloc", StringComparison.Ordinal)) state.Locals[Index(line, method)] = state.Pop();
                     else if (op == "ldfld" || op == "ldflda")
                     {
                         FieldInfo field = (FieldInfo)line.operand;
@@ -192,27 +233,39 @@ namespace LihuatLib.Mechanisms
                         if (callers.Count == 1 && !boundCallback) AddDeferredSite(method, flow, pc, condition, args, state.Locals);
                         LifeFlowValue stored = state.Pop(), receiver = state.Pop();
                         LifeClosureFlow.Store(ref state.Captures, receiver, line.operand as FieldInfo, stored);
-                        if (IsDeadState(line.operand as FieldInfo, stored.Constant))
+                        FieldInfo storedField = line.operand as FieldInfo;
+                        if (HasDeadState(storedField, stored))
                         {
                             deaths.Add(new LifeDeathEffect(receiver.Paths));
                             if (condition.Fields.Count > 0) Dependencies.Add(new LifeDependency(condition.Fields, receiver.Paths));
                             if (callers.Count == 1) AddSite(method, flow, pc, condition, receiver.Paths, new[] { receiver, stored });
                         }
+                        else if (storedField?.DeclaringType == typeof(Pawn_HealthTracker) && storedField.Name == "healthState" && stored.ConstantsTruncated)
+                            MarkLimited(method);
                     }
-                    else if (op == "ldstr" || op == "ldtoken") state.Stack.Add(new LifeFlowValue(constant: line.operand));
+                    else if (op is "ldstr" or "ldtoken")
+                    {
+                        LifeFlowValue value = LifeFlowValue.Empty;
+                        if (!useWorklist) value = new LifeFlowValue(constant: line.operand);
+                        else if (op == "ldstr" && Equals(line.operand, "healthState")) value = healthStateNameConstant;
+                        else if (op == "ldtoken" && line.operand is Type type && typeof(Pawn_HealthTracker).IsAssignableFrom(type))
+                            value = type == typeof(Pawn_HealthTracker) ? healthTrackerTypeConstant : new LifeFlowValue(constant: type);
+                        state.Stack.Add(value);
+                    }
                     else if (op == "ldftn" || op == "ldvirtftn")
                     {
                         if (op == "ldvirtftn") state.Pop();
                         if (line.operand is MethodInfo callback && LifeResourceEvidence.IsCustom(callback.DeclaringType)) Read(callback);
                         state.Stack.Add(new LifeFlowValue(constant: line.operand));
                     }
-                    else if (op.StartsWith("ldc.i4"))
+                    else if (op.StartsWith("ldc.i4", StringComparison.Ordinal))
                     {
-                        object number = op == "ldc.i4.m1" ? -1 : line.operand ?? (object)(op[op.Length - 1] - '0');
-                        state.Stack.Add(new LifeFlowValue(constant: Convert.ToInt32(number)));
+                        int number = op == "ldc.i4.m1" ? -1 : line.operand != null ? Convert.ToInt32(line.operand) : (op[op.Length - 1] - '0');
+                        LifeFlowValue value = number == (int)PawnHealthState.Dead ? deadStateConstant : LifeFlowValue.Empty;
+                        state.Stack.Add(useWorklist ? value : new LifeFlowValue(constant: number));
                     }
                     else if (op == "ldsfld" || op == "ldsflda") state.Stack.Add(new LifeFlowValue(paths: new[] { LifeObjectPath.Symbol(line.operand) }));
-                    else if (op == "ldnull" || op.StartsWith("ldc.")) state.Stack.Add(LifeFlowValue.Empty);
+                    else if (op == "ldnull" || op.StartsWith("ldc.", StringComparison.Ordinal)) state.Stack.Add(LifeFlowValue.Empty);
                     else if (op == "dup") { LifeFlowValue value = state.Pop(); state.Stack.Add(value); state.Stack.Add(value); }
                     else if (op == "stsfld")
                     {
@@ -223,77 +276,49 @@ namespace LihuatLib.Mechanisms
                     else if (op == "call" || op == "callvirt" || op == "newobj" || op == "calli")
                     {
                         CallSiteSignature signature = op == "calli" ? CallSiteSignature.Read(method, (byte[])line.operand) : null;
-                        MethodBase called = signature == null ? (MethodBase)line.operand : state.Pop().Constant as MethodInfo;
-                        if (signature != null && !signature.Matches(called as MethodInfo)) called = null;
+                        LifeFlowValue indirectTarget = signature != null ? state.Pop() : null;
+                        MethodBase directCalled = signature == null ? (MethodBase)line.operand : null;
                         int argumentCount = signature?.ArgumentCount
-                            ?? called.GetParameters().Length + (!called.IsStatic && op != "newobj" ? 1 : 0);
+                            ?? directCalled.GetParameters().Length + (!directCalled.IsStatic && op != "newobj" ? 1 : 0);
                         var values = new LifeFlowValue[argumentCount];
                         for (int i = values.Length - 1; i >= 0; i--) values[i] = state.Pop();
                         if (callers.Count == 1 && !boundCallback && op != "newobj")
                             AddDeferredSite(method, flow, pc, condition, args, state.Locals);
-                        LifeFlowValue value = LifeFlowValue.Empty;
-                        if (called == null)
+                        if (signature != null)
                         {
-                            MarkLimited(method);
-                            if (signature.ReturnType != typeof(void)) state.Stack.Add(LifeFlowValue.Dependencies(values));
-                        }
-                        else if (called is MethodInfo callee)
-                        {
-                            if (IsDeath(callee) && values.Length > 0 && !LifePostMortemFlow.IsCorpse(values[0]))
+                            bool hasUnknown = indirectTarget.HasUnknownConstant || indirectTarget.ConstantsTruncated || indirectTarget.Constants.Length == 0;
+                            LifeFlowValue mergedReturn = null;
+                            for (int ci = 0; ci < indirectTarget.Constants.Length; ci++)
                             {
-                                deaths.Add(new LifeDeathEffect(values[0].Paths));
-                                if (condition.Fields.Count > 0) Dependencies.Add(new LifeDependency(condition.Fields, values[0].Paths));
-                                if (callers.Count == 1) AddSite(method, flow, pc, condition, values[0].Paths, values);
-                            }
-                            else if (callee.DeclaringType == typeof(Type) && callee.Name == "GetTypeFromHandle" && values.Length == 1)
-                                value = values[0];
-                            else if ((callee.DeclaringType == typeof(Type) && callee.Name == "GetField"
-                                || callee.DeclaringType == typeof(AccessTools) && callee.Name == "Field")
-                                && values.Length >= 2 && values[0].Constant is Type reflectedType && values[1].Constant is string fieldName)
-                                value = new LifeFlowValue(constant: reflectedType.GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
-                            else if (typeof(FieldInfo).IsAssignableFrom(callee.DeclaringType) && callee.Name == "SetValue"
-                                && values.Length >= 3 && IsDeadState(values[0].Constant as FieldInfo, values[2].Constant))
-                            {
-                                deaths.Add(new LifeDeathEffect(values[1].Paths));
-                                if (condition.Fields.Count > 0) Dependencies.Add(new LifeDependency(condition.Fields, values[1].Paths));
-                                if (callers.Count == 1) AddSite(method, flow, pc, condition, values[1].Paths, values);
-                            }
-                            else if (callee.DeclaringType == typeof(Hediff) && callee.Name == "get_Severity"
-                                && values.Length > 0 && values[0].Paths.Any(p => p.Root == null && p.Fields.Length == 0))
-                                value = new LifeFlowValue(new[] { AccessTools.Field(typeof(Hediff), "severityInt") });
-                            else if (callee.DeclaringType == typeof(HediffComp) && callee.Name == "get_Pawn" && values.Length > 0)
-                                value = new LifeFlowValue(paths: values[0].Paths.Select(p => p.Append(AccessTools.Field(typeof(HediffComp), "parent")).Append(AccessTools.Field(typeof(Hediff), "pawn"))));
-                            else if (callee.DeclaringType == typeof(Thing) && (callee.Name == "get_ThingID" || callee.Name == "GetUniqueLoadID") && values.Length > 0)
-                                value = new LifeFlowValue(paths: values[0].Paths.Select(p => p.PawnIdentity()));
-                            else if (DictionaryRead(callee, values, state, out LifeFlowValue indexed)) value = indexed;
-                            else if (typeof(Delegate).IsAssignableFrom(callee.DeclaringType) && callee.Name == "Invoke"
-                                && values.Length > 0 && values[0].Constant is LifeDelegateCall work)
-                            {
-                                LifeFlowValue[] input = work.Method.IsStatic ? values.Skip(1).ToArray()
-                                    : new[] { work.Target }.Concat(values.Skip(1)).ToArray();
-                                var effects = new List<LifeDeathEffect>();
-                                value = Walk(work.Method, input, condition, callers, effects, state.Captures);
-                                deaths.AddRange(effects);
-                            }
-                            else if (LifeResourceEvidence.IsCustom(callee.DeclaringType) && !callee.ContainsGenericParameters && relevance.Needed(callee))
-                            {
-                                var effects = new List<LifeDeathEffect>();
-                                long incomplete = incompletePaths;
-                                value = Walk(callee, values, condition, callers, effects, state.Captures);
-                                deaths.AddRange(effects);
-                                if (callers.Count == 1 && incompletePaths == incomplete && effects.Count > 0 && effects.All(e => e.Receivers.Length == 1))
+                                if (indirectTarget.Constants[ci] is MethodInfo indirectCallee && signature.Matches(indirectCallee))
                                 {
-                                    LifeObjectPath[] recipients = effects.SelectMany(e => e.Receivers).Distinct().ToArray();
-                                    if (recipients.Select(p => p.PawnIdentity()).Distinct().Count() == 1)
-                                        AddSite(method, flow, pc, condition, recipients.OrderBy(p => p.Fields.Length).Take(1).ToArray(), values);
+                                    LifeFlowValue ret = InvokeCallee(method, flow, pc, condition, callers, state, deaths, indirectCallee, values);
+                                    if (signature.ReturnType != typeof(void))
+                                    {
+                                        LifeFlowValue pushed = LifePostMortemFlow.ReturnsCorpse(indirectCallee) ? LifePostMortemFlow.CorpseValue : ret;
+                                        mergedReturn = mergedReturn == null ? pushed : LifeFlowValue.Merge(mergedReturn, pushed);
+                                    }
+                                }
+                                else hasUnknown = true;
+                            }
+                            if (hasUnknown)
+                            {
+                                MarkLimited(method);
+                                if (signature.ReturnType != typeof(void))
+                                {
+                                    LifeFlowValue dep = LifeFlowValue.Dependencies(values);
+                                    mergedReturn = mergedReturn == null ? dep : LifeFlowValue.Merge(mergedReturn, dep);
                                 }
                             }
-                            else if (LifePlatformAssemblies.Contains(callee.Module.Assembly))
-                                value = LifeFlowValue.Dependencies(values);
+                            if (signature.ReturnType != typeof(void)) state.Stack.Add(mergedReturn ?? LifeFlowValue.Empty);
+                        }
+                        else if (directCalled is MethodInfo callee)
+                        {
+                            LifeFlowValue value = InvokeCallee(method, flow, pc, condition, callers, state, deaths, callee, values);
                             if (callee.ReturnType != typeof(void)) state.Stack.Add(LifePostMortemFlow.ReturnsCorpse(callee)
                                 ? LifePostMortemFlow.CorpseValue : value);
                         }
-                        else if (op == "newobj") state.Stack.Add(LifeClosureFlow.Construct((ConstructorInfo)called, values, method, pc));
+                        else if (op == "newobj") state.Stack.Add(LifeClosureFlow.Construct((ConstructorInfo)directCalled, values, method, pc));
                     }
                     else if ((op == "isinst" || op == "castclass") && line.operand is Type castType && typeof(Corpse).IsAssignableFrom(castType))
                     {
@@ -303,11 +328,18 @@ namespace LihuatLib.Mechanisms
                     {
                         LifeFlowValue predicate = state.Pop();
                         if (line.opcode.StackBehaviourPop != StackBehaviour.Pop1 && line.opcode.StackBehaviourPop != StackBehaviour.Popi)
-                            predicate = LifeFlowValue.Union(predicate, state.Pop());
+                        {
+                            LifeFlowValue other = state.Pop();
+                            if (!useWorklist) predicate = LifeFlowValue.Union(predicate, other);
+                            else if (!predicate.HasDependencies && !other.HasDependencies) predicate = LifeFlowValue.Empty;
+                            else if (!predicate.HasDependencies) predicate = other.DependencyProjection();
+                            else if (!other.HasDependencies) predicate = predicate.DependencyProjection();
+                            else predicate = LifeFlowValue.Dependencies(new[] { predicate, other });
+                        }
                         if ((predicate.CounterOwners.Length > 0 || predicate.Fields.Count > 0 || predicate.StateFields.Count > 0)
                             && relevance.HasEffects(method)) executionRoots.Add(method);
                         state.Branch(pc, flow.Join[pc], predicate);
-                        foreach (int next in flow.Next[pc]) pending.Push(state.Fork(next));
+                        foreach (int next in flow.Next[pc]) Enqueue(state.Fork(next));
                         break;
                     }
                     else if (line.opcode.FlowControl == FlowControl.Return)
@@ -316,15 +348,26 @@ namespace LihuatLib.Mechanisms
                         break;
                     }
                     else if (line.opcode.FlowControl == FlowControl.Throw) break;
-                    else if (line.opcode.StackBehaviourPush != StackBehaviour.Push0 && (op == "ceq" || op.StartsWith("cgt") || op.StartsWith("clt")
+                    else if (line.opcode.StackBehaviourPush != StackBehaviour.Push0 && (op == "ceq" || op.StartsWith("cgt", StringComparison.Ordinal) || op.StartsWith("clt", StringComparison.Ordinal)
                         || line.opcode.StackBehaviourPop == StackBehaviour.Pop1_pop1 || line.opcode.StackBehaviourPop == StackBehaviour.Popi_popi))
                     {
-                        LifeFlowValue operands = LifeFlowValue.Union(state.Pop(), state.Pop());
-                        state.Stack.Add(new LifeFlowValue(operands.Fields, counterOwners: operands.CounterOwners, stateFields: operands.StateFields));
+                        LifeFlowValue right = state.Pop(), left = state.Pop();
+                        state.Stack.Add(!left.HasDependencies && !right.HasDependencies ? LifeFlowValue.Empty
+                            : !left.HasDependencies ? right.DependencyProjection()
+                            : !right.HasDependencies ? left.DependencyProjection()
+                            : LifeFlowValue.Dependencies(new[] { left, right }));
                     }
                     else if (op == "leave" || op == "leave.s") state.Stack.Clear();
                     else if (!LifeStackEffects.Apply(state, line.opcode)) { MarkUnreadable(method); break; }
-                    state.Position = flow.Next[pc][0];
+                    int nextPc = flow.Next[pc][0];
+                    if (nextPc >= flow.Code.Count) break;
+                    if (useWorklist && flow.Checkpoint[nextPc] >= 0)
+                    {
+                        state.Position = nextPc;
+                        Enqueue(state);
+                        break;
+                    }
+                    state.Position = nextPc;
                 }
             }
             traversal.Pop();
@@ -432,6 +475,138 @@ namespace LihuatLib.Mechanisms
             return false;
         }
 
+        private LifeFlowValue InvokeCallee(MethodInfo method, LifeControlFlow flow, int pc, LifeFlowValue condition,
+            HashSet<MethodInfo> callers, State state, List<LifeDeathEffect> deaths, MethodInfo callee, LifeFlowValue[] values)
+        {
+            if (IsDeath(callee) && values.Length > 0 && !LifePostMortemFlow.IsCorpse(values[0]))
+            {
+                deaths.Add(new LifeDeathEffect(values[0].Paths));
+                if (condition.Fields.Count > 0) Dependencies.Add(new LifeDependency(condition.Fields, values[0].Paths));
+                if (callers.Count == 1) AddSite(method, flow, pc, condition, values[0].Paths, values);
+                return LifeFlowValue.Empty;
+            }
+            if (callee.DeclaringType == typeof(Type) && callee.Name == "GetTypeFromHandle" && values.Length == 1)
+                return values[0];
+            if ((callee.DeclaringType == typeof(Type) && callee.Name == "GetField"
+                || callee.DeclaringType == typeof(AccessTools) && callee.Name == "Field")
+                && values.Length >= 2 && (values[0].Constants.Length > 0 && values[1].Constants.Length > 0
+                    || values[0].ConstantsTruncated || values[1].ConstantsTruncated))
+            {
+                List<object> resolvedFields = null;
+                bool unknown = values[0].HasUnknownConstant || values[1].HasUnknownConstant;
+                bool truncated = values[0].ConstantsTruncated || values[1].ConstantsTruncated;
+                for (int ti = 0; ti < values[0].Constants.Length; ti++)
+                {
+                    if (values[0].Constants[ti] is not Type reflectedType) { unknown = true; continue; }
+                    for (int ni = 0; ni < values[1].Constants.Length; ni++)
+                    {
+                        if (values[1].Constants[ni] is not string fieldName) { unknown = true; continue; }
+                        FieldInfo resolved = reflectedType.GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (resolved != null)
+                        {
+                            resolvedFields ??= new List<object>();
+                            if (!resolvedFields.Contains(resolved))
+                            {
+                                if (resolvedFields.Count >= LifeFlowValue.MaxMergedConstants) { unknown = true; truncated = true; }
+                                else resolvedFields.Add(resolved);
+                            }
+                        }
+                        else unknown = true;
+                    }
+                }
+                return resolvedFields != null || truncated
+                    ? new LifeFlowValue(constants: resolvedFields?.ToArray() ?? Array.Empty<object>(), hasUnknownConstant: unknown, constantsTruncated: truncated)
+                    : LifeFlowValue.Empty;
+            }
+            if (typeof(FieldInfo).IsAssignableFrom(callee.DeclaringType) && callee.Name == "SetValue" && values.Length >= 3)
+            {
+                if (HasReflectedDeadState(values[0], values[2]))
+                {
+                    deaths.Add(new LifeDeathEffect(values[1].Paths));
+                    if (condition.Fields.Count > 0) Dependencies.Add(new LifeDependency(condition.Fields, values[1].Paths));
+                    if (callers.Count == 1) AddSite(method, flow, pc, condition, values[1].Paths, values);
+                    return LifeFlowValue.Empty;
+                }
+                if (values[0].ConstantsTruncated || values[2].ConstantsTruncated)
+                    MarkLimited(method);
+            }
+            if (callee.DeclaringType == typeof(Hediff) && callee.Name == "get_Severity"
+                && values.Length > 0 && values[0].Paths.Any(p => p.Root == null && p.Fields.Length == 0))
+                return new LifeFlowValue(new[] { AccessTools.Field(typeof(Hediff), "severityInt") });
+            if (callee.DeclaringType == typeof(HediffComp) && callee.Name == "get_Pawn" && values.Length > 0)
+                return new LifeFlowValue(paths: values[0].Paths.Select(p => p.Append(AccessTools.Field(typeof(HediffComp), "parent")).Append(AccessTools.Field(typeof(Hediff), "pawn"))));
+            if (callee.DeclaringType == typeof(Thing) && (callee.Name == "get_ThingID" || callee.Name == "GetUniqueLoadID") && values.Length > 0)
+                return new LifeFlowValue(paths: values[0].Paths.Select(p => p.PawnIdentity()));
+            if (DictionaryRead(callee, values, state, out LifeFlowValue indexed)) return indexed;
+            if (typeof(Delegate).IsAssignableFrom(callee.DeclaringType) && callee.Name == "Invoke" && values.Length > 0)
+            {
+                if (values[0].ConstantsTruncated) MarkLimited(method);
+                if (values[0].Constants.Length > 0)
+                {
+                    LifeFlowValue merged = null;
+                    bool matchedDelegate = false;
+                    for (int di = 0; di < values[0].Constants.Length; di++)
+                    {
+                        if (values[0].Constants[di] is not LifeDelegateCall work) continue;
+                        matchedDelegate = true;
+                        LifeFlowValue[] input = work.Method.IsStatic ? values.Skip(1).ToArray()
+                            : new[] { work.Target }.Concat(values.Skip(1)).ToArray();
+                        var effects = new List<LifeDeathEffect>();
+                        var calleeCaptures = !useWorklist || state.Captures != null && PassesClosure(input) ? state.Captures : null;
+                        LifeFlowValue walked = Walk(work.Method, input, condition, callers, effects, calleeCaptures);
+                        deaths.AddRange(effects);
+                        merged = merged == null ? walked : LifeFlowValue.Merge(merged, walked);
+                    }
+                    if (matchedDelegate)
+                    {
+                        if (values[0].HasUnknownConstant && LifePlatformAssemblies.Contains(callee.Module.Assembly))
+                            merged = LifeFlowValue.Merge(merged, LifeFlowValue.Dependencies(values));
+                        return merged;
+                    }
+                }
+            }
+            if (LifeResourceEvidence.IsCustom(callee.DeclaringType) && !callee.ContainsGenericParameters && relevance.Needed(callee))
+            {
+                var calleeCaptures = !useWorklist || state.Captures != null && PassesClosure(values) ? state.Captures : null;
+                bool resultDiscarded = useWorklist && calleeCaptures == null
+                    && !relevance.HasEffects(callee)
+                    && !relevance.HasFunctionPointers(callee)
+                    && pc + 1 < flow.Code.Count
+                    && flow.Code[pc + 1].opcode == OpCodes.Pop
+                    && flow.Checkpoint[pc + 1] < 0
+                    && flow.Code[pc + 1].labels.Count == 0;
+                if (resultDiscarded) return LifeFlowValue.Empty;
+                var effects = new List<LifeDeathEffect>();
+                long incomplete = incompletePaths;
+                LifeFlowValue walked = Walk(callee, values, condition, callers, effects, calleeCaptures);
+                deaths.AddRange(effects);
+                if (callers.Count == 1 && incompletePaths == incomplete && effects.Count > 0 && effects.All(e => e.Receivers.Length == 1))
+                {
+                    LifeObjectPath[] recipients = effects.SelectMany(e => e.Receivers).Distinct().ToArray();
+                    if (recipients.Select(p => p.PawnIdentity()).Distinct().Count() == 1)
+                        AddSite(method, flow, pc, condition, recipients.OrderBy(p => p.Fields.Length).Take(1).ToArray(), values);
+                }
+                return walked;
+            }
+            if (LifePlatformAssemblies.Contains(callee.Module.Assembly))
+                return LifeFlowValue.Dependencies(values);
+            return LifeFlowValue.Empty;
+        }
+
+        private static bool PassesClosure(LifeFlowValue[] values)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                LifeFlowValue value = values[i];
+                for (int c = 0; c < value.Constants.Length; c++)
+                    if (value.Constants[c] is LifeDelegateCall) return true;
+                LifeObjectPath[] paths = value.Paths;
+                for (int j = 0; j < paths.Length; j++)
+                    if (paths[j].Root is LifeClosureAllocation) return true;
+            }
+            return false;
+        }
+
         private static int Index(CodeInstruction line, MethodInfo method)
         {
             string op = line.opcode.Name;
@@ -447,5 +622,18 @@ namespace LihuatLib.Mechanisms
             || method.DeclaringType == typeof(Pawn_HealthTracker) && method.Name == "SetDead";
         private static bool IsDeadState(FieldInfo field, object value) => field?.DeclaringType == typeof(Pawn_HealthTracker)
             && field.Name == "healthState" && value is int state && state == (int)PawnHealthState.Dead;
+        private static bool HasDeadState(FieldInfo field, LifeFlowValue stored)
+        {
+            if (field?.DeclaringType != typeof(Pawn_HealthTracker) || field.Name != "healthState") return false;
+            for (int i = 0; i < stored.Constants.Length; i++)
+                if (stored.Constants[i] is int state && state == (int)PawnHealthState.Dead) return true;
+            return false;
+        }
+        private static bool HasReflectedDeadState(LifeFlowValue fieldValue, LifeFlowValue stored)
+        {
+            for (int fi = 0; fi < fieldValue.Constants.Length; fi++)
+                if (fieldValue.Constants[fi] is FieldInfo field && HasDeadState(field, stored)) return true;
+            return false;
+        }
     }
 }

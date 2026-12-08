@@ -90,7 +90,7 @@ namespace LihuatLib.Mechanisms
             MethodInfo entry = typeof(RuntimeMethodHandle).GetMethod(nameof(RuntimeMethodHandle.GetFunctionPointer), Type.EmptyTypes);
             MethodInfo filter = typeof(InfrastructureMethodProtection).GetMethod(nameof(Published), BindingFlags.NonPublic | BindingFlags.Static);
             NativeIlGuards.Filter(entry, filter);
-            entryTracking = true;
+            NativeIlGuards.OnScopeCommitted(() => entryTracking = true);
         }
 
         private static IntPtr Published(ref RuntimeMethodHandle handle, IntPtr result)

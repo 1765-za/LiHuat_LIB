@@ -13,8 +13,8 @@ namespace LihuatLib.Mechanisms
     internal sealed class LifeLoadingAnalysis
     {
         private sealed record Prepared(LifeLoadingPayload Payload, bool FromCache);
-        private const long MaximumBytes = 32 * 1024 * 1024;
-        private const int MaximumEntries = 32768;
+        private static long MaximumBytes => LibraryMod.UseDualNative ? 96L * 1024 * 1024 : 32L * 1024 * 1024;
+        private static int MaximumEntries => LibraryMod.UseDualNative ? 65536 : 32768;
         private readonly Dictionary<LifeAnalysisKey, Prepared> completed = new();
         private readonly string directory;
         private readonly LifeCacheOwner[] owners;
@@ -49,10 +49,14 @@ namespace LihuatLib.Mechanisms
 
         internal void Start()
         {
+            if (NativePePrescan.Enabled) RuntimeDynamicVerification.AssemblyInvalidated += OnAssemblyInvalidated;
             elapsed.Start();
             callGraphsRunning = true;
             worker = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
+
+        private void OnAssemblyInvalidated(Assembly assembly)
+            => CallGraph.Invalidate(assembly, RuntimeDynamicVerification.AssemblyRevision(assembly));
 
         internal void Stop()
         {
@@ -76,6 +80,7 @@ namespace LihuatLib.Mechanisms
         internal void Release()
         {
             Stop();
+            RuntimeDynamicVerification.AssemblyInvalidated -= OnAssemblyInvalidated;
             lock (completed) { completed.Clear(); completed.TrimExcess(); bytes = 0; }
         }
 
@@ -84,6 +89,8 @@ namespace LihuatLib.Mechanisms
             var snapshots = new LifeAnalysisSnapshots(1024, 8 * 1024 * 1024);
             try
             {
+                if (NativePePrescan.Enabled) RuntimeDynamicVerification.InstallAssemblyWatcher();
+                NativePePrescan.StartForAssemblies(assemblies);
                 var graphWatch = Stopwatch.StartNew();
                 Assembly[] sources = LifeCallGraphPreparation.Sources(assemblies).ToArray();
                 for (int offset = 0; offset < sources.Length && !stopped; offset += LifeCallGraphPreparation.Workers)
@@ -100,7 +107,10 @@ namespace LihuatLib.Mechanisms
                 if (stopped || policy != InfrastructureAssemblies.PolicyKey) return;
 
                 var cache = new LifeAnalysisDiskCache(directory, snapshots, owners);
-                var options = new ParallelOptions { MaxDegreeOfParallelism = LifeCallGraphPreparation.Workers, TaskScheduler = TaskScheduler.Default };
+                int loadingWorkers = LibraryMod.UseDualNative
+                    ? Math.Max(LifeCallGraphPreparation.Workers, Math.Min(4, Math.Max(1, Environment.ProcessorCount / 3)))
+                    : LifeCallGraphPreparation.Workers;
+                var options = new ParallelOptions { MaxDegreeOfParallelism = loadingWorkers, TaskScheduler = TaskScheduler.Default };
                 Parallel.ForEach(assemblies.Distinct(), options, (assembly, loop) =>
                 {
                     if (ShouldStop() || policy != InfrastructureAssemblies.PolicyKey) loop.Stop();
@@ -154,7 +164,7 @@ namespace LihuatLib.Mechanisms
                     }
                 }
                 catch (Exception) { lock (completed) failures++; }
-                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 8)
+                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= (LibraryMod.UseDualNative ? 25 : 8))
                 { Thread.Sleep(1); slice = Stopwatch.GetTimestamp(); }
             }
         }

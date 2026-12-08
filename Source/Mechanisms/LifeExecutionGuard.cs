@@ -23,6 +23,8 @@ namespace LihuatLib.Mechanisms
         private static readonly List<LifeExecutionSite> sites = new List<LifeExecutionSite>();
         private static readonly Dictionary<MethodBase, List<LifeExecutionSite>> byMethod = new Dictionary<MethodBase, List<LifeExecutionSite>>();
         private static readonly HashSet<MethodBase> patched = new HashSet<MethodBase>();
+        private static readonly HashSet<MethodBase> deferredRefresh = new HashSet<MethodBase>();
+        private static bool startupBatchActive;
         private static readonly MethodInfo gate = AccessTools.Method(typeof(LifeExecutionGuard), nameof(Block));
         private static readonly AccessTools.FieldRef<Pawn_HealthTracker, Pawn> healthPawn = AccessTools.FieldRefAccess<Pawn_HealthTracker, Pawn>("pawn");
         public static int InstalledSites => sites.Count(s => s.Installed);
@@ -38,7 +40,11 @@ namespace LihuatLib.Mechanisms
                 byMethod.Remove(method);
             }
             changed |= LifeDeferredGuard.Invalidate(method);
-            if (changed) Refresh(new[] { method });
+            if (changed)
+            {
+                if (startupBatchActive && !patched.Contains(method)) deferredRefresh.Remove(method);
+                else Refresh(new[] { method });
+            }
         }
 
         internal static void Register(IEnumerable<LifeExecutionSite> candidates, object instance = null, Pawn pawn = null)
@@ -80,24 +86,72 @@ namespace LihuatLib.Mechanisms
                         if (site.SameLocation(candidate)) owner.Sites.Remove(site.Id);
         }
 
+        internal static void BeginStartupBatch() => startupBatchActive = true;
+        internal static void FlushStartupBatch()
+        {
+            if (deferredRefresh.Count == 0) return;
+            MethodBase[] batch = deferredRefresh.ToArray();
+            deferredRefresh.Clear();
+            RefreshImmediate(batch);
+        }
+        internal static void EndStartupBatch(bool flush = true)
+        {
+            startupBatchActive = false;
+            if (flush) FlushStartupBatch();
+            else deferredRefresh.Clear();
+        }
+
         internal static void Refresh(IEnumerable<MethodBase> changed)
         {
-            foreach (MethodBase method in changed.Select(MethodIdentity.Declaration).Distinct())
+            if (changed == null) return;
+            if (startupBatchActive)
             {
-                try
+                foreach (MethodBase method in changed)
+                    deferredRefresh.Add(MethodIdentity.Declaration(method));
+                if (deferredRefresh.Count >= 256) FlushStartupBatch();
+                return;
+            }
+            RefreshImmediate(changed);
+        }
+
+        private static void RefreshImmediate(IEnumerable<MethodBase> changed)
+        {
+            MethodBase[] methods = changed.Select(MethodIdentity.Declaration).Distinct().ToArray();
+            if (methods.Length == 0) return;
+            using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+            {
+                for (int i = 0; i < methods.Length; i++)
                 {
-                    if (patched.Contains(method)) NativeDispatcher.Refresh(method);
-                    else NativeDispatcher.Register(method, transpiler: new DispatchMethod(AccessTools.Method(typeof(LifeExecutionGuard), nameof(Transpile))) { priority = int.MaxValue, order = 300 });
-                    patched.Add(method);
+                    MethodBase method = methods[i];
+                    try
+                    {
+                        bool wasPatched = patched.Contains(method);
+                        if (wasPatched) NativeDispatcher.Refresh(method);
+                        else NativeDispatcher.Register(method, transpiler: new DispatchMethod(AccessTools.Method(typeof(LifeExecutionGuard), nameof(Transpile))) { priority = int.MaxValue, order = 300 });
+                        patched.Add(method);
+                        if (NativeIlGuards.InInstallScope)
+                        {
+                            NativeIlGuards.OnDeferredFailure(method, e =>
+                            {
+                                if (!wasPatched) patched.Remove(method);
+                                RejectedMethods++;
+                                if (byMethod.TryGetValue(method, out List<LifeExecutionSite> direct)) foreach (LifeExecutionSite site in direct) site.Installed = false;
+                                List<LifeDeferredSite> deferred = LifeDeferredGuard.For(method);
+                                if (deferred != null) foreach (LifeDeferredSite site in deferred) site.Installed = false;
+                                Log.Warning("[LihuatLib.StarBlood] Counter guard unavailable for " + method.DeclaringType.FullName + "." + method.Name + ": " + e.GetType().Name);
+                            });
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        RejectedMethods++;
+                        if (byMethod.TryGetValue(method, out List<LifeExecutionSite> direct)) foreach (LifeExecutionSite site in direct) site.Installed = false;
+                        List<LifeDeferredSite> deferred = LifeDeferredGuard.For(method);
+                        if (deferred != null) foreach (LifeDeferredSite site in deferred) site.Installed = false;
+                        Log.Warning("[LihuatLib.StarBlood] Counter guard unavailable for " + method.DeclaringType.FullName + "." + method.Name + ": " + e.GetType().Name);
+                    }
                 }
-                catch (Exception e)
-                {
-                    RejectedMethods++;
-                    if (byMethod.TryGetValue(method, out List<LifeExecutionSite> direct)) foreach (LifeExecutionSite site in direct) site.Installed = false;
-                    List<LifeDeferredSite> deferred = LifeDeferredGuard.For(method);
-                    if (deferred != null) foreach (LifeDeferredSite site in deferred) site.Installed = false;
-                    Log.Warning("[LihuatLib.StarBlood] Counter guard unavailable for " + method.DeclaringType.FullName + "." + method.Name + ": " + e.GetType().Name);
-                }
+                scope.Commit();
             }
         }
 

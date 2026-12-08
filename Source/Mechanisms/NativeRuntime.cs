@@ -26,7 +26,7 @@ namespace LihuatLib.Mechanisms
     internal static class NativeRuntime
     {
         internal struct Snapshot { internal uint State, Publications, Sites, Intact; }
-        private sealed class Entry
+        internal sealed class Entry
         {
             internal RuntimeDelegateBody Target;
             internal MethodBody Source;
@@ -34,9 +34,32 @@ namespace LihuatLib.Mechanisms
             internal bool Applied;
             internal MethodBase HarmonyOwner;
         }
+        internal sealed class PendingRegistration
+        {
+            internal MethodBase Method;
+            internal Entry Entry;
+            internal MethodBase HarmonyOwner;
+            internal IntPtr Key;
+            internal IntPtr Precode;
+            internal IntPtr Previous;
+            internal long Expected;
+            internal IntPtr Control;
+            internal bool TrackedInEntries;
+            internal bool TrackedInBoundary;
+            internal bool HarmonyDetached;
+            internal bool BodyReplaced;
+            internal bool AppliedInNative;
+        }
         private static readonly Dictionary<MethodBase, Entry> entries = new Dictionary<MethodBase, Entry>();
         private static volatile bool initialized;
         private static ModuleBuilder publications;
+        private static int replaceBatchCalls, replaceBatchItems, replaceBatchFallbacks;
+        private static string replaceBatchLastError;
+        internal static string FormatReplaceBatchStats() =>
+            "repBatch=" + System.Threading.Volatile.Read(ref replaceBatchCalls)
+            + "(" + System.Threading.Volatile.Read(ref replaceBatchItems) + ")"
+            + " repFallback=" + System.Threading.Volatile.Read(ref replaceBatchFallbacks)
+            + (string.IsNullOrEmpty(replaceBatchLastError) ? "" : " err=" + replaceBatchLastError);
         internal static string Path => NativeEntryBackend.Path;
         internal static string Failure { get; private set; }
         internal static bool Available => initialized;
@@ -79,6 +102,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (entries.ContainsKey(method)) throw new InvalidOperationException("Method body already registered: " + method);
                 MethodBase provider = Integrations.HarmonyPatchOwnership.DetachProvider(method);
+                bool attemptedPublish = false;
                 try
                 {
                     if (!expected.SequenceEqual(RuntimeMethodBodies.Read(method)))
@@ -88,14 +112,14 @@ namespace LihuatLib.Mechanisms
                     else entry.Body = MethodBodyBlob.Create(replacement, entry.Source.MaxStackSize, entry.Source, method);
                     entries.Add(method, entry);
                     RuntimeBodyBoundary.Track(method);
-                    if (destination == null) Publish(method, null);
+                    if (destination == null) { attemptedPublish = true; Publish(method, null); }
                 }
                 catch (Exception failure)
                 {
                     try
                     {
                         if (entries.Remove(method)) RuntimeBodyBoundary.Release(method);
-                        if (provider != null) Integrations.HarmonyPatchOwnership.Restore(method, provider);
+                        if (provider != null || attemptedPublish) Integrations.HarmonyPatchOwnership.Restore(method, provider);
                     }
                     catch (Exception rollback) { throw new AggregateException("Native method registration and rollback failed.", failure, rollback); }
                     throw;
@@ -157,6 +181,279 @@ namespace LihuatLib.Mechanisms
                 try { NativeEntryBackend.Retain(method.MethodHandle.Value, address, expected); }
                 catch (InvalidOperationException error) { throw new InvalidOperationException("Snapshot retention failed for " + method, error); }
             });
+        }
+        internal static void RetainBatch(IReadOnlyList<(MethodInfo Method, IntPtr Address, long Expected)> snapshots)
+        {
+            Exception[] errors = RetainBatchChecked(snapshots);
+            for (int i = 0; i < errors.Length; i++)
+                if (errors[i] != null) throw errors[i];
+        }
+        internal static Exception[] RetainBatchChecked(IReadOnlyList<(MethodInfo Method, IntPtr Address, long Expected)> snapshots)
+        {
+            if (snapshots == null || snapshots.Count == 0) return Array.Empty<Exception>();
+            LibraryCapabilities.RequirePublicationThread();
+            var methods = new MethodInfo[snapshots.Count];
+            var errors = new Exception[snapshots.Count];
+            var activeIndices = new List<int>(snapshots.Count);
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                MethodInfo method = MethodIdentity.Declaration(snapshots[i].Method);
+                methods[i] = method;
+                if (!entries.TryGetValue(method, out Entry entry) || !entry.Applied)
+                {
+                    errors[i] = new InvalidOperationException("Method entry has not been published: " + method);
+                    continue;
+                }
+                activeIndices.Add(i);
+            }
+            if (activeIndices.Count == 0) return errors;
+            var batchItems = new NativeEntryBackend.BatchRetainItem[activeIndices.Count];
+            for (int k = 0; k < activeIndices.Count; k++)
+            {
+                int i = activeIndices[k];
+                batchItems[k] = new NativeEntryBackend.BatchRetainItem
+                {
+                    Key = methods[i].MethodHandle.Value,
+                    Address = snapshots[i].Address,
+                    Expected = snapshots[i].Expected
+                };
+            }
+            ExecutableWriteProtection.Run(() =>
+            {
+                for (int k = 0; k < activeIndices.Count; k++) _ = CoreClrEntryAddress.Code(methods[activeIndices[k]]);
+                NativeEntryBackend.Flush(IntPtr.Zero);
+                NativeEntryBackend.RetainBatch(batchItems, batchItems.Length);
+                for (int k = 0; k < activeIndices.Count; k++)
+                {
+                    if (batchItems[k].Result == 1) continue;
+                    int i = activeIndices[k];
+                    NativeEntryBackend.Snapshot snapshot = NativeEntryBackend.Status(batchItems[k].Key);
+                    errors[i] = new InvalidOperationException("Snapshot retention failed for " + methods[i]
+                        + ": result=" + batchItems[k].Result + " state=" + snapshot.State
+                        + " sites=" + snapshot.Sites + " publications=" + snapshot.Publications
+                        + " address=" + batchItems[k].Address.ToString("X") + " expected=" + batchItems[k].Expected.ToString("X16"));
+                }
+            });
+            return errors;
+        }
+        internal static PendingRegistration PrepareBatchEntry(MethodBase method, byte[] expected, MethodInfo destination)
+        {
+            method = MethodIdentity.Declaration(method);
+            if (!Available && !TryInitialize()) throw new InvalidOperationException(Failure);
+            Validate(method);
+            if (entries.ContainsKey(method)) throw new InvalidOperationException("Method body already registered: " + method);
+            MethodBase provider = Integrations.HarmonyPatchOwnership.DetachProvider(method);
+            var pending = new PendingRegistration
+            {
+                Method = method,
+                HarmonyOwner = provider,
+                HarmonyDetached = provider != null,
+                Key = method.MethodHandle.Value
+            };
+            try
+            {
+                if (!expected.SequenceEqual(RuntimeMethodBodies.Read(method)))
+                    throw new InvalidOperationException("Method identity or metadata body changed: " + method);
+                var entry = new Entry
+                {
+                    Source = method.GetMethodBody(),
+                    HarmonyOwner = provider,
+                    Target = new RuntimeDelegateBody(method, RuntimePublicationModules.For(method, publications))
+                };
+                entry.Target.Publish(destination);
+                entries.Add(method, entry);
+                pending.Entry = entry;
+                pending.TrackedInEntries = true;
+                return pending;
+            }
+            catch (Exception failure)
+            {
+                try { RevertPending(pending); }
+                catch (Exception rollback) { throw new AggregateException("Native batch entry preparation and rollback failed.", failure, rollback); }
+                throw;
+            }
+        }
+        internal static void MarkBatchBoundaryTracked(IReadOnlyList<PendingRegistration> items)
+        {
+            if (items == null || items.Count == 0) return;
+            var methods = new MethodBase[items.Count];
+            for (int i = 0; i < items.Count; i++) methods[i] = items[i].Method;
+            RuntimeBodyBoundary.TrackBatch(methods);
+            for (int i = 0; i < items.Count; i++) items[i].TrackedInBoundary = true;
+        }
+        internal static bool TryReplaceBatchBodies(IReadOnlyList<PendingRegistration> items)
+        {
+            if (items == null || items.Count <= 1 || !RuntimeMethodBodies.BatchReplaceSupported) return false;
+            int count = items.Count;
+            var methods = new MethodBase[count];
+            var bodies = new byte[count][];
+            for (int i = 0; i < count; i++)
+            {
+                methods[i] = items[i].Method;
+                bodies[i] = items[i].Entry.Body ?? items[i].Entry.Target.Body;
+            }
+            try
+            {
+                Integrations.HarmonyPatchOwnership.ReplaceBatch(methods, bodies, out IntPtr[] previous, out long[] expected);
+                for (int i = 0; i < count; i++)
+                {
+                    PendingRegistration p = items[i];
+                    p.BodyReplaced = true;
+                    p.HarmonyDetached = true;
+                    p.Previous = previous[i];
+                    p.Expected = expected[i];
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    PendingRegistration p = items[i];
+                    using var publication = new ClrCompilationScope(p.Method);
+                    p.Control = CoreClrEntryAddress.Code(p.Method);
+                    p.Precode = CoreClrEntryAddress.Precode(p.Method);
+                }
+                System.Threading.Interlocked.Increment(ref replaceBatchCalls);
+                System.Threading.Interlocked.Add(ref replaceBatchItems, count);
+                return true;
+            }
+            catch (Exception error)
+            {
+                System.Threading.Interlocked.Increment(ref replaceBatchFallbacks);
+                replaceBatchLastError = error.GetType().Name + ":" + error.Message;
+                for (int i = 0; i < count; i++)
+                {
+                    if (items[i].BodyReplaced)
+                    {
+                        try
+                        {
+                            RuntimeMethodBodies.Revert(items[i].Method);
+                            items[i].BodyReplaced = false;
+                        }
+                        catch (Exception revertError)
+                        {
+                            throw new AggregateException("Batch method body handoff and revert failed for " + items[i].Method, error, revertError);
+                        }
+                    }
+                }
+                return false;
+            }
+        }
+        internal static void ReplaceBatchBody(PendingRegistration pending)
+        {
+            using var publication = new ClrCompilationScope(pending.Method);
+            Integrations.HarmonyPatchOwnership.Replace(pending.Method, pending.Entry.Body ?? pending.Entry.Target.Body,
+                out IntPtr previous, out long expected);
+            pending.BodyReplaced = true;
+            pending.HarmonyDetached = true;
+            pending.Previous = previous;
+            pending.Expected = expected;
+            pending.Control = CoreClrEntryAddress.Code(pending.Method);
+            pending.Precode = CoreClrEntryAddress.Precode(pending.Method);
+        }
+        internal static int[] CommitBatchRegister(IReadOnlyList<PendingRegistration> items)
+        {
+            if (items == null || items.Count == 0) return Array.Empty<int>();
+            var nativeItems = new NativeEntryBackend.BatchRegisterItem[items.Count];
+            for (int i = 0; i < items.Count; i++)
+            {
+                PendingRegistration p = items[i];
+                nativeItems[i] = new NativeEntryBackend.BatchRegisterItem
+                {
+                    Key = p.Key,
+                    Precode = p.Precode,
+                    Previous = p.Previous,
+                    Expected = p.Expected,
+                    Control = p.Control
+                };
+            }
+            NativeEntryBackend.RegisterBatch(nativeItems, nativeItems.Length);
+            var results = new int[items.Count];
+            // Pass 1: record all native registrations before any retry that could throw.
+            for (int i = 0; i < items.Count; i++)
+            {
+                PendingRegistration p = items[i];
+                int code = nativeItems[i].Result;
+                results[i] = code;
+                if (code == 1)
+                {
+                    p.Entry.Applied = true;
+                    p.AppliedInNative = true;
+                }
+            }
+            // Pass 2: retry entries rejected with -2 using a refreshed control entry address.
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (results[i] != -2) continue;
+                PendingRegistration p = items[i];
+                try
+                {
+                    IntPtr freshControl = CoreClrEntryAddress.Code(p.Method);
+                    if (freshControl != IntPtr.Zero && freshControl != p.Control && freshControl != p.Previous)
+                    {
+                        NativeEntryBackend.Register(p.Key, p.Precode, p.Previous, p.Expected, freshControl);
+                        p.Control = freshControl;
+                        p.Entry.Applied = true;
+                        p.AppliedInNative = true;
+                        results[i] = 1;
+                    }
+                }
+                catch { results[i] = -2; }
+            }
+            return results;
+        }
+        internal static void RevertPending(PendingRegistration pending)
+        {
+            if (pending == null) return;
+            bool restoreHarmony = pending.BodyReplaced || pending.HarmonyDetached || pending.HarmonyOwner != null;
+            List<Exception> errors = null;
+            void Record(Exception error) => (errors ??= new List<Exception>()).Add(error);
+            if (pending.AppliedInNative)
+            {
+                try
+                {
+                    if (NativeEntryBackend.Remove(pending.Key) || NativeEntryBackend.Status(pending.Key).State == 0)
+                    {
+                        pending.AppliedInNative = false;
+                        if (pending.Entry != null) pending.Entry.Applied = false;
+                    }
+                    else Record(new InvalidOperationException("Native entry rollback failed: " + pending.Method));
+                }
+                catch (Exception error) { Record(error); }
+            }
+            if (!pending.AppliedInNative && pending.BodyReplaced)
+            {
+                try
+                {
+                    RuntimeMethodBodies.Revert(pending.Method);
+                    pending.BodyReplaced = false;
+                }
+                catch (Exception error) { Record(error); }
+            }
+            if (!pending.AppliedInNative && !pending.BodyReplaced && pending.TrackedInEntries)
+            {
+                entries.Remove(pending.Method);
+                pending.TrackedInEntries = false;
+            }
+            if (!pending.AppliedInNative && !pending.BodyReplaced && pending.TrackedInBoundary)
+            {
+                try
+                {
+                    RuntimeBodyBoundary.Release(pending.Method);
+                    pending.TrackedInBoundary = false;
+                }
+                catch (Exception error) { Record(error); }
+            }
+            if (restoreHarmony && !pending.AppliedInNative && !pending.BodyReplaced)
+            {
+                MethodBase owner = pending.HarmonyOwner;
+                pending.HarmonyOwner = null;
+                pending.HarmonyDetached = false;
+                try { Integrations.HarmonyPatchOwnership.Restore(pending.Method, owner); }
+                catch (Exception error) { Record(error); }
+            }
+            if (errors != null)
+            {
+                if (errors.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
+                throw new AggregateException("Native pending registration rollback failed for " + pending.Method, errors);
+            }
         }
         private static void Apply(MethodBase method, Entry entry, bool replaceBody = false)
         {

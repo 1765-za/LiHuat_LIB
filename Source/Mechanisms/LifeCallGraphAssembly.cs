@@ -9,6 +9,7 @@ namespace LihuatLib.Mechanisms
         internal readonly Assembly Assembly;
         internal readonly bool Limited;
         internal readonly bool BudgetLimited;
+        internal readonly long Revision;
         internal readonly int IndirectCalls, Edges;
         private readonly Dictionary<MethodInfo, int> identifiers;
         private readonly MethodInfo[] methods;
@@ -16,10 +17,11 @@ namespace LihuatLib.Mechanisms
         private readonly byte[] kinds, incomingKinds;
         internal int MethodCount => outgoingOffsets.Length - 1;
 
-        internal LifeCallGraphAssembly(Assembly assembly, Dictionary<MethodInfo, LifeCallEdge[]> outgoing, bool limited, int indirectCalls, bool budgetLimited = false)
+        internal LifeCallGraphAssembly(Assembly assembly, Dictionary<MethodInfo, LifeCallEdge[]> outgoing, bool limited,
+            int indirectCalls, bool budgetLimited = false, long revision = 0)
         {
             Assembly = assembly; Limited = limited; IndirectCalls = indirectCalls;
-            BudgetLimited = budgetLimited;
+            BudgetLimited = budgetLimited; Revision = revision;
             identifiers = new Dictionary<MethodInfo, int>(outgoing.Count);
             var members = new List<MethodInfo>(outgoing.Count);
             int Identifier(MethodInfo method)

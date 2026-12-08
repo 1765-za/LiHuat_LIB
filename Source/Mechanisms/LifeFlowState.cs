@@ -21,7 +21,7 @@ namespace LihuatLib.Mechanisms
         private LifeFlowValue inherited;
         public LifeFlowState Fork(int position) => new LifeFlowState { Position = position, Stack = new List<LifeFlowValue>(Stack),
             Locals = new Dictionary<int, LifeFlowValue>(Locals), Captures = LifeClosureFlow.Copy(Captures),
-            Guards = new List<Guard>(Guards), condition = condition, inherited = inherited };
+            Guards = Guards.Count == 0 ? new List<Guard>() : new List<Guard>(Guards), condition = condition, inherited = inherited };
         internal void EndGuards(int position)
         {
             for (int i = Guards.Count - 1; i >= 0; i--)
@@ -29,7 +29,13 @@ namespace LihuatLib.Mechanisms
         }
         internal void Branch(int start, int end, LifeFlowValue value)
         {
-            for (int i = Guards.Count - 1; i >= 0; i--) if (Guards[i].Start == start) Guards.RemoveAt(i);
+            for (int i = Guards.Count - 1; i >= 0; i--)
+                if (Guards[i].Start == start) { Guards.RemoveAt(i); condition = null; }
+            if (LibraryMod.UseDualNative)
+            {
+                if (!value.HasDependencies) return;
+                value = value.DependencyProjection();
+            }
             Guards.Add(new Guard { Start = start, End = end, Condition = value });
             condition = null;
         }
@@ -39,7 +45,10 @@ namespace LihuatLib.Mechanisms
             if (condition == null || !ReferenceEquals(inherited, parent))
             {
                 inherited = parent;
-                condition = LifeFlowValue.Dependencies(Guards.Select(g => g.Condition).Concat(new[] { parent }));
+                var all = new LifeFlowValue[Guards.Count + 1];
+                for (int i = 0; i < Guards.Count; i++) all[i] = Guards[i].Condition;
+                all[Guards.Count] = parent;
+                condition = LifeFlowValue.Dependencies(all);
             }
             return condition;
         }

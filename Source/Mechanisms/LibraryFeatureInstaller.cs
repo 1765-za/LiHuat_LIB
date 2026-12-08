@@ -8,9 +8,25 @@ namespace LihuatLib.Mechanisms
         internal static void Install()
         {
             if (!LibraryCapabilities.Has(LibraryCapability.IlDispatch)) return;
+            InstallCore();
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                InstallFeatures();
+                scope.Commit();
+            }
+        }
+
+        internal static void InstallCore()
+        {
+            if (!LibraryCapabilities.Has(LibraryCapability.IlDispatch)) return;
             RuntimeProtectionBootstrap.Install();
             FieldWriteProtection.Install();
             LifeRetirementGuard.DiscoverFieldGuards();
+        }
+
+        internal static void InstallFeatures()
+        {
+            if (!LibraryCapabilities.Has(LibraryCapability.IlDispatch)) return;
             if (LibraryCapabilities.Has(LibraryCapability.StarPaths)) Integrations.StarPathHitBoundary.Install();
             if (!LibraryCapabilities.Has(LibraryCapability.Lifecycle)) return;
             Integrations.HarmonyWorkflowCalls.Install();

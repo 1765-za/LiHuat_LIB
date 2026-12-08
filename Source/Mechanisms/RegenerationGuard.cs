@@ -19,6 +19,7 @@ namespace LihuatLib.Mechanisms
         }
         private static readonly HashSet<Assembly> examined = new HashSet<Assembly>();
         private static readonly Queue<Entry> pending = new Queue<Entry>();
+        private static readonly List<(Entry Entry, LifeAnalysisResult Result)> deferredApplies = new();
         private static readonly HashSet<MethodInfo> queued = new HashSet<MethodInfo>();
         private static readonly Dictionary<MethodInfo, Entry> candidates = new Dictionary<MethodInfo, Entry>();
         private static readonly Dictionary<MethodInfo, int> installed = new Dictionary<MethodInfo, int>();
@@ -40,11 +41,11 @@ namespace LihuatLib.Mechanisms
             {
                 if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly)
                     || assembly == typeof(Pawn).Assembly || !examined.Add(assembly)) continue;
-                Type[] types = LifeDiscoveryMetadata.Types(assembly);
+                Type[] types = StartupMetadataIndex.Types(assembly);
                 foreach (Type type in types)
                 {
                     if (type == null || type.IsGenericType || type.IsValueType || !LifeResourceEvidence.IsCustom(type)) continue;
-                    foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    foreach (MethodInfo method in StartupMetadataIndex.DeclaredMethods(type))
                     {
                         if (PatchProvenance.IsReplacement(method)) continue;
                         if (LifeIlReader.HasMetadataBody(method)) SerializedPawnReconstruction.Discover(method);
@@ -69,12 +70,77 @@ namespace LihuatLib.Mechanisms
             || type.IsEnum || type == typeof(bool) || type == typeof(byte) || type == typeof(sbyte)
             || type == typeof(short) || type == typeof(ushort) || type == typeof(int) || type == typeof(uint)
             || type == typeof(long) || type == typeof(ulong);
+        internal static void RequestAllPending()
+        {
+            int count = pending.Count;
+            for (int i = 0; i < count; i++)
+            {
+                Entry entry = pending.Dequeue();
+                var key = new LifeAnalysisKey(LifeAnalysisKind.Regeneration, entry.Method);
+                if (LifeAnalysisCoordinator.Shared.Find(key) == null) LifeAnalysisCoordinator.Shared.Request(key);
+                pending.Enqueue(entry);
+            }
+        }
+        internal static int DrainReady(bool deferInstall = false)
+        {
+            int count = pending.Count;
+            if (count == 0) return 0;
+            int drained = 0;
+            for (int i = 0; i < count; i++)
+            {
+                Entry entry = pending.Dequeue();
+                var key = new LifeAnalysisKey(LifeAnalysisKind.Regeneration, entry.Method);
+                LifeAnalysisResult result = LifeAnalysisCoordinator.Shared.Find(key);
+                if (result == null) { pending.Enqueue(entry); continue; }
+                if (deferInstall && RequiresDeferredInstall(entry, result))
+                {
+                    queued.Remove(entry.Method);
+                    deferredApplies.Add((entry, result));
+                    if (deferredApplies.Count >= 256) FlushDeferredInstalls();
+                }
+                else ApplyResult(entry, result);
+                drained++;
+            }
+            return drained;
+        }
+        private static bool RequiresDeferredInstall(Entry entry, LifeAnalysisResult result)
+        {
+            bool checkMap = entry.Factory != null && entry.Factory.Proven(entry.Method, (RegenerationEvidence)result.Regeneration);
+            bool trackSource = entry.Source != null
+                && RegenerationAnalysis.Proven((RegenerationEvidence)result.Regeneration, entry.Source.Snapshot, entry.Source.RecordedIdentity);
+            return checkMap || trackSource;
+        }
+        internal static void FlushDeferredInstalls()
+        {
+            if (deferredApplies.Count == 0) return;
+            var batch = deferredApplies.ToArray();
+            deferredApplies.Clear();
+            var latest = new Dictionary<MethodInfo, int>(batch.Length);
+            for (int i = 0; i < batch.Length; i++) latest[batch[i].Entry.Method] = i;
+            using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+            {
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    MethodInfo method = batch[i].Entry.Method;
+                    if (latest[method] != i || queued.Contains(method)) continue;
+                    LifeAnalysisResult current = LifeAnalysisCoordinator.Shared.Find(new LifeAnalysisKey(LifeAnalysisKind.Regeneration, method));
+                    if (!ReferenceEquals(current, batch[i].Result)) continue;
+                    ApplyResult(batch[i].Entry, batch[i].Result);
+                }
+                scope.Commit();
+            }
+        }
+        internal static void ClearDeferredInstalls() => deferredApplies.Clear();
         internal static void AnalyzeNext()
         {
             Entry entry = pending.Dequeue();
             var key = new LifeAnalysisKey(LifeAnalysisKind.Regeneration, entry.Method);
             LifeAnalysisResult result = LifeAnalysisCoordinator.Shared.Find(key);
             if (result == null) { LifeAnalysisCoordinator.Shared.Request(key); pending.Enqueue(entry); return; }
+            ApplyResult(entry, result);
+        }
+        private static void ApplyResult(Entry entry, LifeAnalysisResult result)
+        {
             queued.Remove(entry.Method);
             Unreadable += result.Unreadable;
             entry.Kind = ((RegenerationEvidence)result.Regeneration & RegenerationEvidence.Generation) != 0
@@ -96,6 +162,16 @@ namespace LihuatLib.Mechanisms
                 NativeIlGuards.RegisterTransform(entry.Method, "lihuat.lib.regeneration", 1500,
                     body => RegenerationEmitter.Wrap(entry.Method, body, id, entry.Source?.Argument ?? -1, entry.Factory?.Argument ?? -1));
                 installed.Add(entry.Method, id);
+                if (NativeIlGuards.InInstallScope)
+                {
+                    NativeIlGuards.OnDeferredFailure(entry.Method, e =>
+                    {
+                        entry.Active = false;
+                        installed.Remove(entry.Method);
+                        Rejected++;
+                        Log.Warning("[LihuatLib.Regeneration] Admission was not installed for " + entry.Method + ": " + e.GetType().Name);
+                    });
+                }
             }
             catch (Exception e) { entry.Active = false; Rejected++; Log.Warning("[LihuatLib.Regeneration] Admission was not installed for " + entry.Method + ": " + e.GetType().Name); }
         }
@@ -110,7 +186,11 @@ namespace LihuatLib.Mechanisms
             if (pending.Count == 0 || !pendingChanged && lastPublication == LifeAnalysisCoordinator.Shared.Published) return;
             pendingChanged = false; lastPublication = LifeAnalysisCoordinator.Shared.Published;
             int count = pending.Count;
-            for (int i = 0; i < count; i++) AnalyzeNext();
+            using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+            {
+                for (int i = 0; i < count; i++) AnalyzeNext();
+                scope.Commit();
+            }
         }
         internal static bool Begin(int id, object value, Map map, out RegenerationFlow.Scope scope)
         {

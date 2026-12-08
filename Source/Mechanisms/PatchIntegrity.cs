@@ -25,6 +25,7 @@ namespace LihuatLib.Mechanisms
         public static long RejectedDetours { get; private set; }
         public static IEnumerable<string> Events => events.ToArray();
         private static bool installed;
+        internal static bool Installed => installed;
         internal static event Action<MethodBase> WrapperCommitted;
         internal static event Action<MethodBase, PatchInfo> WrapperPreparing;
         public static void Install()
@@ -47,10 +48,14 @@ namespace LihuatLib.Mechanisms
             DynamicMethod republish = IndependentIl.Guard(rebuild, IndependentIl.Clone(rebuild),
                 AccessTools.Method(typeof(HarmonyPatchOwnership), nameof(HarmonyPatchOwnership.AllowRebuild)), new[] { 0 });
             NativeIlGuards.InstallControls(new[] { update, reverse, detour, rebuild }, new[] { registration, reverseCopy, direct, republish });
-            Integrations.HarmonySourceBody.Install();
-            if (Configuration.HighMechanismPolicy.NativeProtection) HarmonyPatchAuthority.Install();
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                Integrations.HarmonySourceBody.Install();
+                if (Configuration.HighMechanismPolicy.NativeProtection) HarmonyPatchAuthority.Install();
+                InfrastructureMethodProtection.InstallEntryBoundary();
+                scope.Commit();
+            }
             installed = true;
-            InfrastructureMethodProtection.InstallEntryBoundary();
             foreach (MethodBase original in Harmony.GetAllPatchedMethods().ToArray())
             {
                 HarmonyLib.Patches info = Harmony.GetPatchInfo(original);

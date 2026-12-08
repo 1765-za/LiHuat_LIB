@@ -14,13 +14,20 @@ namespace LihuatLib.StarBlood
 {
     public static class LifeAnalysisPreparation
     {
+        private static long StartupFrameBudgetMs => LibraryMod.UseDualNative ? 40 : 12;
         private static readonly HashSet<ThingDef> races = new HashSet<ThingDef>();
         private static bool ready;
         private static LifeLoadingAnalysis loading;
-        public static bool Ready => !LibraryCapabilities.NeedsAnalysis || ready;
+        private static double typesMs, countersMs, lifecycleMs, regenMs, publishMs, maintainMs;
+        public static bool Ready => !NativeIlGuards.RollbackCorrupted && (!LibraryCapabilities.NeedsAnalysis || ready);
         public static double ElapsedMilliseconds { get; private set; }
         private static string CacheDirectory => Path.Combine(GenFilePaths.ConfigFolderPath, "LihuatLib",
-            LibraryMod.ActiveScanner == AnalysisScanner.Lab ? "StarBloodAnalysisLab" : "StarBloodAnalysis");
+            LibraryMod.ActiveScanner switch
+            {
+                AnalysisScanner.Lab => "StarBloodAnalysisLab",
+                AnalysisScanner.Native => "StarBloodAnalysisNative",
+                _ => "StarBloodAnalysis"
+            });
 
         internal static void BeginLoading()
         {
@@ -40,38 +47,99 @@ namespace LihuatLib.StarBlood
             if (race != null) races.Add(race);
         }
 
-        internal static IEnumerable Prepare(PreparationProgress progress)
+        internal static IEnumerable Prepare(PreparationProgress progress, Func<IEnumerable> afterCallGraph = null)
         {
             if (!LibraryCapabilities.NeedsAnalysis) yield break;
             var watch = Stopwatch.StartNew();
+            typesMs = countersMs = lifecycleMs = regenMs = publishMs = maintainMs = 0;
             loading?.Stop();
+            if (NativePePrescan.Enabled)
+                RuntimeDynamicVerification.VerifyAtStartup(LoadedModManager.RunningModsListForReading.SelectMany(mod => mod.assemblies.loadedAssemblies));
             LifeAnalysisCoordinator.Initialize(CacheDirectory,
                 LifeCacheOwner.FromMods(LoadedModManager.RunningModsListForReading), loading);
             if (LifeCallGraphPreparation.Enabled)
                 foreach (object step in LifeCallGraphPreparation.Prepare(progress, loading)) yield return step;
-            if (LibraryCapabilities.Has(LibraryCapability.StarBlood))
-                foreach (object step in PrepareStarBlood(progress)) yield return step;
-            if (LibraryCapabilities.Has(LibraryCapability.Regeneration))
+            if (afterCallGraph != null)
             {
-                progress.Next("Lihuat_PreparationRegeneration");
-                RegenerationGuard.Discover();
-                RegenerationFactoryGuard.Discover();
-                int total = RegenerationGuard.Pending;
-                progress.Report(0, total);
-                while (RegenerationGuard.Pending > 0)
-                {
-                    RegenerationGuard.AnalyzeNext(); LifeAnalysisCoordinator.Shared.Pump(true);
-                    progress.Report(total - RegenerationGuard.Pending, total); yield return null;
-                }
+                watch.Stop();
+                foreach (object step in afterCallGraph()) yield return step;
+                watch.Start();
             }
-            progress.Next("Lihuat_PreparationPublish");
-            int published = LifeAnalysisCoordinator.Shared.Published + LifeAnalysisDiagnostics.CacheWrites;
-            progress.Report(0, LifeAnalysisCoordinator.Shared.Pending);
-            while (LifeAnalysisCoordinator.Shared.Pending > 0)
+            bool completedNormally = false;
+            bool batch = LibraryMod.UseDualNative;
+            if (batch) LifeExecutionGuard.BeginStartupBatch();
+            try
             {
-                LifeAnalysisCoordinator.Shared.Pump(true);
-                int completed = LifeAnalysisCoordinator.Shared.Published + LifeAnalysisDiagnostics.CacheWrites - published;
-                progress.Report(completed, completed + LifeAnalysisCoordinator.Shared.Pending); yield return null;
+                if (LibraryCapabilities.Has(LibraryCapability.StarBlood))
+                    foreach (object step in PrepareStarBlood(progress)) yield return step;
+                if (LibraryCapabilities.Has(LibraryCapability.Regeneration))
+                {
+                    var regenWatch = Stopwatch.StartNew();
+                    progress.Next("Lihuat_PreparationRegeneration");
+                    using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+                    {
+                        RegenerationGuard.Discover();
+                        RegenerationFactoryGuard.Discover();
+                        scope.Commit();
+                    }
+                    RegenerationGuard.RequestAllPending();
+                    int total = RegenerationGuard.Pending;
+                    progress.Report(0, total);
+                    while (RegenerationGuard.Pending > 0)
+                    {
+                        var slice = Stopwatch.StartNew();
+                        while (RegenerationGuard.Pending > 0 && slice.ElapsedMilliseconds < StartupFrameBudgetMs)
+                        {
+                            int publishedBefore = LifeAnalysisCoordinator.Shared.Published;
+                            LifeAnalysisCoordinator.Shared.Pump(true);
+                            int drained = RegenerationGuard.DrainReady(deferInstall: batch);
+                            if (drained == 0 && LifeAnalysisCoordinator.Shared.Published == publishedBefore)
+                            {
+                                int remaining = (int)(StartupFrameBudgetMs - slice.ElapsedMilliseconds);
+                                if (remaining <= 0 || !LifeAnalysisCoordinator.Shared.WaitForWorker(remaining)) break;
+                            }
+                        }
+                        progress.Report(total - RegenerationGuard.Pending, total);
+                        if (RegenerationGuard.Pending > 0) yield return null;
+                    }
+                    RegenerationGuard.FlushDeferredInstalls();
+                    LifeExecutionGuard.FlushStartupBatch();
+                    regenMs = regenWatch.Elapsed.TotalMilliseconds;
+                }
+                var publishWatch = Stopwatch.StartNew();
+                progress.Next("Lihuat_PreparationPublish");
+                int published = LifeAnalysisCoordinator.Shared.Published + LifeAnalysisDiagnostics.CacheWrites;
+                progress.Report(0, LifeAnalysisCoordinator.Shared.Pending);
+                while (LifeAnalysisCoordinator.Shared.Pending > 0)
+                {
+                    var slice = Stopwatch.StartNew();
+                    while (LifeAnalysisCoordinator.Shared.Pending > 0 && slice.ElapsedMilliseconds < StartupFrameBudgetMs)
+                    {
+                        int before = LifeAnalysisCoordinator.Shared.Published + LifeAnalysisDiagnostics.CacheWrites;
+                        LifeAnalysisCoordinator.Shared.Pump(true);
+                        int after = LifeAnalysisCoordinator.Shared.Published + LifeAnalysisDiagnostics.CacheWrites;
+                        if (after == before)
+                        {
+                            int remaining = (int)(StartupFrameBudgetMs - slice.ElapsedMilliseconds);
+                            if (remaining <= 0 || !LifeAnalysisCoordinator.Shared.WaitForWorker(remaining)) break;
+                        }
+                    }
+                    int completed = LifeAnalysisCoordinator.Shared.Published + LifeAnalysisDiagnostics.CacheWrites - published;
+                    progress.Report(completed, completed + LifeAnalysisCoordinator.Shared.Pending);
+                    if (LifeAnalysisCoordinator.Shared.Pending > 0) yield return null;
+                }
+                LifeExecutionGuard.EndStartupBatch(flush: true);
+                publishMs = publishWatch.Elapsed.TotalMilliseconds;
+                completedNormally = true;
+            }
+            finally
+            {
+                if (!completedNormally)
+                {
+                    LifeExecutionGuard.EndStartupBatch(flush: false);
+                    LifeRetirementGuard.ClearDeferredInstalls();
+                    RegenerationGuard.ClearDeferredInstalls();
+                }
             }
             LifeAnalysisCoordinator.Shared.ReleaseSnapshots();
             if (loading != null)
@@ -81,10 +149,18 @@ namespace LihuatLib.StarBlood
                 loading = null;
             }
             LifeAnalysisCoordinator.Shared.FinishLoading();
+            if (NativePePrescan.Enabled)
+                Log.Message("[LihuatLib.Analysis] Native PE prescan & dynamic verification: " + RuntimeDynamicVerification.FormatSummary());
+            NativePePrescan.Release();
+            StartupMetadataIndex.Clear();
+            var maintainWatch = Stopwatch.StartNew();
             LifeAnalysisDiskCache cache = LifeAnalysisCoordinator.Shared.Cache;
             var maintenance = cache.MaintainAsync();
             while (!maintenance.IsCompleted) yield return null;
             maintenance.GetAwaiter().GetResult();
+            maintainMs = maintainWatch.Elapsed.TotalMilliseconds;
+            if (NativeIlGuards.RollbackCorrupted)
+                throw new InvalidOperationException("Startup analysis cannot report ready after an unconfirmed native rollback: " + NativeIlGuards.LastFailure, NativeIlGuards.RollbackException);
             watch.Stop(); ElapsedMilliseconds = watch.Elapsed.TotalMilliseconds; ready = true;
             Log.Message("[LihuatLib.Analysis] Startup analysis complete: capabilities=" + LibraryCapabilities.Enabled
                 + " types=" + LifeResourceEvidence.PreparedTypes
@@ -92,7 +168,11 @@ namespace LihuatLib.StarBlood
                 + " availability=" + LifeAvailabilityGuard.Installed
                 + " regeneration=" + RegenerationGuard.Installed
                 + " preparation=" + RegenerationSupplyGuard.Installed
-                + " milliseconds=" + ElapsedMilliseconds.ToString("F1") + " analyzed=" + LifeAnalysisDiagnostics.Analyzed
+                + " milliseconds=" + ElapsedMilliseconds.ToString("F1")
+                + " stages=types:" + typesMs.ToString("F1") + ",counters:" + countersMs.ToString("F1")
+                + ",lifecycle:" + lifecycleMs.ToString("F1") + ",regen:" + regenMs.ToString("F1")
+                + ",publish:" + publishMs.ToString("F1") + ",maintain:" + maintainMs.ToString("F1")
+                + " analyzed=" + LifeAnalysisDiagnostics.Analyzed
                 + " cacheHits=" + LifeAnalysisDiagnostics.CacheHits + " cacheInvalid=" + LifeAnalysisDiagnostics.CacheInvalid
                 + " cacheOnly=" + StarBloodScanPolicy.CacheOnly + " skipped=" + LifeAnalysisDiagnostics.CacheOnlySkipped
                 + " workers=" + LifeAnalysisDiagnostics.PeakWorkers
@@ -107,6 +187,7 @@ namespace LihuatLib.StarBlood
 
         private static IEnumerable PrepareStarBlood(PreparationProgress progress)
         {
+            var stageWatch = Stopwatch.StartNew();
             progress.Next("Lihuat_PreparationTypes");
             var types = new HashSet<Type>();
             foreach (ThingDef race in races)
@@ -119,18 +200,13 @@ namespace LihuatLib.StarBlood
             foreach (Type type in typeof(Hediff).AllSubclassesNonAbstract()) AddType(type, types);
             foreach (Type type in typeof(HediffComp).AllSubclassesNonAbstract()) AddType(type, types);
             LifeAnalysisCoordinator coordinator = LifeAnalysisCoordinator.Shared;
-            int batchSize = coordinator.StartupRequestBatchSize;
-            int completed = 0;
             progress.Report(0, types.Count);
-            foreach (Type type in types)
-            {
-                LifeResourceEvidence.PrepareType(type);
-                completed++;
-                if (completed % batchSize != 0 && completed != types.Count) continue;
-                coordinator.Pump(true);
-                progress.Report(completed, types.Count);
-                yield return null;
-            }
+            foreach (Type type in types) LifeResourceEvidence.PrepareType(type);
+            coordinator.Pump(true);
+            progress.Report(types.Count, types.Count);
+            typesMs = stageWatch.Elapsed.TotalMilliseconds;
+            yield return null;
+            stageWatch.Restart();
             var counters = new LifeCounterWatch(new LifeResourceEvidence(), () => 0);
             progress.Next("Lihuat_PreparationCounters");
             counters.DiscoverLoadedTypes();
@@ -138,19 +214,51 @@ namespace LihuatLib.StarBlood
             progress.Report(0, total);
             while (counters.Pending > 0)
             {
-                counters.AnalyzeNext(); LifeAnalysisCoordinator.Shared.Pump(true);
-                progress.Report(total - counters.Pending, total); yield return null;
+                var slice = Stopwatch.StartNew();
+                while (counters.Pending > 0 && slice.ElapsedMilliseconds < StartupFrameBudgetMs)
+                {
+                    int publishedBefore = coordinator.Published;
+                    int drained = counters.DrainReady();
+                    coordinator.Pump(true);
+                    if (drained == 0 && coordinator.Published == publishedBefore)
+                    {
+                        int remaining = (int)(StartupFrameBudgetMs - slice.ElapsedMilliseconds);
+                        if (remaining <= 0 || !coordinator.WaitForWorker(remaining)) break;
+                    }
+                }
+                total = Math.Max(total, counters.Analyzed + counters.Pending);
+                progress.Report(counters.Analyzed, total);
+                if (counters.Pending > 0) yield return null;
             }
+            LifeExecutionGuard.FlushStartupBatch();
+            countersMs = stageWatch.Elapsed.TotalMilliseconds;
+            stageWatch.Restart();
             progress.Next("Lihuat_PreparationLifecycle");
             LifeRetirementGuard.Discover();
             LifeAvailabilityGuard.Discover();
+            LifeRetirementGuard.RequestAllPending();
             total = LifeRetirementGuard.Pending;
             progress.Report(0, total);
             while (LifeRetirementGuard.Pending > 0)
             {
-                LifeRetirementGuard.AnalyzeNext(); LifeAnalysisCoordinator.Shared.Pump(true);
-                progress.Report(total - LifeRetirementGuard.Pending, total); yield return null;
+                var slice = Stopwatch.StartNew();
+                while (LifeRetirementGuard.Pending > 0 && slice.ElapsedMilliseconds < StartupFrameBudgetMs)
+                {
+                    int publishedBefore = coordinator.Published;
+                    coordinator.Pump(true);
+                    int drained = LifeRetirementGuard.DrainReady(deferInstall: LibraryMod.UseDualNative);
+                    if (drained == 0 && coordinator.Published == publishedBefore)
+                    {
+                        int remaining = (int)(StartupFrameBudgetMs - slice.ElapsedMilliseconds);
+                        if (remaining <= 0 || !coordinator.WaitForWorker(remaining)) break;
+                    }
+                }
+                progress.Report(total - LifeRetirementGuard.Pending, total);
+                if (LifeRetirementGuard.Pending > 0) yield return null;
             }
+            LifeRetirementGuard.FlushDeferredInstalls();
+            LifeExecutionGuard.FlushStartupBatch();
+            lifecycleMs = stageWatch.Elapsed.TotalMilliseconds;
         }
 
         private static void AddType(Type type, HashSet<Type> types)

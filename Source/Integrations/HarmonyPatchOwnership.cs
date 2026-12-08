@@ -109,6 +109,75 @@ namespace LihuatLib.Integrations
             }
         }
 
+        internal static void ReplaceBatch(MethodBase[] methods, byte[][] bodies, out IntPtr[] previous, out long[] expected)
+        {
+            int count = methods.Length;
+            previous = new IntPtr[count];
+            expected = new long[count];
+            var handles = new RuntimeMethodHandle[count];
+            var lengths = new int[count];
+            int totalBytes = 0;
+            for (int i = 0; i < count; i++)
+            {
+                handles[i] = methods[i].MethodHandle;
+                lengths[i] = bodies[i].Length;
+                totalBytes += lengths[i];
+            }
+            var blob = new byte[totalBytes];
+            int offset = 0;
+            for (int i = 0; i < count; i++)
+            {
+                Buffer.BlockCopy(bodies[i], 0, blob, offset, lengths[i]);
+                offset += lengths[i];
+            }
+
+            var registry = (IDictionary)detours.GetValue(null);
+            lock (registry)
+            {
+                var existing = new System.Collections.Generic.List<(MethodBase View, object Detour)>();
+                var seenViews = new System.Collections.Generic.HashSet<MethodBase>();
+                for (int i = 0; i < count; i++)
+                {
+                    foreach (MethodBase view in HarmonyRegistrations.TargetViews(methods[i]))
+                    {
+                        if (!seenViews.Add(view)) continue;
+                        object detour = registry[view];
+                        if (detour != null) existing.Add((view, detour));
+                    }
+                }
+                var applied = existing.Where(entry => HarmonyDetourState.Applied(entry.Detour))
+                    .OrderBy(entry => HarmonyDetourState.Active(entry.Detour)).ToArray();
+                int detached = 0;
+                try
+                {
+                    for (; detached < applied.Length; detached++) undo.Invoke(applied[detached].Detour, null);
+                    for (int i = 0; i < count; i++)
+                    {
+                        previous[i] = CoreClrEntryAddress.Code(methods[i]);
+                        expected[i] = Marshal.ReadInt64(previous[i]);
+                    }
+                    int started = 0;
+                    try
+                    {
+                        for (; started < count; started++) RuntimeBodyEvents.NotifyWriting(methods[started]);
+                        RuntimeMethodBodies.ReplaceBatch(handles, blob, lengths);
+                    }
+                    finally { for (int i = 0; i < started; i++) RuntimeBodyEvents.NotifyWritten(methods[i]); }
+                }
+                catch (Exception failure)
+                {
+                    try { for (int i = 0; i < detached; i++) apply.Invoke(applied[i].Detour, null); }
+                    catch (Exception rollback) { throw new AggregateException("Harmony batch handoff and rollback failed.", failure, rollback); }
+                    throw;
+                }
+                foreach (var entry in existing)
+                {
+                    registry.Remove(entry.View);
+                    ((IDisposable)entry.Detour).Dispose();
+                }
+            }
+        }
+
         internal static void Release(MethodBase method)
         {
             DetachProvider(method);

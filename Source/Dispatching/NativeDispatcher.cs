@@ -44,8 +44,12 @@ namespace LihuatLib.Dispatching
 
         private static void InstallTypes(Type[] types)
         {
-            foreach (var group in types.SelectMany(DispatchMetadata.Read).GroupBy(item => item.Target))
-                Add(group.Key, group.Select(item => item.Handler).ToArray());
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                foreach (var group in types.SelectMany(DispatchMetadata.Read).GroupBy(item => item.Target))
+                    Add(group.Key, group.Select(item => item.Handler).ToArray());
+                scope.Commit();
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -100,6 +104,14 @@ namespace LihuatLib.Dispatching
                     NativeIlGuards.RegisterLayer(target, LayerId, LayerOrder, entry.Build);
                     layerAdded = true;
                     if (retained) NativeIlGuards.RefreshBody(target);
+                }
+                if (NativeIlGuards.InInstallScope)
+                {
+                    NativeIlGuards.OnDeferredFailure(target, _ =>
+                    {
+                        entry.Handlers = previous;
+                        if (!exists) entries.Remove(target);
+                    });
                 }
             }
             catch

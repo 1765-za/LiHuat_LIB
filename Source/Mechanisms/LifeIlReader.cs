@@ -13,6 +13,8 @@ namespace LihuatLib.Mechanisms
     {
         private static readonly Dictionary<short, OpCode> opcodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
             .Where(f => f.FieldType == typeof(OpCode)).Select(f => (OpCode)f.GetValue(null)).ToDictionary(op => op.Value);
+        private static readonly sbyte[] singleOperandSize = BuildOperandSizes(false);
+        private static readonly sbyte[] extendedOperandSize = BuildOperandSizes(true);
         private static readonly ManagedIlImageCache sharedImages = new ManagedIlImageCache();
         internal static IEnumerable<OpCode> Opcodes => opcodes.Values;
         private readonly Dictionary<Module, ManagedIlImage> images = new Dictionary<Module, ManagedIlImage>();
@@ -48,6 +50,88 @@ namespace LihuatLib.Mechanisms
             MethodImplAttributes implementation = method.GetMethodImplementationFlags();
             return (token & unchecked((int)0xff000000)) == 0x06000000 && (token & 0x00ffffff) != 0
                 && (implementation & (MethodImplAttributes.CodeTypeMask | MethodImplAttributes.InternalCall)) == MethodImplAttributes.IL;
+        }
+
+        private static sbyte[] BuildOperandSizes(bool extended)
+        {
+            var table = new sbyte[256];
+            for (int i = 0; i < 256; i++) table[i] = -2;
+            foreach (OpCode op in opcodes.Values)
+            {
+                short value = op.Value;
+                bool isExt = (value & unchecked((short)0xFF00)) == unchecked((short)0xFE00);
+                if (isExt != extended) continue;
+                int index = value & 0xFF;
+                table[index] = op.OperandType switch
+                {
+                    OperandType.InlineNone => 0,
+                    OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                    OperandType.InlineVar => 2,
+                    OperandType.InlineBrTarget or OperandType.InlineField or OperandType.InlineI
+                        or OperandType.InlineMethod or OperandType.InlineSig or OperandType.InlineString
+                        or OperandType.InlineTok or OperandType.InlineType or OperandType.ShortInlineR => 4,
+                    OperandType.InlineI8 or OperandType.InlineR => 8,
+                    OperandType.InlineSwitch => -1,
+                    _ => -2
+                };
+            }
+            return table;
+        }
+
+        internal static bool ContainsStfldToken(byte[] body, Module module, MethodBase method, FieldInfo targetField,
+            Dictionary<int, bool> nonGenericCache)
+        {
+            if (body == null || body.Length == 0) return false;
+            Type[] typeArgs = method.DeclaringType?.IsGenericType == true ? method.DeclaringType.GetGenericArguments() : null;
+            Type[] methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : null;
+            bool genericContext = typeArgs != null || methodArgs != null;
+            int pos = 0;
+            while (pos < body.Length)
+            {
+                byte op = body[pos++];
+                if (op == 0xFE)
+                {
+                    if (pos >= body.Length) return true;
+                    sbyte extSize = extendedOperandSize[body[pos++]];
+                    if (extSize < 0 || pos + extSize > body.Length) return true;
+                    pos += extSize;
+                    continue;
+                }
+                if (op == 0x7D)
+                {
+                    if (pos + 4 > body.Length) return true;
+                    int token = BitConverter.ToInt32(body, pos);
+                    pos += 4;
+                    if (!genericContext && nonGenericCache != null)
+                    {
+                        if (!nonGenericCache.TryGetValue(token, out bool matches))
+                        {
+                            try { matches = Equals(module.ResolveField(token, null, null), targetField); }
+                            catch { return true; }
+                            nonGenericCache[token] = matches;
+                        }
+                        if (matches) return true;
+                    }
+                    else
+                    {
+                        try { if (Equals(module.ResolveField(token, typeArgs, methodArgs), targetField)) return true; }
+                        catch { return true; }
+                    }
+                    continue;
+                }
+                sbyte size = singleOperandSize[op];
+                if (size == -1)
+                {
+                    if (pos + 4 > body.Length) return true;
+                    int count = BitConverter.ToInt32(body, pos);
+                    pos += 4;
+                    if (count < 0 || (long)count * 4 > body.Length - pos) return true;
+                    pos += count * 4;
+                }
+                else if (size < 0 || pos + size > body.Length) return true;
+                else pos += size;
+            }
+            return false;
         }
 
         internal Type[] Locals(MethodInfo method) => !HasMetadataBody(method) ? Type.EmptyTypes
@@ -89,20 +173,54 @@ namespace LihuatLib.Mechanisms
         {
             method = MethodIdentity.Declaration(method);
             if (!HasMetadataBody(method)) return null;
+            // Guard plans must describe the source used to emit the guarded body.
             if (observeManaged)
             {
                 byte[] managed = LifeMethodRevisions.Read(method, null);
                 if (managed != null) return managed;
             }
+            if (NativePePrescan.Enabled && (RuntimeDynamicVerification.IsMethodMutated(method)
+                || RuntimeDynamicVerification.RequiresFullRuntimeScan(method.Module.Assembly)))
+                return ReadEffectiveBody(method);
             Module module = method.Module;
+            if (NativePePrescan.TryReadIlBody(module, method.MetadataToken, out byte[] nativeBody) && nativeBody is { Length: > 0 })
+                return nativeBody;
             ManagedIlImage image = FileImage(module);
-            if (image != null && image.ModuleId != module.ModuleVersionId) return null;
+            if (image != null && image.ModuleId != module.ModuleVersionId)
+                return NativePePrescan.Enabled ? ReadEffectiveBody(method) : null;
             byte[] body = image?.Body(method.MetadataToken) ?? RuntimeMethodBodies.Read(method);
             return body is { Length: > 0 } ? body : RuntimeMethodBodies.ReadCurrent(method);
+        }
+        internal byte[] ReadEffectiveBody(MethodInfo method)
+        {
+            method = MethodIdentity.Declaration(method);
+            if (!HasMetadataBody(method)) return null;
+            try
+            {
+                byte[] captured = NativeRuntime.CapturedSourceBody(method)?.GetILAsByteArray();
+                if (captured is { Length: > 0 }) return captured;
+            }
+            catch { }
+            try
+            {
+                byte[] current = RuntimeMethodBodies.ReadCurrent(method);
+                if (current is { Length: > 0 }) return current;
+            }
+            catch { }
+            try
+            {
+                byte[] source = NativeRuntime.SourceBody(method)?.GetILAsByteArray();
+                if (source is { Length: > 0 }) return source;
+            }
+            catch { }
+            try { return method.GetMethodBody()?.GetILAsByteArray(); }
+            catch { return null; }
         }
         internal byte[] ReadFileBody(MethodInfo method)
         {
             Module module = method.Module;
+            if (NativePePrescan.TryReadIlBody(module, method.MetadataToken, out byte[] nativeBody))
+                return nativeBody;
             ManagedIlImage image = FileImage(module);
             return image != null && image.ModuleId == module.ModuleVersionId ? image.Body(method.MetadataToken) : null;
         }
