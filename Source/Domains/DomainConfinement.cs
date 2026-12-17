@@ -28,7 +28,7 @@ namespace LihuatLib.Domains
 
         internal bool AllowsDestination(Thing thing, Map destination)
         {
-            if (thing == null || byPawn.Count == 0 || Scribe.mode == LoadSaveMode.LoadingVars) return true;
+            if (thing == null || byPawn.Count == 0 || Scribe.mode == LoadSaveMode.LoadingVars || Core.DeveloperExecution.Allows(thing)) return true;
             if (thing is Pawn arrival && !byPawn.ContainsKey(arrival) && !AllowsSpawn(arrival, destination)) return false;
             foreach (Pawn pawn in ContainedBy(thing))
                 if (byPawn.TryGetValue(pawn, out Encounter group) && group.Map != destination
@@ -37,15 +37,16 @@ namespace LihuatLib.Domains
         }
         internal bool AllowsDeparture(Thing thing)
         {
-            if (thing == null || byPawn.Count == 0 || OperationScope.Terminates(thing)) return true;
+            if (thing == null || byPawn.Count == 0 || OperationScope.Terminates(thing) || Core.DeveloperExecution.Allows(thing)) return true;
             foreach (Pawn pawn in ContainedBy(thing))
                 if (!PawnLife.Dead(pawn) && !pawn.Destroyed && !Core.LifecycleExecution.EndingLife(pawn) && byPawn.TryGetValue(pawn, out Encounter group)
                     && !MapTransferIntent.AllowsDeparture(pawn, group.Map)) return false;
             return true;
         }
-        internal bool AllowsWorld(Pawn pawn) => pawn == null || PawnLife.Dead(pawn) || !byPawn.ContainsKey(pawn);
+        internal bool AllowsWorld(Pawn pawn) => pawn == null || PawnLife.Dead(pawn) || Core.DeveloperExecution.Allows(pawn) || !byPawn.ContainsKey(pawn);
         internal bool AllowsCell(Thing thing, IntVec3 cell)
         {
+            if (Core.DeveloperExecution.Allows(thing)) return true;
             if (!Barriers.AllowsMove(thing, cell)) return false;
             if (!(thing is Pawn pawn) || !byPawn.TryGetValue(pawn, out Encounter group)) return true;
             return cell.InBounds(group.Map) || MapTransferIntent.AllowsDeparture(pawn, group.Map);
@@ -63,6 +64,7 @@ namespace LihuatLib.Domains
         internal bool BlocksMapRemoval(Map map) => !OperationScope.Transferring && Protects(map);
         internal bool AllowsLocationWrite(FieldInfo field, Thing thing, object value)
         {
+            if (Core.DeveloperExecution.Allows(thing)) return true;
             if (field.DeclaringType == typeof(Thing) && field.Name == "positionInt" && value is IntVec3 destination
                 && !Barriers.AllowsMove(thing, destination)) return false;
             if (field.DeclaringType != typeof(Thing) || byPawn.Count == 0
@@ -88,18 +90,32 @@ namespace LihuatLib.Domains
             if (byPawn.TryGetValue(pawn, out Encounter group) && pawn.MapHeld == group.Map && pawn.PositionHeld.InBounds(group.Map))
                 lastContainedCells[pawn] = pawn.PositionHeld;
         }
+        private static bool HasLivingArea(Encounter group)
+        {
+            foreach (DomainArea area in group.Areas)
+                if (!area.Ending && !area.Closed) return true;
+            return false;
+        }
+
         private void ReconcileConfinement()
         {
             for (int i = 0; i < confinement.Count; i++)
             {
                 Pawn pawn = confinement[i];
                 if (pawn == null || pawn.Destroyed || PawnLife.Dead(pawn) || !byPawn.TryGetValue(pawn, out Encounter group)
-                    || group.Map == null || !Find.Maps.Contains(group.Map) || group.Areas.All(a => a.Ending || a.Closed)) continue;
+                    || group.Map == null || !Find.Maps.Contains(group.Map) || !HasLivingArea(group)) continue;
                 int index = rawMap(pawn);
                 Map actual = index >= 0 && index < Find.Maps.Count ? Find.Maps[index] : null;
                 bool valid = actual == group.Map ? PawnMapPresence.Registered(pawn, group.Map)
                     : index == -1 && pawn.holdingOwner != null && pawn.MapHeld == group.Map;
-                if (valid) { RememberContained(pawn); continue; }
+                if (valid)
+                {
+                    IntVec3 position = pawn.PositionHeld;
+                    if (pawn.MapHeld == group.Map && position.InBounds(group.Map) &&
+                        (!lastContainedCells.TryGetValue(pawn, out IntVec3 recorded) || recorded != position))
+                        lastContainedCells[pawn] = position;
+                    continue;
+                }
                 IntVec3 cell = lastContainedCells.TryGetValue(pawn, out IntVec3 previous) ? previous : group.Map.Center;
                 try
                 {

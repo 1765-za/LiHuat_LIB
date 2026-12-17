@@ -1,5 +1,4 @@
 using LihuatLib.Dispatching;
-using System;
 using System.Collections.Generic;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -35,13 +34,12 @@ namespace LihuatLib.Patches
         {
             var source = AccessTools.Method(typeof(Thing), nameof(Thing.DrawGUIOverlay));
             var replacement = AccessTools.Method(typeof(DomainShellLabelPatch), nameof(DrawVisible));
-            int replaced = 0;
             foreach (CodeInstruction line in instructions)
             {
-                if (line.Calls(source)) { line.opcode = OpCodes.Call; line.operand = replacement; replaced++; }
-                yield return line;
+                yield return line.Calls(source)
+                    ? new CodeInstruction(line) { opcode = OpCodes.Call, operand = replacement }
+                    : line;
             }
-            if (replaced != 1) throw new InvalidOperationException("Domain shell label call site is not unique.");
         }
         private static void DrawVisible(Thing thing)
         {

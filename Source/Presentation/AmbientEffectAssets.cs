@@ -14,10 +14,8 @@ namespace LihuatLib.Presentation
 
         static AmbientEffectAssets()
         {
-            AssetBundle bundle = LoadedModManager.GetMod<LibraryMod>().Content.assetBundles.loadedAssetBundles
-                .SingleOrDefault(candidate => candidate.name == "lihuatambient");
-            if (bundle == null) throw new InvalidDataException("Lihuat ambient effect asset bundle is missing");
-            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_AmbientEffects").Shader;
+            AssetBundle bundle = LibraryAssetBundles.Require("lihuatambient", "Lihuat ambient effect asset bundle is missing");
+            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_AmbientEffects", false)?.Shader;
             if (Shader == null) throw new InvalidDataException("Incomplete Lihuat ambient effect assets");
             for (int i = 0; i < names.Length; i++)
             {

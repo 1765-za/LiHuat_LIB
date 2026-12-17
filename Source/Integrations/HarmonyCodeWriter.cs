@@ -13,11 +13,15 @@ namespace LihuatLib.Integrations
         private unsafe delegate int WriteCall(ulong authority, IntPtr target, byte* data, nuint length,
             byte* backup, nuint backupLength, int executable);
         private static readonly WriteCall write = NativeModule.Bind<WriteCall>("LihuatNative_PatchBytes");
+        private static bool installed;
 
         internal static void Install()
         {
+            if (installed) return;
             MethodInfo target = AccessTools.DeclaredMethod(typeof(Harmony).Assembly.GetType("MonoMod.Core.Platforms.Systems.WindowsSystem", true), "PatchData");
             NativeIlGuards.RegisterTransform(target, typeof(HarmonyCodeWriter).FullName, NativeIlGuards.BodyOrder, _ => Body(target));
+            if (NativeIlGuards.InInstallScope) NativeIlGuards.OnScopeCommitted(() => installed = true);
+            else installed = true;
         }
 
         private static DynamicMethod Body(MethodInfo original)
@@ -32,6 +36,8 @@ namespace LihuatLib.Integrations
 
         private static unsafe void Write(int kind, IntPtr target, ReadOnlySpan<byte> data, Span<byte> backup)
         {
+            if (CoreClrEntryAddress.CompilingControl)
+                throw new UnauthorizedAccessException("Cannot patch executable memory during protected publication.");
             // A neighboring protected method can share the same Windows page as this exact write range.
             fixed (byte* input = data)
             fixed (byte* output = backup)

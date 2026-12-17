@@ -32,6 +32,7 @@ namespace LihuatLib.Combat
         private static readonly List<ICombatProxyProvider> providers = new();
         private static readonly ICombatProxyProvider ordinary = new OrdinaryCombatTargets();
         private static readonly AttachedCombatTargets attached = new();
+        private static readonly CustomEntityCombatTargets customEntities = new();
         public static void Register(ICombatProxyProvider provider)
         {
             if (providers.Any(p => p.Id == provider.Id)) throw new InvalidOperationException("Duplicate combat proxy provider: " + provider.Id);
@@ -43,10 +44,11 @@ namespace LihuatLib.Combat
             if (proxy is Verse.AI.IAttackTarget && proxy is not Pawn && proxy is not Building || proxy is RenderedCombatTarget)
                 ManagedCombatDiscovery.Prepare(proxy.Map);
             if (proxy != null) foreach (ICombatProxyProvider provider in providers) if (provider.Owns(proxy)) return provider;
-            return attached.Select(proxy, ordinary);
+            return attached.Select(proxy, ordinary) ?? (customEntities.Owns(proxy) ? customEntities : null);
         }
         public static bool Alive(Thing proxy) => proxy?.Spawned == true && !proxy.Destroyed && Provider(proxy)?.Alive(proxy) == true;
         public static bool HasHealth(Thing proxy) => Provider(proxy)?.HasHealth(proxy) == true;
+        public static bool IsEventOnlyProxy(Thing proxy) => proxy is RenderedCombatTarget && !HasHealth(proxy);
         public static bool Retire(Thing proxy, Pawn attacker) => Provider(proxy) is IRetirableCombatProvider provider && provider.Retire(proxy, attacker);
         public static object Identity(Thing proxy) => Provider(proxy)?.Identity(proxy) ?? proxy;
         public static bool HostileTo(Thing proxy, Thing other) => Provider(proxy)?.HostileTo(proxy, other) ?? proxy.HostileTo(other);
@@ -66,7 +68,7 @@ namespace LihuatLib.Combat
         {
             ICombatProxyProvider provider = Provider(proxy);
             if (provider == null) return false;
-            if (!provider.HasHealth(proxy)) return false;
+            if (proxy is RenderedCombatTarget && !provider.HasHealth(proxy)) return false;
             if (provider.Alive(proxy) && damage.Amount > 0f) provider.Hit(proxy, damage, direct);
             return true;
         }

@@ -10,6 +10,8 @@ namespace LihuatLib
         public static MechanismSettings Mechanics { get; private set; } = new MechanismSettings();
         public static AnalysisScanner ActiveScanner { get; private set; }
         public static ProtectionInstaller ActiveInstaller { get; private set; }
+        public static bool RenderDefenseActive { get; private set; }
+        public static bool StrictRenderDefenseActive { get; private set; }
         internal static bool UseDualNative => ActiveInstaller == ProtectionInstaller.Native && Mechanisms.NativePePrescan.Enabled;
         internal static long ActiveAnalysisCacheRevision { get; private set; }
         private static LibraryMod instance;
@@ -31,6 +33,8 @@ namespace LihuatLib
             ActiveScanner = settings.Scanner;
             ActiveInstaller = settings.Installer;
             ActiveAnalysisCacheRevision = settings.AnalysisCacheRevision;
+            RenderDefenseActive = settings.MilitaryMode && settings.RenderDefense;
+            StrictRenderDefenseActive = RenderDefenseActive && settings.StrictRenderDefense;
             LihuatLib.Mechanisms.NativePePrescan.Enabled = settings.MilitaryMode && ActiveScanner == AnalysisScanner.Native;
         }
         public override string SettingsCategory() => Content.Name;
@@ -40,6 +44,18 @@ namespace LihuatLib
             if (Mechanics.MilitaryMode == enabled) return;
             Mechanics.SelectMilitaryMode(enabled);
             WriteSettings();
+        }
+        internal static void SelectRenderDefense(bool enabled)
+        {
+            if (Mechanics.RenderDefense == enabled) return;
+            Mechanics.SelectRenderDefense(enabled);
+            instance?.WriteSettings();
+        }
+        internal static void SelectStrictRenderDefense(bool enabled)
+        {
+            if (Mechanics.StrictRenderDefense == enabled) return;
+            Mechanics.SelectStrictRenderDefense(enabled);
+            instance?.WriteSettings();
         }
         internal void SelectScanner(AnalysisScanner scanner)
         {
@@ -71,6 +87,9 @@ namespace LihuatLib
             try
             {
                 SelectMilitaryMode(MilitaryModeSettings.Draw(listing, Mechanics.MilitaryMode));
+                bool exemption = Mechanics.DeveloperExemption;
+                listing.CheckboxLabeled("Lihuat_DeveloperExemption".Translate(), ref exemption, "Lihuat_DeveloperExemptionTip".Translate());
+                if (Mechanics.SelectDeveloperExemption(exemption)) WriteSettings();
                 listing.GapLine();
                 ScannerSettings.Draw(listing, this);
                 listing.GapLine();

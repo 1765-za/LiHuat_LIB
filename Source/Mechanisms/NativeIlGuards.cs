@@ -861,6 +861,10 @@ namespace LihuatLib.Mechanisms
         public static string NativeModule => NativeRuntime.Path;
         public static NativeIlStatus Status(MethodInfo method) => NativeRuntime.Status(method);
         public static bool Contains(MethodBase method) => method != null && (entries.ContainsKey(Key(method)) || Dispatching.NativeDispatcher.GenericControl(method) != null);
+        // Harmony can report the outer guard as its replacement while the original stores execute in the inner body.
+        public static bool IsCurrentHarmonyBody(MethodInfo original, MethodBase body)
+            => original != null && body != null && PatchProvenance.IsReplacementFor(body, original)
+                && entries.TryGetValue(Key(original), out Entry entry) && ReferenceEquals(entry.Pipeline?.Source, body);
         public static bool Intact(MethodBase method) => GenericMethodIdentity.Applies(method) ? GenericBodyPublication.Status((MethodInfo)method).Intact
             : method != null && entries.TryGetValue(Key(method), out Entry entry) && entry.Publisher.NativeIntact;
         public static bool Protected(MethodBase method) => GenericMethodIdentity.Applies(method) ? Intact(method)

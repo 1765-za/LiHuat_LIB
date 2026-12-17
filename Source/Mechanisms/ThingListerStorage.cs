@@ -22,6 +22,29 @@ namespace LihuatLib.Mechanisms
             => definitions(lister).TryGetValue(target.def, out List<Thing> values)
                 && ReferenceListStorage<Thing>.Contains(values, target);
 
+        internal static Dictionary<ThingDef, List<Thing>> Definitions(ListerThings lister) => definitions(lister);
+        internal static List<Thing>[] Groups(ListerThings lister) => groups(lister);
+
+        internal static bool TryMatchHint(ListerThings lister, List<Thing> candidate, ThingDef hint)
+            => lister != null && candidate != null && hint != null
+                && definitions(lister).TryGetValue(hint, out List<Thing> hinted)
+                && ReferenceEquals(hinted, candidate);
+
+        internal static bool OwnsThingList(ListerThings lister, List<Thing> candidate, ThingDef hint = null)
+        {
+            if (lister == null || candidate == null) return false;
+            Dictionary<ThingDef, List<Thing>> byDef = definitions(lister);
+            if (hint != null && byDef.TryGetValue(hint, out List<Thing> hinted) && ReferenceEquals(hinted, candidate))
+                return true;
+            List<Thing>[] lists = groups(lister);
+            if (lists != null)
+                for (int i = 0; i < lists.Length; i++)
+                    if (ReferenceEquals(lists[i], candidate)) return true;
+            foreach (List<Thing> list in byDef.Values)
+                if (ReferenceEquals(list, candidate)) return true;
+            return false;
+        }
+
         internal static bool Process(ListerThings lister, Thing target, bool remove, bool notify = false)
         {
             if (lister == null) return false;

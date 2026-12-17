@@ -15,10 +15,8 @@ namespace LihuatLib.Presentation
 
         static FlowAuraAssets()
         {
-            AssetBundle bundle = LoadedModManager.GetMod<LibraryMod>().Content.assetBundles.loadedAssetBundles
-                .SingleOrDefault(candidate => candidate.name == "lihuatflow");
-            if (bundle == null) throw new InvalidDataException("Lihuat flow aura asset bundle is missing");
-            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_FlowAura").Shader;
+            AssetBundle bundle = LibraryAssetBundles.Require("lihuatflow", "Lihuat flow aura asset bundle is missing");
+            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_FlowAura", false)?.Shader;
             Noise = bundle.LoadAsset<Texture2D>("FlowNoise");
             if (Shader == null || Noise == null) throw new InvalidDataException("Incomplete Lihuat flow aura assets");
             Quad = new Mesh { name = "LihuatFlowAuraQuad", hideFlags = HideFlags.HideAndDontSave };

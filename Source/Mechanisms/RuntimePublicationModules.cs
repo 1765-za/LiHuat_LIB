@@ -17,6 +17,16 @@ namespace LihuatLib.Mechanisms
             return modules.GetValue(context, Create);
         }
 
+        internal static bool Owns(Module module, ModuleBuilder shared)
+        {
+            if (shared == null || !module.Assembly.IsDynamic) return false;
+            AssemblyLoadContext context = AssemblyLoadContext.GetLoadContext(module.Assembly);
+            if (context == AssemblyLoadContext.GetLoadContext(shared.Assembly))
+                return module.ModuleVersionId == shared.ModuleVersionId;
+            return context != null && modules.TryGetValue(context, out ModuleBuilder owned)
+                && module.ModuleVersionId == owned.ModuleVersionId;
+        }
+
         private static ModuleBuilder Create(AssemblyLoadContext context)
         {
             using (context.EnterContextualReflection())

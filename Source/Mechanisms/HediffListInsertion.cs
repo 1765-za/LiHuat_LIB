@@ -9,18 +9,25 @@ namespace LihuatLib.Mechanisms
     public static class HediffListInsertion
     {
         public static long Rejected { get; private set; }
-        private static StarBloodSubject Subject(List<Hediff> list, Hediff value)
+        private static Pawn Owner(List<Hediff> list, Hediff value)
         {
-            if (value is not Hediff_MissingPart || list == null) return null;
             HediffSet set = PinnedHediffs.OwnerOf(list);
             if (set == null && value.pawn?.health?.hediffSet is HediffSet linked && ReferenceEquals(linked.hediffs, list)) set = linked;
-            StarBloodSubject subject = StarBloodRegistry.For(set?.pawn)?.Subject;
-            return subject?.Enabled == true && subject.MissingPartAdmission != null ? subject : null;
+            return set?.pawn;
         }
         private static bool Admit(List<Hediff> list, Hediff value, out StarBloodSubject subject)
         {
-            subject = Subject(list, value);
-            if (subject == null || subject.MissingPartAdmission(value)) return true;
+            subject = null;
+            if (list == null || value == null) return true;
+            Pawn pawn = Owner(list, value);
+            if (pawn == null) return true;
+            if (LihuatGame.Current?.Lifecycle.AllowsHediffInsertion(pawn, value) == false)
+            { Rejected++; return false; }
+            if (value is not Hediff_MissingPart) return true;
+            StarBloodSubject owner = StarBloodRegistry.For(pawn)?.Subject;
+            if (owner?.Enabled != true || owner.MissingPartAdmission == null) return true;
+            subject = owner;
+            if (subject.MissingPartAdmission(value)) return true;
             Rejected++; return false;
         }
         public static void Add(List<Hediff> list, Hediff value)
@@ -41,10 +48,17 @@ namespace LihuatLib.Mechanisms
         {
             if (values == null) throw new ArgumentNullException(nameof(values));
             if ((uint)index > (uint)list.Count) throw new ArgumentOutOfRangeException(nameof(index));
-            StarBloodSubject owner = StarBloodRegistry.For(PinnedHediffs.OwnerOf(list)?.pawn)?.Subject;
-            if (owner?.Enabled != true || owner.MissingPartAdmission == null) { list.InsertRange(index, values); return; }
             // The snapshot preserves self-insertion semantics while admission may settle another injury in this list.
             Hediff[] snapshot = values.ToArray();
+            bool owned = PinnedHediffs.OwnerOf(list) != null;
+            if (!owned)
+            {
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    if (snapshot[i] != null && Owner(list, snapshot[i]) != null) { owned = true; break; }
+                }
+            }
+            if (!owned) { list.InsertRange(index, snapshot); return; }
             var accepted = new List<Hediff>(snapshot.Length);
             StarBloodSubject settled = null;
             foreach (Hediff value in snapshot)

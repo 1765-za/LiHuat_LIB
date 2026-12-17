@@ -19,8 +19,12 @@ namespace LihuatLib.Mechanisms
             && !LifePlatformAssemblies.Contains(a) && !InfrastructureAssemblies.Contains(a)).Distinct();
 
         internal static LifeCallGraphAssembly[] BuildBatch(Assembly[] sources, int offset, Func<bool> stopped, bool overlapsXml)
+            => BuildBatch(sources, offset, stopped, overlapsXml, Workers);
+
+        internal static LifeCallGraphAssembly[] BuildBatch(Assembly[] sources, int offset, Func<bool> stopped, bool overlapsXml, int workers)
         {
-            var results = new LifeCallGraphAssembly[Math.Min(Workers, sources.Length - offset)];
+            int count = Math.Max(1, Math.Min(workers, sources.Length - offset));
+            var results = new LifeCallGraphAssembly[count];
             void Build(int index)
             {
                 if (stopped()) return;
@@ -29,7 +33,7 @@ namespace LihuatLib.Mechanisms
                     if (overlapsXml) Thread.Sleep(1);
                 results[index] = builder.Result;
             }
-            Parallel.For(0, results.Length, new ParallelOptions { MaxDegreeOfParallelism = Workers, TaskScheduler = TaskScheduler.Default }, index =>
+            Parallel.For(0, results.Length, new ParallelOptions { MaxDegreeOfParallelism = count, TaskScheduler = TaskScheduler.Default }, index =>
             {
                 if (overlapsXml) LifeLoadingAnalysis.WithLoadingPriority(() => Build(index));
                 else Build(index);
@@ -48,6 +52,8 @@ namespace LihuatLib.Mechanisms
             using var cancellation = new CancellationTokenSource();
             CancellationToken token = cancellation.Token;
             Func<bool> stopped = () => token.IsCancellationRequested;
+            int postWorkers = LibraryMod.UseDualNative ? Math.Clamp(Environment.ProcessorCount / 2, Workers, 8) : Workers;
+            long frameBudgetMs = LibraryMod.UseDualNative ? 40 : 12;
             try
             {
                 for (int pass = 0; pass < 3; pass++)
@@ -56,16 +62,30 @@ namespace LihuatLib.Mechanisms
                     if (remaining.Length == 0) break;
                     int completed = sources.Length - remaining.Length;
                     progress.Report(completed, sources.Length);
-                    for (int offset = 0; offset < remaining.Length; offset += Workers)
+                    long slice = Stopwatch.GetTimestamp();
+                    for (int offset = 0; offset < remaining.Length; offset += postWorkers)
                     {
                         int start = offset;
-                        Task<LifeCallGraphAssembly[]> batch = Task.Run(() => BuildBatch(remaining, start, stopped, false));
-                        while (!batch.IsCompleted) yield return null;
+                        Task<LifeCallGraphAssembly[]> batch = Task.Run(() => BuildBatch(remaining, start, stopped, false, postWorkers));
+                        while (!batch.IsCompleted)
+                        {
+                            if (LibraryMod.UseDualNative)
+                            {
+                                int waitMs = (int)Math.Max(1, frameBudgetMs - Stopwatch.GetElapsedTime(slice).TotalMilliseconds);
+                                if (batch.Wait(waitMs)) break;
+                            }
+                            yield return null;
+                            slice = Stopwatch.GetTimestamp();
+                        }
                         foreach (LifeCallGraphAssembly graph in batch.GetAwaiter().GetResult())
                         {
                             if (graph != null && repository.Publish(graph))
                                 progress.Report(++completed, sources.Length);
+                        }
+                        if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= frameBudgetMs)
+                        {
                             yield return null;
+                            slice = Stopwatch.GetTimestamp();
                         }
                     }
                 }

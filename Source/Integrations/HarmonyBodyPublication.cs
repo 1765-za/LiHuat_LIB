@@ -31,6 +31,12 @@ namespace LihuatLib.Integrations
         private static readonly Action<MethodBase> unpin =
             AccessTools.DeclaredMethod(Patching, "Release").CreateDelegate<Action<MethodBase>>();
         private static readonly InstallBody install = CreateInstaller();
+        private static readonly Func<MethodBase, PatchInfo> sharedPatchInfo = AccessTools.DeclaredMethod(
+            typeof(Harmony).Assembly.GetType("HarmonyLib.HarmonySharedState", true), "GetPatchInfo", new[] { typeof(MethodBase) })
+            .CreateDelegate<Func<MethodBase, PatchInfo>>();
+        private static readonly Func<MethodBase, PatchInfo, MethodInfo> updateWrapper = AccessTools.DeclaredMethod(
+            typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions", true), "UpdateWrapper", new[] { typeof(MethodBase), typeof(PatchInfo) })
+            .CreateDelegate<Func<MethodBase, PatchInfo, MethodInfo>>();
         private static readonly Action<MethodBase, MethodBase> detour =
             IndependentIl.Clone(DefaultDetour).CreateDelegate<Action<MethodBase, MethodBase>>();
         [ThreadStatic] private static MethodBase authorizedTarget;
@@ -38,6 +44,26 @@ namespace LihuatLib.Integrations
 
         internal static bool AuthorizedDefault(MethodBase method, MethodBase replacement) =>
             authorizedTarget != null && Equals(authorizedTarget, Declared(method)) && ReferenceEquals(replacement, authorizedReplacement);
+
+        // MethodBodyPatching.Rebuild always looks up Declared(method) in HarmonySharedState, so inherited views must update directly.
+        internal static bool RebuildView(MethodBase view)
+        {
+            if (view == null) return false;
+            MethodBase declared = Declared(view);
+            if (Equals(view, declared))
+            {
+                if (Harmony.GetPatchInfo(declared) == null) return false;
+                Rebuild(declared);
+                return true;
+            }
+            lock (ProtocolLock)
+            {
+                PatchInfo info = sharedPatchInfo(view);
+                if (info == null) return false;
+                updateWrapper(view, info);
+                return true;
+            }
+        }
 
         private static InstallBody CreateInstaller()
         {

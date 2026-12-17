@@ -16,6 +16,8 @@ namespace LihuatLib.Mechanisms
         private static readonly sbyte[] singleOperandSize = BuildOperandSizes(false);
         private static readonly sbyte[] extendedOperandSize = BuildOperandSizes(true);
         private static readonly ManagedIlImageCache sharedImages = new ManagedIlImageCache();
+        internal static sbyte[] SingleOperandSizes => singleOperandSize;
+        internal static sbyte[] ExtendedOperandSizes => extendedOperandSize;
         internal static IEnumerable<OpCode> Opcodes => opcodes.Values;
         private readonly Dictionary<Module, ManagedIlImage> images = new Dictionary<Module, ManagedIlImage>();
         private readonly bool observeManaged;

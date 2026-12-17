@@ -11,6 +11,7 @@ namespace LihuatLib
         public readonly LifecycleChannel Lifecycle;
         public readonly Endings.GameEndingChannel Endings = new();
         public readonly Core.RegenerationFlow Regeneration;
+        internal readonly Mechanisms.TransformationSpawnGuard.History Transformations = new();
         public readonly Core.PawnPresenceRegistry Presence;
         public readonly Core.RetirementSubjects RetiredSubjects = new();
         public readonly Core.StatLimitChannel StatLimits = new();

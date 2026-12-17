@@ -14,10 +14,8 @@ namespace LihuatLib.Presentation
         internal static readonly bool Supported;
         static WeaponRingAssets()
         {
-            AssetBundle bundle = LoadedModManager.GetMod<LibraryMod>().Content.assetBundles.loadedAssetBundles
-                .SingleOrDefault(candidate => candidate.name == "lihuatrings");
-            if (bundle == null) throw new InvalidDataException("Lihuat weapon ring asset bundle is missing");
-            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_WeaponRing").Shader;
+            AssetBundle bundle = LibraryAssetBundles.Require("lihuatrings", "Lihuat weapon ring asset bundle is missing");
+            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_WeaponRing", false)?.Shader;
             Mask = bundle.LoadAsset<Texture2D>("WeaponRingMask");
             if (Shader == null || Mask == null) throw new InvalidDataException("Incomplete Lihuat weapon ring assets");
             Quad = new Mesh { name = "LihuatWeaponRingQuad", hideFlags = HideFlags.HideAndDontSave };

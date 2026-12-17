@@ -19,14 +19,18 @@ namespace LihuatLib.Mechanisms
         [ThreadStatic] private static Request current;
         internal static readonly MethodInfo ProcessorEntry = AccessTools.Method(typeof(PatchProcessor), nameof(PatchProcessor.Patch));
         internal static readonly MethodInfo ClassEntry = AccessTools.Method(typeof(PatchClassProcessor), nameof(PatchClassProcessor.Patch));
+        private static bool installed;
 
         internal static void Install()
         {
+            if (installed) return;
             MethodInfo end = AccessTools.Method(typeof(HarmonyPatchAuthority), nameof(End));
             NativeIlGuards.Scoped(ProcessorEntry, AccessTools.Method(typeof(HarmonyPatchAuthority), nameof(BeginProcessor)),
                 Array.Empty<int>(), end, Array.Empty<int>());
             NativeIlGuards.Scoped(ClassEntry, AccessTools.Method(typeof(HarmonyPatchAuthority), nameof(BeginClass)),
                 Array.Empty<int>(), end, Array.Empty<int>());
+            if (NativeIlGuards.InInstallScope) NativeIlGuards.OnScopeCommitted(() => installed = true);
+            else installed = true;
         }
 
         internal static bool Owns(MethodInfo method) => method?.DeclaringType != null

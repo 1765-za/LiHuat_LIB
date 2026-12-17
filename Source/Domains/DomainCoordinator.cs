@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using RimWorld;
@@ -17,7 +17,16 @@ namespace LihuatLib.Domains
             public readonly List<DomainArea> Areas = new List<DomainArea>();
             public readonly HashSet<Pawn> Members = new HashSet<Pawn>(Core.ReferenceIdentity<Pawn>.Instance);
             public Map Map;
-            public bool Contested => Areas.Count(a => !a.Ending && !a.Closed) > 1;
+            public bool Contested
+            {
+                get
+                {
+                    int active = 0;
+                    for (int i = 0; i < Areas.Count; i++)
+                        if (!Areas[i].Ending && !Areas[i].Closed && ++active > 1) return true;
+                    return false;
+                }
+            }
         }
         private List<DomainArea> external = new List<DomainArea>();
         private DomainRollback rollback;
@@ -43,13 +52,37 @@ namespace LihuatLib.Domains
         public DomainArea OwnedBy(Pawn pawn) => pawn != null && byOwner.TryGetValue(pawn, out DomainArea area) && !area.Ending ? area : null;
         public bool Contains(Pawn pawn) => pawn != null && byPawn.ContainsKey(pawn);
         public Map SourceFor(Pawn pawn) => pawn != null && byPawn.TryGetValue(pawn, out Encounter group) ? group.Areas[0].Source : null;
-        public DomainMember OriginFor(Pawn pawn) => pawn != null && byPawn.TryGetValue(pawn, out Encounter group)
-            ? group.Areas.SelectMany(a => a.Members).FirstOrDefault(m => m.Pawn == pawn) : null;
+        public DomainMember OriginFor(Pawn pawn)
+        {
+            if (pawn == null || !byPawn.TryGetValue(pawn, out Encounter group)) return null;
+            List<DomainArea> groupAreas = group.Areas;
+            for (int i = 0; i < groupAreas.Count; i++)
+            {
+                List<DomainMember> members = groupAreas[i].Members;
+                for (int j = 0; j < members.Count; j++)
+                    if (ReferenceEquals(members[j].Pawn, pawn)) return members[j];
+            }
+            return null;
+        }
         public bool SameEncounter(Pawn first, Pawn second) => byPawn.TryGetValue(first, out Encounter a)
             ? byPawn.TryGetValue(second, out Encounter b) && a == b : !byPawn.ContainsKey(second);
         public bool CanContain(Pawn pawn, Map map) => byPawn.TryGetValue(pawn, out Encounter group) ? group.Map == map : map == null || !byMap.ContainsKey(map);
-        public bool Protects(Map map) => map != null && (byMap.ContainsKey(map) || Areas.Any(a => a.Source == map)
-            || rollback?.Area.HomeMap == map || rollback?.Positions.Any(p => p.Map == map) == true);
+        public bool Protects(Map map)
+        {
+            if (map == null) return false;
+            if (byMap.ContainsKey(map)) return true;
+            for (int i = 0; i < external.Count; i++)
+                if (ReferenceEquals(external[i].Source, map)) return true;
+            if (rollback != null)
+            {
+                if (ReferenceEquals(rollback.Area?.HomeMap, map)) return true;
+                var positions = rollback.Positions;
+                if (positions != null)
+                    for (int i = 0; i < positions.Count; i++)
+                        if (ReferenceEquals(positions[i].Map, map)) return true;
+            }
+            return false;
+        }
 
         public void Initialize()
         {
@@ -185,8 +218,18 @@ namespace LihuatLib.Domains
                 Find.World.pocketMaps.Add(area.Parent);
                 Map host = existing != null && existing.Map.Size.x >= request.Size ? existing.Map : area.HomeMap;
                 IntVec3 translation = host == entryMap ? IntVec3.Zero : host.Center - entryAnchor;
-                List<Thing> things = existing == null ? captured.Cast<Thing>().ToList() : DomainTransit.Contents(existing.Areas);
-                foreach (Pawn pawn in captured) if (!things.Any(thing => ReferenceEquals(thing, pawn))) things.Add(pawn);
+                List<Thing> things;
+                if (existing == null)
+                {
+                    things = new List<Thing>(captured.Count);
+                    foreach (Pawn pawn in captured) things.Add(pawn);
+                }
+                else
+                {
+                    things = DomainTransit.Contents(existing.Areas);
+                    var present = new HashSet<Thing>(things, ReferenceEqualityComparer.Instance);
+                    foreach (Pawn pawn in captured) if (present.Add(pawn)) things.Add(pawn);
+                }
                 using (new OperationScope(OperationKind.Transfer))
                 {
                     DomainEntityTransit.Enter(area, existing?.Areas, entryMap, entryAnchor, captureCenter, request.CaptureRadius,

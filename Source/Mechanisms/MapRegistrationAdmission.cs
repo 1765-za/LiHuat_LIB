@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using Verse;
 
@@ -11,6 +12,8 @@ namespace LihuatLib.Mechanisms
             AccessTools.FieldRefAccess<ThingGrid, Map>("map");
         private static readonly AccessTools.FieldRef<DynamicDrawManager, Map> drawMap =
             AccessTools.FieldRefAccess<DynamicDrawManager, Map>("map");
+        private static readonly AccessTools.FieldRef<DynamicDrawManager, List<Thing>> drawThings =
+            AccessTools.FieldRefAccess<DynamicDrawManager, List<Thing>>("drawThings");
 
         internal static bool Pawn(MapPawns registry, Pawn pawn)
         {
@@ -20,7 +23,8 @@ namespace LihuatLib.Mechanisms
             return true;
         }
         internal static bool Grid(ThingGrid registry, Thing thing) => Allows(thing, gridMap(registry));
-        internal static bool Draw(DynamicDrawManager registry, Thing thing) => Allows(thing, drawMap(registry));
+        internal static bool Draw(DynamicDrawManager registry, Thing thing) => Allows(thing, drawMap(registry))
+            && (thing is not Verse.Pawn || registry == null || !ReferenceListStorage<Thing>.Contains(drawThings(registry), thing));
         internal static bool Region(Thing thing, Map map) => thing?.def != null && map != null
             && thing.Spawned && !thing.Destroyed && thing.Map == map && thing.Position.InBounds(map) && Allows(thing, map);
 

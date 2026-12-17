@@ -87,6 +87,7 @@ namespace LihuatLib.Mechanisms
         public bool Running;
         internal LifeMethodAnalysis ActiveAnalysis;
         private readonly LifeAnalysisSnapshots snapshots;
+        private readonly Core.InfrastructureAssemblies.TrustObservation trust = new();
         private readonly LifeIlReader reader;
         private readonly LifeAnalysisTraversal traversal;
         private RegenerationAnalysis regeneration;
@@ -96,10 +97,13 @@ namespace LihuatLib.Mechanisms
             reader = new LifeIlReader(Read, Locals, Code, LibraryMod.ActiveScanner != AnalysisScanner.Normal ? ControlFlow : null);
             if (cacheOnly) { Roots = Array.Empty<MethodInfo>(); return; }
             var methods = new List<MethodInfo>();
-            if (key.Root is MethodInfo method) methods.Add(method);
-            else for (Type cursor = key.Type; LifeResourceEvidence.IsCustom(cursor); cursor = cursor.BaseType)
-                methods.AddRange(LifeDiscoveryMetadata.Methods(cursor, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
-                    .Where(LifeIlReader.HasMetadataBody));
+            using (Core.InfrastructureAssemblies.Observe(trust))
+            {
+                if (key.Root is MethodInfo method) methods.Add(method);
+                else for (Type cursor = key.Type; LifeResourceEvidence.IsCustom(cursor); cursor = cursor.BaseType)
+                    methods.AddRange(LifeDiscoveryMetadata.Methods(cursor, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                        .Where(LifeIlReader.HasMetadataBody));
+            }
             Roots = methods.ToArray();
             traversal = new LifeAnalysisTraversal(Roots);
             Missing.UnionWith(Roots);
@@ -128,6 +132,11 @@ namespace LihuatLib.Mechanisms
             => Inputs[MethodIdentity.Declaration(method)].ControlFlow(code);
         public Type[] Locals(MethodInfo method) => Inputs.TryGetValue(MethodIdentity.Declaration(method), out LifeMethodSnapshot input) ? input.Locals : Type.EmptyTypes;
         public LifeAnalysisArtifact Analyze()
+        {
+            using (Core.InfrastructureAssemblies.Observe(trust))
+                return AnalyzeCore();
+        }
+        private LifeAnalysisArtifact AnalyzeCore()
         {
             Missing.Clear();
             if (Key.Kind == LifeAnalysisKind.Reconstruction)
@@ -183,7 +192,10 @@ namespace LihuatLib.Mechanisms
                 result.Unreadable = Math.Max(result.Unreadable, reader.Unavailable.Count);
                 result.Limited = Math.Max(1, result.Limited);
             }
-            return new LifeAnalysisArtifact(result, UsedInputs(), Missing.Count == 0 && reader.Unavailable.Count == 0)
+            bool persistable = Missing.Count == 0 && reader.Unavailable.Count == 0 && !trust.Inconsistent;
+            IReadOnlyDictionary<Assembly, bool> observedTrust = persistable && trust.Observed.Count > 0
+                ? new Dictionary<Assembly, bool>(trust.Observed) : null;
+            return new LifeAnalysisArtifact(result, UsedInputs(), persistable, observedTrust)
             { Unavailable = reader.Unavailable.Count == 0 ? null : reader.Unavailable };
         }
         private Dictionary<MethodInfo, LifeMethodSnapshot> UsedInputs() => Reads.Where(Inputs.ContainsKey).ToDictionary(m => m, m => Inputs[m]);

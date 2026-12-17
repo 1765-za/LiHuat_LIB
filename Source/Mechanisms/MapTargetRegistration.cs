@@ -28,6 +28,18 @@ namespace LihuatLib.Mechanisms
             return thing is Pawn pawn && (ReferenceSetStorage<Pawn>.Contains(aggressive(cache), pawn) || ReferenceSetStorage<Pawn>.Contains(factionless(cache), pawn));
         }
 
+        internal static bool ContainsFast(Map map, Thing thing)
+        {
+            if (!(thing is IAttackTarget target)) return false;
+            AttackTargetsCache cache = map.attackTargetsCache;
+            if (ContainsReference(all(cache), target)) return true;
+            foreach (HashSet<IAttackTarget> set in hostile(cache).Values) if (ContainsReference(set, target)) return true;
+            return thing is Pawn pawn && (ContainsReference(aggressive(cache), pawn) || ContainsReference(factionless(cache), pawn));
+        }
+
+        private static bool ContainsReference<T>(HashSet<T> set, T target) where T : class
+            => set != null && set.TryGetValue(target, out T actual) && ReferenceEquals(actual, target);
+
         public static void Remove(Map map, Thing thing)
         {
             if (!(thing is IAttackTarget target)) return;

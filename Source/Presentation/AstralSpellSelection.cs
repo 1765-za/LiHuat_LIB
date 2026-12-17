@@ -18,13 +18,14 @@ namespace LihuatLib.Presentation
             List<IntVec3> range = null, area = null;
             bool Valid(LocalTargetInfo target) => caster.Spawned && caster.Map == map && Find.CurrentMap == map
                 && LihuatGame.Current.AstralArts.SpellCastFailure(entry, spell, target) == null;
-            Find.Targeter.BeginTargeting(new TargetingParameters {
+            TargetingParameters parameters = SkillTargeting.Register(new TargetingParameters {
                 canTargetLocations = spell.target == AstralSpellTarget.Cell, canTargetPawns = spell.target != AstralSpellTarget.Cell,
                 canTargetBuildings = spell.target == AstralSpellTarget.Enemy,
                 canTargetItems = spell.target == AstralSpellTarget.Enemy,
                 mustBeSelectable = false, mapObjectTargetsMustBeAutoAttackable = false,
                 validator = info => info.Thing == null || info.Thing is Pawn || info.Thing is Building || Combat.CombatProxyRegistry.Alive(info.Thing)
-            }, target => { if (Valid(target)) AstralSpellGizmos.Cast(entry, spell, target); }, target =>
+            }, caster);
+            Find.Targeter.BeginTargeting(parameters, target => { if (Valid(target)) AstralSpellGizmos.Cast(entry, spell, target); }, target =>
             {
                 if (!caster.Spawned || caster.Map != map || Find.CurrentMap != map) return;
                 if (previous != caster.Position) { previous = caster.Position; range = Cells(previous, rank.range, map); }

@@ -24,6 +24,50 @@ namespace LihuatLib.Mechanisms
 
         public static bool Withdraw(Pawn pawn) => Remove(pawn, false);
 
+        public static bool HasResidue(Pawn pawn) => RegistrationStorage.HasResidue(pawn);
+
+        public static bool ApplyThing(Thing thing)
+        {
+            if (thing == null) return false;
+            if (thing is Pawn pawn) return Apply(pawn);
+            using (new OperationScope(OperationKind.TerminalDeath, thing))
+            {
+                try { return ApplyNonPawnBody(thing); }
+                catch (Exception e) { LastFailure = e.GetType().Name + ": " + e.Message; Incomplete++; return false; }
+            }
+        }
+
+        private static bool ApplyNonPawnBody(Thing thing)
+        {
+            LastFailure = null;
+            ThingOwner container = thing.holdingOwner;
+            Map map = thing.MapHeld;
+            CellRect footprint = MapRegistrationStorage.Footprint(thing);
+            // Allow standard Destroy/DeSpawn lifecycle cleanup (e.g. MapComponent unregistration, audio/mesh release)
+            // before falling back to raw unpatched departure for entities that override Destroy/DeSpawn to no-op.
+            if (!thing.Destroyed)
+            {
+                try { thing.Destroy(DestroyMode.Vanish); }
+                catch { }
+            }
+            if (thing.Spawned)
+            {
+                try { thing.DeSpawn(DestroyMode.Vanish); }
+                catch { }
+            }
+            ErasureDeparture.Remove(thing);
+            RegistrationStorage.Process(thing, container, footprint, true);
+            if (RegistrationStorage.Process(thing, container, footprint, false))
+            { LastFailure = "Terminal thing registration retained."; Incomplete++; return false; }
+            MapState(thing) = -3;
+            thing.holdingOwner = null;
+            RenderDefenseRules.OnThingSuppressed(thing, map, footprint);
+            bool result = MapState(thing) == -3 && thing.Destroyed && !thing.Spawned && thing.holdingOwner == null;
+            if (result) Verified++;
+            else { LastFailure = "Terminal thing state retained."; Incomplete++; }
+            return result;
+        }
+
         private static bool Remove(Pawn pawn, bool stopObservers)
         {
             if (pawn == null) return false;
@@ -40,8 +84,11 @@ namespace LihuatLib.Mechanisms
             LastFailure = null;
             ThingOwner container = pawn.holdingOwner;
             Corpse corpse = container?.Owner as Corpse;
+            Map map = pawn.MapHeld ?? corpse?.MapHeld;
             CellRect footprint = MapRegistrationStorage.Footprint(pawn);
+            CellRect corpseFootprint = corpse != null ? MapRegistrationStorage.Footprint(corpse) : CellRect.Empty;
             LihuatGame.Current?.Admission.Forget(pawn);
+            RegenerationRecordScribe.CaptureLineage(pawn);
             if (stopObservers) ErasureObservers.Stop(pawn);
             ErasureRelations.Remove(pawn);
             ErasureCorpse.Retire(corpse);
@@ -50,6 +97,7 @@ namespace LihuatLib.Mechanisms
             if (RegistrationStorage.Process(pawn, container, footprint, false))
             { LastFailure = "Terminal registration retained."; Incomplete++; return false; }
             Commit(pawn);
+            RenderDefenseRules.OnPawnErased(pawn, corpse, map, footprint, corpseFootprint);
             Find.ColonistBar?.MarkColonistsDirty();
             bool result = (PawnLife.Dead(pawn) || !stopObservers && pawn.health == null)
                 && MapState(pawn) == -3 && pawn.markedForDiscard && pawn.holdingOwner == null

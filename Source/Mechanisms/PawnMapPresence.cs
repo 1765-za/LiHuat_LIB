@@ -40,31 +40,47 @@ namespace LihuatLib.Mechanisms
         public static bool Registered(Pawn pawn, Map map) => Placed(pawn, map) && Complete(pawn, map);
 
         public static bool Complete(Pawn pawn, Map map) => pawn != null && map != null
-            && (pawn.def.drawerType == DrawerType.None || ReferenceListStorage<Thing>.Contains(drawables(map.dynamicDrawManager), pawn))
-            && (!pawn.mindState.Active || ReferenceListStorage<Pawn>.Contains(spawned(map.mapPawns), pawn) && InFaction(pawn, map));
+            && (pawn.def.drawerType == DrawerType.None || ReferenceListStorage<Thing>.CountOf(drawables(map.dynamicDrawManager), pawn) == 1)
+            && (!pawn.mindState.Active || ReferenceListStorage<Pawn>.CountOf(spawned(map.mapPawns), pawn) == 1 && InFaction(pawn, map));
 
         public static bool Restore(Pawn pawn, Map map)
         {
             if (pawn?.Spawned != true || pawn.Map != map || Core.PawnLife.Dead(pawn) || drawing(map.dynamicDrawManager)) return false;
             bool changed = false;
-            if (pawn.mindState.Active && (!ReferenceListStorage<Pawn>.Contains(spawned(map.mapPawns), pawn) || !InFaction(pawn, map)))
+            if (pawn.mindState.Active)
             {
-                register(map.mapPawns, pawn);
-                bool repaired = ReferenceListStorage<Pawn>.Ensure(spawned(map.mapPawns), pawn);
-                if (pawn.Faction != null)
+                int spawnedCount = ReferenceListStorage<Pawn>.CountOf(spawned(map.mapPawns), pawn);
+                if (spawnedCount == 0 || !InFaction(pawn, map))
                 {
-                    object bucket = factions.GetValue(map.mapPawns);
-                    var groups = (Dictionary<Faction, List<Pawn>>)lists.GetValue(bucket);
-                    if (!groups.TryGetValue(pawn.Faction, out List<Pawn> members)) groups.Add(pawn.Faction, members = new List<Pawn>());
-                    repaired |= ReferenceListStorage<Pawn>.Ensure(members, pawn);
+                    register(map.mapPawns, pawn);
+                    bool repaired = ReferenceListStorage<Pawn>.Ensure(spawned(map.mapPawns), pawn);
+                    repaired |= ReferenceListStorage<Pawn>.Deduplicate(spawned(map.mapPawns), pawn);
+                    if (pawn.Faction != null)
+                    {
+                        object bucket = factions.GetValue(map.mapPawns);
+                        var groups = (Dictionary<Faction, List<Pawn>>)lists.GetValue(bucket);
+                        if (!groups.TryGetValue(pawn.Faction, out List<Pawn> members)) groups.Add(pawn.Faction, members = new List<Pawn>());
+                        repaired |= ReferenceListStorage<Pawn>.Ensure(members, pawn);
+                    }
+                    if (pawn.IsPrisonerOfColony) repaired |= ReferenceListStorage<Pawn>.Ensure(prisoners(map.mapPawns), pawn);
+                    if (pawn.IsSlaveOfColony) repaired |= ReferenceListStorage<Pawn>.Ensure(slaves(map.mapPawns), pawn);
+                    if (repaired) notify(map.mapPawns);
+                    changed = true;
                 }
-                if (pawn.IsPrisonerOfColony) repaired |= ReferenceListStorage<Pawn>.Ensure(prisoners(map.mapPawns), pawn);
-                if (pawn.IsSlaveOfColony) repaired |= ReferenceListStorage<Pawn>.Ensure(slaves(map.mapPawns), pawn);
-                if (repaired) notify(map.mapPawns);
-                changed = true;
+                else if (spawnedCount > 1 && ReferenceListStorage<Pawn>.Deduplicate(spawned(map.mapPawns), pawn))
+                {
+                    notify(map.mapPawns);
+                    changed = true;
+                }
             }
-            if (pawn.def.drawerType != DrawerType.None && !ReferenceListStorage<Thing>.Contains(drawables(map.dynamicDrawManager), pawn))
-            { draw(map.dynamicDrawManager, pawn); ReferenceListStorage<Thing>.Ensure(drawables(map.dynamicDrawManager), pawn); changed = true; }
+            if (pawn.def.drawerType != DrawerType.None)
+            {
+                int drawCount = ReferenceListStorage<Thing>.CountOf(drawables(map.dynamicDrawManager), pawn);
+                if (drawCount == 0)
+                { draw(map.dynamicDrawManager, pawn); ReferenceListStorage<Thing>.Ensure(drawables(map.dynamicDrawManager), pawn); changed = true; }
+                else if (drawCount > 1 && ReferenceListStorage<Thing>.Deduplicate(drawables(map.dynamicDrawManager), pawn))
+                { changed = true; }
+            }
             if (changed)
             {
                 pawn.Drawer.renderer.SetAllGraphicsDirty();

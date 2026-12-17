@@ -1,4 +1,5 @@
 using HarmonyLib;
+using LihuatLib.Core;
 using RimWorld;
 using Verse;
 
@@ -16,7 +17,8 @@ namespace LihuatLib.Mechanisms
                 AccessTools.Method(typeof(RestorationBoundary), nameof(AllowsState)), 0);
             NativeIlGuards.FilterArguments(resurrect, AccessTools.Method(typeof(RestorationBoundary), nameof(Completed)), 0);
         }
-        private static bool Allows(Pawn pawn) => LihuatGame.Current?.Regeneration.AllowsRestoration(pawn) != false;
+        private static bool Allows(Pawn pawn) => DeveloperExecution.Allows(pawn)
+            || LihuatGame.Current?.Regeneration.AllowsRestoration(pawn) != false;
         private static bool AllowsResurrection(Pawn pawn) => pawn?.health != null && Allows(pawn);
         private static bool AllowsState(Pawn_HealthTracker health) => Allows(owner(health));
         private static bool Completed(Pawn pawn, bool result)

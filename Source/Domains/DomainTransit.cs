@@ -137,6 +137,7 @@ namespace LihuatLib.Domains
 
         internal static Thing PrepareDeparture(Thing thing, Map arena = null)
         {
+            if (thing is Corpse emptyCorpse && emptyCorpse.InnerPawn == null) { if (!emptyCorpse.Destroyed) using (new OperationScope(OperationKind.TerminalDeath, emptyCorpse)) emptyCorpse.Destroy(DestroyMode.Vanish); return null; }
             if (thing is not Pawn pawn) return thing?.Destroyed == false ? thing : null;
             Thing body = MemberBody(pawn);
             bool worldDead = body == null && !pawn.Destroyed && !pawn.Discarded && Find.WorldPawns?.AllPawnsDead.Contains(pawn) == true;

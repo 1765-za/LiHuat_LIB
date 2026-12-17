@@ -39,6 +39,7 @@ namespace LihuatLib.StarBlood
             if (movementAllowed && moving == pawn || MapTransfer.InHandoff(thing) || !Protects(pawn)) return false;
             Find(pawn).Dirty = true;
             BlockedRemoval++;
+            TransformationSpawnGuard.NoteBlockedRemoval(pawn);
             return true;
         }
         public static bool BlocksWrite(FieldInfo field, object target, object value)
@@ -50,6 +51,8 @@ namespace LihuatLib.StarBlood
             if (!anchor.Rejects(field, target, value)) return false;
             anchor.Dirty = true;
             BlockedWrites++;
+            if (field.Name is "mapIndexOrState" or "healthState" or nameof(Thing.holdingOwner))
+                TransformationSpawnGuard.NoteBlockedRemoval(anchor.Pawn);
             return true;
         }
         internal static bool BlocksComponentMutation(object collection)

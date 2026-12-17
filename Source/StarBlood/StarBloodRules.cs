@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using RimWorld;
@@ -142,6 +143,49 @@ namespace LihuatLib.StarBlood
             marker = Subject.Pawn.health.hediffSet.GetFirstHediffOfDef(Subject.MarkerDef);
             markerPawn = Subject.Pawn;
             if (Configuration.HighMechanismPolicy.Scanning) injections.Initialize(Subject.Pawn);
+        }
+
+        internal Action CaptureDeveloperChanges()
+        {
+            StarBloodSubject subject = Subject;
+            Pawn pawn = subject?.Pawn;
+            if (pawn?.health?.hediffSet == null || !DeveloperExecution.Allows(pawn)) return null;
+            Map map = pawn.Map;
+            CellRect footprint = map != null ? MapRegistrationStorage.Footprint(pawn) : CellRect.Empty;
+            bool wasDead = PawnLife.Dead(pawn);
+            Hediff[] before = pawn.health.hediffSet.hediffs.ToArray();
+            float[] severities = before.Select(hediff => hediff.Severity).ToArray();
+            bool hadMarker = before.Any(hediff => hediff.def == subject.MarkerDef);
+            return () =>
+            {
+                if (!DeveloperExecution.Allows(pawn)) return;
+                if ((pawn.Destroyed || pawn.Discarded) && pawn.Corpse is not { Destroyed: false })
+                {
+                    if (map != null && !map.Disposed)
+                        using (new OperationScope(OperationKind.TerminalDeath, pawn)) MapTransferResidue.Clear(map, pawn, footprint);
+                    RenderDefenseRules.OnPawnErased(pawn, null, map, footprint, CellRect.Empty);
+                    Find.ColonistBar?.MarkColonistsDirty();
+                }
+                else if (PawnLife.Dead(pawn))
+                {
+                    CorpseRegistration.SettleDeveloperDeath(pawn, map, footprint);
+                }
+                if (Subject != subject) return;
+                if (PawnLife.Dead(pawn) || pawn.Destroyed || pawn.Discarded)
+                {
+                    subject.State.DeveloperDeathPawnId = pawn.ThingID;
+                    return;
+                }
+                List<Hediff> after = pawn.health.hediffSet.hediffs;
+                if (hadMarker || subject.State.DeveloperRemovedMarker)
+                    subject.State.DeveloperRemovedMarker = !after.Any(hediff => hediff.def == subject.MarkerDef);
+                PinnedHediffs.AcceptDeveloperChanges(pawn);
+                bool healthChanged = after.Count != before.Length;
+                for (int i = 0; !healthChanged && i < before.Length; i++)
+                    healthChanged = !ReferenceEquals(before[i], after[i]) || severities[i] != after[i].Severity;
+                if (healthChanged || wasDead || subject.State.DeveloperDeathPawnId == pawn.ThingID) AcceptHealthExchange();
+                else Anchor.AcceptLocation();
+            };
         }
 
         public void BindDeferred(Delegate work, Pawn owner)

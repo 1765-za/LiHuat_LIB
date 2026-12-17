@@ -82,7 +82,9 @@ namespace LihuatLib.Mechanisms
         private static bool BeginPreparation(out RegenerationFlow.Scope scope)
         {
             scope = default;
-            return LihuatGame.Current == null || LihuatGame.Current.Regeneration.BeginPreparation(out scope);
+            if (LihuatGame.Current == null || LihuatGame.Current.Regeneration.BeginPreparation(out scope)) return true;
+            PawnGenerationBoundary.ThrowIfCancelling();
+            return false;
         }
         private static bool BeginPreparedPawn(out RegenerationFlow.Scope scope, out Pawn result)
         { result = null; return BeginPreparation(out scope); }

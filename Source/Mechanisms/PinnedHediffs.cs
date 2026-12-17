@@ -104,23 +104,38 @@ namespace LihuatLib.Mechanisms
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
             if (!Contains(hediff)) return true;
+            if (DeveloperExecution.Allows(hediff.pawn)) { Unpin(hediff); return true; }
             BlockedRemovals++; return false;
         }
         public static bool AllowSeverity(Hediff hediff, float value)
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
-            if (game != Current.Game || hediff == null || !entries.TryGetValue(hediff, out Entry entry) || !Active(entry) || value == entry.Severity) return true;
+            if (game != Current.Game || hediff == null || !entries.TryGetValue(hediff, out Entry entry) || !Active(entry)
+                || value == entry.Severity || DeveloperExecution.Allows(hediff.pawn)) return true;
             BlockedWrites++; return false;
         }
         private static bool Protected(List<Hediff> list, Hediff hediff) => Configuration.HighMechanismPolicy.Maintenance && game == Current.Game && list != null
             && lists.TryGetValue(list, out Owner owner) && ReferenceEquals(owner.Set.hediffs, list)
-            && hediff != null && entries.TryGetValue(hediff, out Entry entry) && Active(entry) && ReferenceEquals(entry.Owner, owner);
+            && hediff != null && entries.TryGetValue(hediff, out Entry entry) && Active(entry) && ReferenceEquals(entry.Owner, owner)
+            && !DeveloperExecution.Allows(owner.Pawn);
+
+        internal static void AcceptDeveloperChanges(Pawn pawn)
+        {
+            if (game != Current.Game || !DeveloperExecution.Allows(pawn) || !owners.TryGetValue(pawn, out Owner owner)) return;
+            for (int i = owner.Entries.Count - 1; i >= 0; i--)
+            {
+                Entry entry = owner.Entries[i];
+                if (!owner.Set.hediffs.Contains(entry.Hediff)) Unpin(entry.Hediff);
+                else entry.Severity = Math.Max(.001f, severity(entry.Hediff));
+            }
+        }
 
         public static void Reconcile(Pawn pawn) => Reconcile(pawn, false);
         private static void Reconcile(Pawn pawn, bool explicitPin)
         {
             if (!Configuration.HighMechanismPolicy.Maintenance && !explicitPin) return;
-            if (game != Current.Game || pawn == null || !owners.TryGetValue(pawn, out Owner owner) || writing) return;
+            if (game != Current.Game || pawn == null || !owners.TryGetValue(pawn, out Owner owner) || writing
+                || DeveloperExecution.Allows(pawn)) return;
             writing = true;
             try
             {

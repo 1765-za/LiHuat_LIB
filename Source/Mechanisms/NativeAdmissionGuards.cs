@@ -13,6 +13,8 @@ namespace LihuatLib.Mechanisms
         internal static void Install()
         {
             PawnGenerationBoundary.Install();
+            NativeIlGuards.Filter(AccessTools.Method(typeof(ThingMaker), nameof(ThingMaker.MakeThing), new[] { typeof(ThingDef), typeof(ThingDef) }),
+                AccessTools.Method(typeof(TransformationSpawnGuard), nameof(TransformationSpawnGuard.Made)));
             QuestGenerationBoundary.Install();
             MethodInfo gate = AccessTools.Method(typeof(NativeAdmissionGuards), nameof(Admit));
             NativeIlGuards.Scoped(AccessTools.Method(typeof(SkipUtility), nameof(SkipUtility.SkipTo)),
@@ -24,6 +26,7 @@ namespace LihuatLib.Mechanisms
                 new[] { typeof(Thing), typeof(IntVec3), typeof(Map), typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool) });
             NativeIlGuards.RegisterLayer(spawn, typeof(SpawnCompletion).FullName, NativeIlGuards.BodyOrder,
                 body => SpawnCompletionEmitter.CatchRejected(spawn, body));
+            NativeIlGuards.Filter(spawn, AccessTools.Method(typeof(TransformationSpawnGuard), nameof(TransformationSpawnGuard.Spawned)));
             NativeIlGuards.Scoped(spawn,
                 AccessTools.Method(typeof(NativeAdmissionGuards), nameof(BeginSpawn)), new[] { 0, 1, 2, 5 },
                 AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndSpawn)), Array.Empty<int>());
@@ -57,21 +60,35 @@ namespace LihuatLib.Mechanisms
                 body => IlBoundaryEmitter.Scope(pawnSetup, body,
                     AccessTools.Method(typeof(NativeAdmissionGuards), nameof(BeginSetup)), new[] { 0 },
                     AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndSetup)), Array.Empty<int>()));
+            MethodInfo pawnExpose = AccessTools.DeclaredMethod(typeof(Pawn), nameof(Pawn.ExposeData));
+            NativeIlGuards.RegisterLayer(pawnExpose, typeof(NativeAdmissionGuards).FullName + ".Deserialization", NativeIlGuards.ScopeOrder,
+                body => IlBoundaryEmitter.Scope(pawnExpose, body,
+                    AccessTools.Method(typeof(NativeAdmissionGuards), nameof(BeginExpose)), new[] { 0 },
+                    AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndExpose)), Array.Empty<int>()));
         }
 
-        private static bool Admit(Thing thing) => !(thing is Pawn pawn)
-            || LihuatGame.Current?.Lifecycle.AllowsRegistration(pawn) != false
-                && (pawn.MapHeld == null || LihuatGame.Current?.Domains.AllowsSpawn(pawn, pawn.MapHeld) != false);
-        private static bool AdmitSpawn(Thing thing, Map map)
+        private static bool Admit(Thing thing) => !TransformationSpawnGuard.IsRejectedProduct(thing)
+            && (!(thing is Pawn pawn)
+                || LihuatGame.Current?.Lifecycle.AllowsRegistration(pawn) != false
+                    && (pawn.MapHeld == null || LihuatGame.Current?.Domains.AllowsSpawn(pawn, pawn.MapHeld) != false));
+        private static bool AdmitSpawnCore(Thing thing, Map map)
         {
             if (LihuatGame.Current?.Domains.AllowsDestination(thing, map) == false) return false;
             return Admit(thing) && (thing is not Pawn pawn || LihuatGame.Current?.Domains.AllowsSpawn(pawn, map) != false);
         }
+        private static bool AdmitSpawn(Thing thing, Map map)
+        {
+            if (Scribe.mode == LoadSaveMode.LoadingVars || Scribe.mode == LoadSaveMode.ResolvingCrossRefs || Scribe.mode == LoadSaveMode.PostLoadInit)
+                return AdmitSpawnCore(thing, map);
+            if (!TransformationSpawnGuard.AllowsSpawn(thing, map, afterLoad: false)) return false;
+            return AdmitSpawnCore(thing, map);
+        }
         private static bool BeginSpawn(Thing thing, IntVec3 cell, Map map, bool afterLoad, out SpawnCompletion.State state, ref Thing result)
         {
             state = default; result = thing;
+            if (!TransformationSpawnGuard.AllowsSpawn(thing, map, afterLoad)) { result = null; return false; }
             if (thing is Pawn pawn && LihuatGame.Current?.Lifecycle.AllowsMovement(pawn, map, cell) == false
-                || !AdmitSpawn(thing, map)) return false;
+                || !AdmitSpawnCore(thing, map)) return false;
             state = SpawnCompletion.Begin(thing, map);
             state.Handoff = SubmapTransferScope.Begin(thing, cell, map, afterLoad);
             state.Handoff?.Detach();
@@ -96,16 +113,31 @@ namespace LihuatLib.Mechanisms
         private static void EndSkip(IDisposable scope) => scope?.Dispose();
         private static bool AdmitFlightSpawn(Pawn pawn, Map map)
         {
+            if (!TransformationSpawnGuard.AllowsSpawn(pawn, map, afterLoad: false)) return false;
             if (LihuatGame.Current?.Domains.AllowsDestination(pawn, map) == false) return false;
             if (pawn == null || map == null || pawn.Spawned || OperationScope.Transferring || OperationScope.Terminates(pawn)) return true;
             return Admit(pawn) && LihuatGame.Current?.Domains.AllowsSpawn(pawn, map) != false;
         }
-        private static bool AdmitWorld(Pawn pawn) => LihuatGame.Current?.Domains.AllowsWorld(pawn) != false
+        private static bool AdmitWorld(Pawn pawn) => TransformationSpawnGuard.AllowsWorldEntry(pawn)
+            && LihuatGame.Current?.Domains.AllowsWorld(pawn) != false
             && (Admit(pawn) || PawnLife.Dead(pawn) && !pawn.Spawned && !pawn.Discarded
                 && (LifecycleExecution.EndingLife(pawn) || pawn.Corpse?.InnerPawn == pawn));
-        private static Pawn Generated(Pawn result) { if (result != null) LihuatGame.Current?.Lifecycle.Generated(result); return result; }
+        private static Pawn Generated(Pawn result)
+        {
+            if (result != null) LihuatGame.Current?.Lifecycle.Generated(result);
+            return result;
+        }
         private static void BeforeGeneration() => LihuatGame.Current?.Regeneration.BeforeGeneration();
         private static bool BeginSetup(Pawn pawn, out Pawn state) { state = pawn; return true; }
         private static void EndSetup(Pawn pawn) { if (pawn?.Spawned == true) LihuatGame.Current?.Lifecycle.Registered(pawn); }
+        private static bool BeginExpose(Pawn pawn, out Pawn state)
+        {
+            state = Scribe.mode == LoadSaveMode.LoadingVars && Current.ProgramState == ProgramState.Playing ? pawn : null;
+            return true;
+        }
+        private static void EndExpose(Pawn pawn)
+        {
+            if (pawn != null) LihuatGame.Current?.Regeneration.ObserveDeserialized(pawn);
+        }
     }
 }

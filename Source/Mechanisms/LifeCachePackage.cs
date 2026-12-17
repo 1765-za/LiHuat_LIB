@@ -13,7 +13,7 @@ namespace LihuatLib.Mechanisms
         private const long Magic = 0x314843414354494C;
         private const int Published = 0x5A17CACE;
         private const int MaximumKeyBytes = 64 * 1024;
-        private const int AppendBufferBytes = 64 * 1024;
+        private const int AppendBufferBytes = 256 * 1024;
         private readonly object gate = new object();
         private readonly Dictionary<string, Entry> index = new Dictionary<string, Entry>(StringComparer.Ordinal);
         private readonly LifeCacheOwner owner;
@@ -85,6 +85,7 @@ namespace LihuatLib.Mechanisms
             private LifeCachePackage package;
             internal BinaryWriter Writer;
             private readonly List<LifePreparedCacheWrite> staged = new();
+            private readonly Dictionary<string, long> latestStagedOffset = new(StringComparer.Ordinal);
 
             internal void Enter(LifeCachePackage owner)
             {
@@ -97,13 +98,14 @@ namespace LihuatLib.Mechanisms
             }
 
             internal bool HasNewerStaged(string key, long offset)
-            {
-                for (int i = staged.Count - 1; i >= 0; i--)
-                    if (staged[i].Key == key && staged[i].Offset > offset) return true;
-                return false;
-            }
+                => latestStagedOffset.TryGetValue(key, out long latest) && latest > offset;
 
-            internal void AddStaged(LifePreparedCacheWrite write) => staged.Add(write);
+            internal void AddStaged(LifePreparedCacheWrite write)
+            {
+                staged.Add(write);
+                if (!latestStagedOffset.TryGetValue(write.Key, out long latest) || write.Offset > latest)
+                    latestStagedOffset[write.Key] = write.Offset;
+            }
 
             internal void CommitPackage()
             {
@@ -134,6 +136,7 @@ namespace LihuatLib.Mechanisms
                 finally
                 {
                     staged.Clear();
+                    latestStagedOffset.Clear();
                     if (owner != null) Monitor.Exit(owner.gate);
                 }
             }
@@ -145,6 +148,7 @@ namespace LihuatLib.Mechanisms
                 package = null;
                 Writer = null;
                 staged.Clear();
+                latestStagedOffset.Clear();
                 try { writer?.Dispose(); }
                 finally { if (owner != null) Monitor.Exit(owner.gate); }
             }

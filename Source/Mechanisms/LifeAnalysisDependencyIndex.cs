@@ -17,6 +17,18 @@ namespace LihuatLib.Mechanisms
         internal IReadOnlySet<MethodInfo> Replace(LifeAnalysisKey root, IEnumerable<MethodInfo> methods)
         {
             var current = new HashSet<MethodInfo>(methods.Select(MethodIdentity.Declaration));
+            return ReplaceCore(root, current);
+        }
+
+        internal IReadOnlySet<MethodInfo> ReplaceDeclared(LifeAnalysisKey root, MethodInfo[] methods)
+        {
+            var current = new HashSet<MethodInfo>(methods.Length);
+            for (int i = 0; i < methods.Length; i++) current.Add(MethodIdentity.Declaration(methods[i]));
+            return ReplaceCore(root, current);
+        }
+
+        private IReadOnlySet<MethodInfo> ReplaceCore(LifeAnalysisKey root, HashSet<MethodInfo> current)
+        {
             if (byRoot.TryGetValue(root, out HashSet<MethodInfo> previous))
                 foreach (MethodInfo method in previous)
                 {

@@ -19,6 +19,13 @@ namespace LihuatLib.Mechanisms
             internal int Attempts;
             internal IOException PreparationError;
         }
+        private sealed class CommitGroup
+        {
+            internal List<Job> Jobs;
+            internal List<LifePreparedCacheWrite> Writes;
+            internal bool Succeeded;
+            internal Exception Error;
+        }
         private readonly LifeAnalysisDiskCache cache;
         private readonly Func<LifeAnalysisKey, int, bool> current;
         private readonly int maximumBytes;
@@ -28,9 +35,13 @@ namespace LihuatLib.Mechanisms
         private readonly List<Job> ready = new List<Job>();
         private Job[] preparedOrder;
         private Task preparation;
-        internal Task ActiveTask => preparation;
-        internal int Pending => queued.Count + running.Count + ready.Count;
-        internal int Running => running.Count == 0 ? 0 : 1;
+        private Task committing;
+        private CommitGroup[] committingGroups;
+        private int committingJobs;
+        internal Task ActiveTask => preparation ?? committing;
+        internal Task CommitTask => committing;
+        internal int Pending => queued.Count + running.Count + ready.Count + committingJobs;
+        internal int Running => (running.Count == 0 ? 0 : 1) + (committing != null ? 1 : 0);
         internal long Bytes { get; private set; }
         internal long PeakBytes { get; private set; }
         internal int Skipped { get; private set; }
@@ -60,15 +71,155 @@ namespace LihuatLib.Mechanisms
         }
         internal void Poll(bool startup, bool canPrepare)
         {
+            if (committing?.IsCompleted == true)
+            {
+                Task finished = committing;
+                CommitGroup[] groups = committingGroups;
+                committingGroups = null;
+                committing = null;
+                committingJobs = 0;
+                finished.GetAwaiter().GetResult();
+                CompleteCommitGroups(groups);
+            }
             if (ready.Count == 0 && preparation?.IsCompleted == true)
             {
                 preparation.GetAwaiter().GetResult();
                 ready.AddRange(preparedOrder ?? (IEnumerable<Job>)running);
                 preparedOrder = null; running.Clear(); preparation = null;
             }
-            if (ready.Count == 0) return;
-            CommitReady(startup && ready.Count > 1);
+            if (ready.Count > 0 && committing == null)
+            {
+                bool batchMode = startup && ready.Count > 1;
+                if (batchMode && LibraryMod.UseDualNative && LifeCachePackage.WriteBatch.BeforeFlushForTest == null)
+                    StartAsyncCommitReady();
+                else
+                    CommitReady(batchMode);
+            }
             if (startup && canPrepare) Schedule(true);
+        }
+
+        private void StartAsyncCommitReady()
+        {
+            int kept = 0;
+            var groups = new List<CommitGroup>();
+            List<Job> groupJobs = null;
+            List<LifePreparedCacheWrite> groupWrites = null;
+            LifeCachePackage groupPackage = null;
+            int stagedCount = 0;
+
+            void FlushGroup()
+            {
+                if (groupJobs == null || groupJobs.Count == 0) return;
+                groups.Add(new CommitGroup { Jobs = groupJobs, Writes = groupWrites });
+                stagedCount += groupJobs.Count;
+                groupJobs = null;
+                groupWrites = null;
+                groupPackage = null;
+            }
+
+            for (int i = 0; i < ready.Count; i++)
+            {
+                Job done = ready[i];
+                if (done.PreparationError != null)
+                {
+                    FlushGroup();
+                    if (!current(done.Key, done.Generation) || queued.ContainsKey(done.Key)) Stale++;
+                    else if (++done.Attempts < 4)
+                    {
+                        Retries++; done.PreparationError = null;
+                        done.RetryAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 20;
+                        queued.Add(done.Key, order.AddLast(done)); continue;
+                    }
+                    else cache.PreparationFailed(done.Key, done.PreparationError);
+                    done.Bytes = null; Bytes -= done.Length; continue;
+                }
+                if (done.Prepared == null) { Bytes -= done.Length; continue; }
+                if (!current(done.Key, done.Generation))
+                { Stale++; done.Prepared.Dispose(); Bytes -= done.Length; continue; }
+                if (Stopwatch.GetTimestamp() < done.RetryAt) { ready[kept++] = done; continue; }
+                if (groupPackage != null && groupPackage != done.Prepared.Package) FlushGroup();
+                if (groupJobs == null)
+                {
+                    groupPackage = done.Prepared.Package;
+                    groupJobs = new List<Job>();
+                    groupWrites = new List<LifePreparedCacheWrite>();
+                }
+                groupJobs.Add(done);
+                groupWrites.Add(done.Prepared);
+            }
+            FlushGroup();
+            if (kept < ready.Count) ready.RemoveRange(kept, ready.Count - kept);
+            if (groups.Count == 0) return;
+
+            // Merge multiple groups targeting the same package so parallel workers never contend on the same package lock.
+            var byPackage = new Dictionary<LifeCachePackage, CommitGroup>(groups.Count);
+            for (int i = 0; i < groups.Count; i++)
+            {
+                CommitGroup g = groups[i];
+                LifeCachePackage pkg = g.Writes[0].Package;
+                if (byPackage.TryGetValue(pkg, out CommitGroup existing))
+                {
+                    existing.Jobs.AddRange(g.Jobs);
+                    existing.Writes.AddRange(g.Writes);
+                }
+                else byPackage.Add(pkg, g);
+            }
+            CommitGroup[] merged = byPackage.Values.ToArray();
+            committingGroups = merged;
+            committingJobs = stagedCount;
+            committing = Task.Run(() =>
+            {
+                static void RunGroup(LifeAnalysisDiskCache diskCache, CommitGroup g)
+                {
+                    try { g.Succeeded = diskCache.TryCommitPackage(g.Writes, out g.Error); }
+                    catch (Exception error) { g.Succeeded = false; g.Error = error; }
+                }
+                if (merged.Length == 1)
+                {
+                    RunGroup(cache, merged[0]);
+                    return;
+                }
+                int workers = Math.Min(4, merged.Length);
+                Parallel.For(0, merged.Length, new ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = TaskScheduler.Default },
+                    i => RunGroup(cache, merged[i]));
+            });
+        }
+
+        private void CompleteCommitGroups(CommitGroup[] groups)
+        {
+            if (groups == null) return;
+            long retryAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 20;
+            for (int i = 0; i < groups.Length; i++)
+            {
+                CommitGroup group = groups[i];
+                if (group.Succeeded)
+                {
+                    for (int g = 0; g < group.Jobs.Count; g++)
+                    {
+                        group.Jobs[g].Prepared.Dispose();
+                        Bytes -= group.Jobs[g].Length;
+                    }
+                    continue;
+                }
+                bool retryable = group.Error is IOException io && LifeAnalysisDiskCache.Retryable(io);
+                bool reportedFailure = false;
+                for (int g = 0; g < group.Jobs.Count; g++)
+                {
+                    Job job = group.Jobs[g];
+                    if (retryable && ++job.Attempts < 4)
+                    {
+                        Retries++;
+                        job.RetryAt = retryAt;
+                        ready.Add(job);
+                    }
+                    else
+                    {
+                        if (!reportedFailure) { cache.CommitFailed(group.Error); reportedFailure = true; }
+                        job.Prepared.Dispose();
+                        Bytes -= job.Length;
+                    }
+                }
+            }
         }
 
         private void CommitReady(bool batchMode)
@@ -170,12 +321,12 @@ namespace LihuatLib.Mechanisms
         }
         internal bool Schedule(bool startup)
         {
-            if (running.Count > 0 || !startup && ready.Count > 0) return false;
+            if (running.Count > 0 || committing != null || !startup && ready.Count > 0) return false;
             int batchBytes = 0;
             int available = order.Count;
             bool batch = startup && LibraryMod.UseDualNative;
-            int maxItems = batch ? 256 : startup ? 16 : 1;
-            int maxBytes = batch ? 4 * 1024 * 1024 : 1024 * 1024;
+            int maxItems = batch ? 512 : startup ? 16 : 1;
+            int maxBytes = batch ? 8 * 1024 * 1024 : 1024 * 1024;
             while (order.Count > 0 && available-- > 0 && running.Count < maxItems)
             {
                 Job job = order.First.Value;
@@ -211,25 +362,64 @@ namespace LihuatLib.Mechanisms
                 }
                 catch (Exception error) { PreparationFailed(job, error); failedEarly.Add(job); }
             }
-            foreach (var group in groups)
+            var groupList = new List<KeyValuePair<LifeCachePackage, List<(Job Job, LifeCachePackage.Frame Frame)>>>(groups.Count);
+            foreach (var group in groups) groupList.Add(group);
+            if (LibraryMod.UseDualNative && groupList.Count > 1)
             {
-                try
+                var perGroup = new Job[groupList.Count][];
+                int workers = Math.Min(4, groupList.Count);
+                Parallel.For(0, groupList.Count, new ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = TaskScheduler.Default }, g =>
                 {
-                    LifePreparedCacheWrite[] prepared = group.Key.Prepare(group.Value.Select(item => item.Frame).ToArray());
-                    for (int i = 0; i < prepared.Length; i++)
+                    var group = groupList[g];
+                    var items = group.Value;
+                    var outJobs = new Job[items.Count];
+                    try
                     {
-                        Job job = group.Value[i].Job;
-                        job.Prepared = prepared[i];
-                        job.Bytes = null;
-                        ordered.Add(job);
+                        var frames = new LifeCachePackage.Frame[items.Count];
+                        for (int i = 0; i < items.Count; i++) frames[i] = items[i].Frame;
+                        LifePreparedCacheWrite[] prepared = group.Key.Prepare(frames);
+                        for (int i = 0; i < prepared.Length; i++)
+                        {
+                            Job job = items[i].Job;
+                            job.Prepared = prepared[i];
+                            job.Bytes = null;
+                            outJobs[i] = job;
+                        }
                     }
-                }
-                catch (Exception error)
-                {
-                    foreach (var item in group.Value)
+                    catch (Exception error)
                     {
-                        PreparationFailed(item.Job, error);
-                        ordered.Add(item.Job);
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            PreparationFailed(items[i].Job, error);
+                            outJobs[i] = items[i].Job;
+                        }
+                    }
+                    perGroup[g] = outJobs;
+                });
+                for (int g = 0; g < perGroup.Length; g++) ordered.AddRange(perGroup[g]);
+            }
+            else
+            {
+                foreach (var group in groupList)
+                {
+                    try
+                    {
+                        LifePreparedCacheWrite[] prepared = group.Key.Prepare(group.Value.Select(item => item.Frame).ToArray());
+                        for (int i = 0; i < prepared.Length; i++)
+                        {
+                            Job job = group.Value[i].Job;
+                            job.Prepared = prepared[i];
+                            job.Bytes = null;
+                            ordered.Add(job);
+                        }
+                    }
+                    catch (Exception error)
+                    {
+                        foreach (var item in group.Value)
+                        {
+                            PreparationFailed(item.Job, error);
+                            ordered.Add(item.Job);
+                        }
                     }
                 }
             }

@@ -49,6 +49,8 @@ namespace LihuatLib.Mechanisms
                 || type == typeof(Selector) && (name == "Deselect" || name == "DeselectInternal" || name == "IsSelected")
                 || type == typeof(OverlayDrawer) && name == "DisposeHandle";
             selected |= type == typeof(MapEvents) && name == nameof(MapEvents.Notify_ThingDespawned);
+            selected |= type == typeof(TickManager) && (name == nameof(TickManager.DeRegisterAllTickabilityFor) || name == "TickListFor");
+            selected |= type == typeof(TickList) && name == nameof(TickList.DeregisterThing);
             selected |= type == typeof(Pawn_PathFollower) && (name == nameof(Pawn_PathFollower.DisposeAndClearCurPathRequest)
                 || name == nameof(Pawn_PathFollower.DisposeAndClearCurPath));
             selected |= (type == typeof(PathRequest) || type == typeof(PawnPath)) && name == nameof(IDisposable.Dispose);

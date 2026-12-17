@@ -30,6 +30,7 @@ namespace LihuatLib.Core
         public Pawn Source;
         public string RootPawnId;
         public bool Activated;
+        internal bool Persisted;
         private string bodyId, sourceId;
 
         public void ExposeData()

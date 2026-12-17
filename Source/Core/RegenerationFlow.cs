@@ -14,26 +14,46 @@ namespace LihuatLib.Core
             private readonly RegenerationFlow owner;
             private readonly Cursor cursor;
             private readonly int slot;
-            internal Scope(RegenerationFlow owner, Cursor cursor, int slot) { this.owner = owner; this.cursor = cursor; this.slot = slot; }
-            public void Dispose() => owner?.Leave(cursor, slot);
+            private readonly object bindingRecord;
+            private readonly Func<object, Pawn> bindingResolver;
+            internal Scope(RegenerationFlow owner, Cursor cursor, int slot)
+            { this.owner = owner; this.cursor = cursor; this.slot = slot; bindingRecord = null; bindingResolver = null; }
+            internal Scope(RegenerationFlow owner, object bindingRecord, Func<object, Pawn> bindingResolver)
+            { this.owner = owner; cursor = null; slot = -1; this.bindingRecord = bindingRecord; this.bindingResolver = bindingResolver; }
+            public void Dispose()
+            {
+                if (owner == null) return;
+                if (cursor != null) owner.Leave(cursor, slot);
+                if (bindingRecord != null && bindingResolver != null)
+                {
+                    Pawn bound = bindingResolver(bindingRecord);
+                    if (bound != null) owner.BindRecord(bindingRecord, bound, initial: true);
+                }
+            }
         }
+        private sealed class Storage
+        {
+            internal readonly RegenerationHistory History = new RegenerationHistory();
+            internal List<RegenerationLink> Links = new List<RegenerationLink>();
+            internal ConditionalWeakTable<Pawn, RegenerationLink> ByPawn = new ConditionalWeakTable<Pawn, RegenerationLink>();
+            internal readonly ConditionalWeakTable<object, RecordOrigin> RecordOrigins = new();
+        }
+        private static readonly RetainedTable<RegenerationFlow, Storage> storage = new();
+        private Storage State => storage.Get(this);
         private readonly LifecycleChannel channel;
         private readonly GenerationAdmission admission;
         private readonly ThreadLocal<Cursor> cursor = new ThreadLocal<Cursor>(() => new Cursor());
-        private readonly RegenerationHistory history = new RegenerationHistory();
-        private List<RegenerationLink> links = new List<RegenerationLink>();
-        private ConditionalWeakTable<Pawn, RegenerationLink> byPawn = new ConditionalWeakTable<Pawn, RegenerationLink>();
         public long DeniedRequests { get; private set; }
         public long DeniedAdmissions { get; private set; }
         public long DeniedGenerations { get; private set; }
-        public int RecordedBodies => links.Count;
+        public int RecordedBodies => State.Links.Count;
         public bool HasScope => cursor.IsValueCreated && cursor.Value.Count > 0;
         internal RegenerationFlow(LifecycleChannel channel, GenerationAdmission admission)
         { this.channel = channel; this.admission = admission; }
-        public string RootFor(Pawn pawn) => pawn != null && byPawn.TryGetValue(pawn, out RegenerationLink link) ? link.RootPawnId : null;
-        public int CountFor(string root) => history.Count(root);
+        public string RootFor(Pawn pawn) => pawn != null && State.ByPawn.TryGetValue(pawn, out RegenerationLink link) ? link.RootPawnId : null;
+        public int CountFor(string root) => State.History.Count(root);
         public bool WasActivated(string root, Pawn pawn) => pawn != null
-            && byPawn.TryGetValue(pawn, out RegenerationLink link) && link.RootPawnId == root && link.Activated;
+            && State.ByPawn.TryGetValue(pawn, out RegenerationLink link) && link.RootPawnId == root && link.Activated;
 
         public bool Begin(Pawn source, RegenerationKind kind, out Scope scope)
         {
@@ -48,7 +68,7 @@ namespace LihuatLib.Core
         {
             scope = default;
             if (string.IsNullOrEmpty(identity)) return true;
-            return Enter(new RegenerationOrigin(null, history.RootForBody(identity) ?? identity, kind), out scope);
+            return Enter(new RegenerationOrigin(null, State.History.RootForBody(identity) ?? identity, kind), out scope);
         }
         private bool Enter(RegenerationOrigin origin, out Scope scope)
         {
@@ -56,7 +76,8 @@ namespace LihuatLib.Core
             if (!AllowsContext() || !channel.AllowsRegeneration(origin)
                 || origin.Kind == RegenerationKind.Resurrection && !channel.AllowsRestore(origin.Source))
             { DeniedRequests++; return false; }
-            if (origin.Source != null && !byPawn.TryGetValue(origin.Source, out _)) Link(origin.Source, origin.RootPawnId).Activated = true;
+            if (origin.Source != null && !State.ByPawn.TryGetValue(origin.Source, out _))
+                Activate(State, origin.Source, Link(origin.Source, origin.RootPawnId));
             Cursor stack = cursor.Value;
             if (stack.Count == stack.Frames.Length) Array.Resize(ref stack.Frames, stack.Frames.Length * 2);
             int slot = stack.Count++;
@@ -78,13 +99,27 @@ namespace LihuatLib.Core
         }
         private RegenerationLink Link(Pawn pawn, string root, Pawn source = null)
         {
-            if (!byPawn.TryGetValue(pawn, out RegenerationLink link))
+            Storage state = State;
+            if (!state.ByPawn.TryGetValue(pawn, out RegenerationLink link))
             {
-                link = new RegenerationLink { Body = pawn, Source = source, RootPawnId = root };
-                links.Add(link);
-                byPawn.Add(pawn, link);
+                link = new RegenerationLink { Source = source, RootPawnId = root };
+                state.ByPawn.Add(pawn, link);
             }
             return link;
+        }
+        private static void Persist(Storage state, Pawn pawn, RegenerationLink link)
+        {
+            if (link == null || pawn == null) return;
+            link.Body = pawn;
+            if (link.Persisted) return;
+            link.Persisted = true;
+            state.Links.Add(link);
+        }
+        private static void Activate(Storage state, Pawn pawn, RegenerationLink link)
+        {
+            link.Activated = true;
+            link.Source = null;
+            Persist(state, pawn, link);
         }
         internal void Created(Pawn pawn)
         {
@@ -95,20 +130,24 @@ namespace LihuatLib.Core
         internal void Registered(Pawn pawn)
         {
             if (pawn?.Spawned != true) return;
+            Storage state = State;
             RegenerationLink link;
             if (HasOrigin)
             {
                 if (HasScope && Current.Kind == RegenerationKind.Preparation) return;
                 RegenerationOrigin origin = CausalOrigin;
                 if (ReferenceEquals(pawn, origin.Source))
-                { if (!byPawn.TryGetValue(pawn, out link) || link.Activated) return; }
+                { if (!state.ByPawn.TryGetValue(pawn, out link) || link.Activated) return; }
                 else link = Link(pawn, origin.RootPawnId, origin.Source);
             }
-            else if (!byPawn.TryGetValue(pawn, out link)) return;
-            if (link.Activated) return;
-            history.Record(link.RootPawnId, pawn);
-            link.Activated = true;
-            link.Source = null;
+            else if (!state.ByPawn.TryGetValue(pawn, out link)) return;
+            if (link.Activated)
+            {
+                if (!link.Persisted) Persist(state, pawn, link);
+                return;
+            }
+            state.History.Record(link.RootPawnId, pawn);
+            Activate(state, pawn, link);
         }
         internal void BeforeGeneration()
         {
@@ -132,7 +171,7 @@ namespace LihuatLib.Core
             if (pawn == null) return true;
             if (SnapshotDenied) { DeniedAdmissions++; return false; }
             if (!AllowsContext(pawn)) { DeniedAdmissions++; return false; }
-            if (!byPawn.TryGetValue(pawn, out RegenerationLink link)) return true;
+            if (!State.ByPawn.TryGetValue(pawn, out RegenerationLink link)) return true;
             if (link.Activated && admission.Contains(pawn) && !PawnLife.Dead(pawn)) return true;
             RegenerationKind kind = link.Activated ? RegenerationKind.Resurrection : RegenerationKind.Replacement;
             Pawn source = link.Activated ? pawn : link.Source;
@@ -141,19 +180,70 @@ namespace LihuatLib.Core
         }
         public void ExposeData()
         {
+            Storage state = State;
             if (Scribe.mode == LoadSaveMode.Saving)
             {
-                List<RegenerationLink> saved = links.FindAll(l => l.Body != null && !l.Body.Discarded);
+                var saved = new List<RegenerationLink>(state.Links.Count);
+                int write = 0;
+                for (int i = 0; i < state.Links.Count; i++)
+                {
+                    RegenerationLink link = state.Links[i];
+                    if (link?.Body == null || link.Body.Discarded)
+                    {
+                        if (link != null) { link.Body = null; link.Persisted = false; }
+                        continue;
+                    }
+                    state.Links[write++] = link;
+                    saved.Add(link);
+                }
+                if (write < state.Links.Count) state.Links.RemoveRange(write, state.Links.Count - write);
+                // Preserve lineage for any live unactivated reserve still held by external mods (including temporarily denied substitutes).
+                foreach (KeyValuePair<Pawn, RegenerationLink> pair in state.ByPawn)
+                {
+                    Pawn body = pair.Key;
+                    RegenerationLink link = pair.Value;
+                    if (body == null || body.def == null || body.Discarded || link == null || link.Persisted) continue;
+                    saved.Add(new RegenerationLink
+                    {
+                        Body = body,
+                        Source = link.Source,
+                        RootPawnId = link.RootPawnId,
+                        Activated = link.Activated
+                    });
+                }
                 Scribe_Collections.Look(ref saved, "regenerationLinks", LookMode.Deep);
             }
-            else Scribe_Collections.Look(ref links, "regenerationLinks", LookMode.Deep);
-            history.ExposeData();
-            if (links == null) links = new List<RegenerationLink>();
+            else Scribe_Collections.Look(ref state.Links, "regenerationLinks", LookMode.Deep);
+            state.History.ExposeData();
+            if (state.Links == null) state.Links = new List<RegenerationLink>();
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
             {
-                byPawn = new ConditionalWeakTable<Pawn, RegenerationLink>();
-                links.RemoveAll(l => l.Body == null || string.IsNullOrEmpty(l.RootPawnId));
-                foreach (RegenerationLink link in links) { byPawn.Remove(link.Body); byPawn.Add(link.Body, link); }
+                state.ByPawn = new ConditionalWeakTable<Pawn, RegenerationLink>();
+                List<RegenerationLink> loaded = state.Links;
+                state.Links = new List<RegenerationLink>();
+                foreach (RegenerationLink link in loaded)
+                {
+                    if (link?.Body == null || string.IsNullOrEmpty(link.RootPawnId)) continue;
+                    Pawn body = link.Body;
+                    if (state.ByPawn.TryGetValue(body, out RegenerationLink existing) && existing.Persisted)
+                    {
+                        existing.Persisted = false;
+                        existing.Body = null;
+                        state.Links.Remove(existing);
+                    }
+                    state.ByPawn.Remove(body);
+                    state.ByPawn.Add(body, link);
+                    if (link.Activated)
+                    {
+                        link.Persisted = true;
+                        state.Links.Add(link);
+                    }
+                    else
+                    {
+                        link.Body = null;
+                        link.Persisted = false;
+                    }
+                }
             }
         }
     }

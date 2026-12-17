@@ -191,6 +191,7 @@ namespace LihuatLib.Mechanisms
             if (site.RequiresBinding && (instance == null || !owners.TryGetValue(instance, out Ownership owner) || owner.Pawn != pawn || !owner.Sites.Contains(id))) return false;
             engine.EnsureMarker(pawn);
             record.State.CounterExecutionsBlocked++;
+            TransformationSpawnGuard.NoteBlockedRemoval(pawn);
             return true;
         }
 

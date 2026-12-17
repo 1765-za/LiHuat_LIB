@@ -46,6 +46,8 @@ namespace LihuatLib.Mechanisms
             KidnapBoundary.Install();
             RestorationBoundary.Install();
             Presentation.RenderLifecycleBoundary.Install();
+            RenderDefenseBoundary.Install();
+            Presentation.SkillTargetingBoundary.Install();
             MovementBoundary.Install();
             if (LibraryCapabilities.Has(LibraryCapability.Domains))
             {
@@ -53,6 +55,7 @@ namespace LihuatLib.Mechanisms
                 FieldWriteProtection.Register(AccessTools.Method(typeof(DomainConfinementBoundary), nameof(DomainConfinementBoundary.AllowsLocationWrite)));
                 PawnFlightBoundary.Install();
                 Integrations.MiliraFlightIntegration.Install();
+                Integrations.ThrowFlightIntegration.Install();
             }
             if (LibraryCapabilities.Has(LibraryCapability.StarBlood))
             {

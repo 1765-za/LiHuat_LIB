@@ -25,29 +25,34 @@ namespace LihuatLib.Mechanisms
         public static long RejectedDetours { get; private set; }
         public static IEnumerable<string> Events => events.ToArray();
         private static bool installed;
+        private static bool controlsInstalled;
         internal static bool Installed => installed;
         internal static event Action<MethodBase> WrapperCommitted;
         internal static event Action<MethodBase, PatchInfo> WrapperPreparing;
         public static void Install()
         {
             if (installed) return;
-            Integrations.HarmonyCodeWriter.Install();
             Integrations.HarmonyRegistrations.Initialize();
-            MethodInfo bodyInstall = HarmonyBodyPublication.Installer;
-            DynamicMethod registration = IntegrityEmission.Registration(update, bodyInstall,
-                AccessTools.Method(typeof(PatchIntegrity), nameof(BeforeUpdate)),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(PrepareRegistered)),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(CommitRegistered)),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(AfterUpdate)));
-            DynamicMethod reverseCopy = IntegrityEmission.Reverse(reverse, bodyInstall,
-                AccessTools.Method(typeof(PatchIntegrity), nameof(BeforeReverse)),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(CommitReverse)));
-            DynamicMethod direct = IndependentIl.Guard(detour, IndependentIl.Clone(detour),
-                AccessTools.Method(typeof(PatchIntegrity), nameof(AllowDetour)), new[] { 0, 1 });
-            MethodInfo rebuild = HarmonyBodyPublication.Rebuilder;
-            DynamicMethod republish = IndependentIl.Guard(rebuild, IndependentIl.Clone(rebuild),
-                AccessTools.Method(typeof(HarmonyPatchOwnership), nameof(HarmonyPatchOwnership.AllowRebuild)), new[] { 0 });
-            NativeIlGuards.InstallControls(new[] { update, reverse, detour, rebuild }, new[] { registration, reverseCopy, direct, republish });
+            Integrations.HarmonyCodeWriter.Install();
+            if (!controlsInstalled)
+            {
+                MethodInfo bodyInstall = HarmonyBodyPublication.Installer;
+                DynamicMethod registration = IntegrityEmission.Registration(update, bodyInstall,
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(BeforeUpdate)),
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(PrepareRegistered)),
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(CommitRegistered)),
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(AfterUpdate)));
+                DynamicMethod reverseCopy = IntegrityEmission.Reverse(reverse, bodyInstall,
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(BeforeReverse)),
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(CommitReverse)));
+                DynamicMethod direct = IndependentIl.Guard(detour, IndependentIl.Clone(detour),
+                    AccessTools.Method(typeof(PatchIntegrity), nameof(AllowDetour)), new[] { 0, 1 });
+                MethodInfo rebuild = HarmonyBodyPublication.Rebuilder;
+                DynamicMethod republish = IndependentIl.Guard(rebuild, IndependentIl.Clone(rebuild),
+                    AccessTools.Method(typeof(HarmonyPatchOwnership), nameof(HarmonyPatchOwnership.AllowRebuild)), new[] { 0 });
+                NativeIlGuards.InstallControls(new[] { update, reverse, detour, rebuild }, new[] { registration, reverseCopy, direct, republish });
+                controlsInstalled = true;
+            }
             using (var scope = NativeIlGuards.InstallScope())
             {
                 Integrations.HarmonySourceBody.Install();
@@ -59,6 +64,7 @@ namespace LihuatLib.Mechanisms
             foreach (MethodBase original in Harmony.GetAllPatchedMethods().ToArray())
             {
                 HarmonyLib.Patches info = Harmony.GetPatchInfo(original);
+                if (info == null) continue;
                 if (!GeneratedIntegrity.Owns(original) && !info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers)
                     .Concat(info.Finalizers).Concat(info.InnerPrefixes).Concat(info.InnerPostfixes).Concat(info.InnerFinalizers).Any(Anchor)) continue;
                 if (!GeneratedIntegrity.Owns(original) && !integrityEntries.Contains(original))
@@ -70,7 +76,7 @@ namespace LihuatLib.Mechanisms
         internal static void RefreshExisting(MethodBase original)
         {
             original = Integrations.HarmonyRegistrations.TargetView(original);
-            if (Harmony.GetPatchInfo(original) != null) HarmonyBodyPublication.Rebuild(original);
+            if (Harmony.GetPatchInfo(original) != null) HarmonyBodyPublication.RebuildView(original);
         }
 
         internal static void RegisterInfrastructure(Assembly assembly)

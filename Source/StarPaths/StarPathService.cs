@@ -11,6 +11,7 @@ namespace LihuatLib.StarPaths
         private List<StarPathSubject> subjects = new List<StarPathSubject>();
         private readonly Dictionary<string, StarPathSubject> byIdentity = new Dictionary<string, StarPathSubject>(StringComparer.Ordinal);
         private readonly Dictionary<Pawn, StarPathSubject> byPawn = new Dictionary<Pawn, StarPathSubject>();
+        internal bool HasBoundPawns => byPawn.Count != 0;
         public StarPathSubject Find(Pawn pawn) => pawn != null && byPawn.TryGetValue(pawn, out StarPathSubject subject) ? subject : null;
         public bool Active(StarPathSubject subject) => subject != null && Find(subject.Pawn) == subject && !subject.Pawn.Dead
             && !subject.Pawn.Destroyed && (subject.Permission == null || subject.Permission(subject.Pawn));

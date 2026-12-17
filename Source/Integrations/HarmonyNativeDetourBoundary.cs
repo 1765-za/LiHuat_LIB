@@ -19,6 +19,8 @@ namespace LihuatLib.Integrations
 
         private static void RequireEntry(IntPtr address, IntPtr writable)
         {
+            if (CoreClrEntryAddress.CompilingControl)
+                throw new UnauthorizedAccessException("Cannot detour a method body during protected publication.");
             ExecutableWriteProtection.RequireWrite(address, 16);
             if (writable != IntPtr.Zero && writable != address)
                 ExecutableWriteProtection.RequireWrite(writable, 16);

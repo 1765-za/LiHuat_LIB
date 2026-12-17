@@ -51,24 +51,33 @@ namespace LihuatLib.Mechanisms
             RegenerationFlow.SnapshotFrame frame = flow?.Snapshot;
             if (frame == null) return value;
             if (frame.Denied) throw new RegenerationDeniedException();
-            if (frame.Identified || string.IsNullOrEmpty(value) || value[0] != '<') return value;
+            if (frame.Identified || string.IsNullOrEmpty(value)) return value;
+            int start = 0;
+            while (start < value.Length && (char.IsWhiteSpace(value[start]) || value[start] == '\uFEFF')) start++;
+            if (start >= value.Length || value[start] != '<') return value;
             XmlElement root;
             try
             {
                 var document = new XmlDocument { XmlResolver = null };
-                document.LoadXml(value);
+                document.LoadXml(start == 0 ? value : value.Substring(start));
                 root = document.DocumentElement;
             }
             catch (XmlException) { return value; }
-            string identity = PawnIdentity(root);
-            if (identity == null && root != null)
-                foreach (XmlNode child in root.ChildNodes)
-                {
-                    identity = PawnIdentity(child as XmlElement);
-                    if (identity != null) break;
-                }
+            string identity = FindPawnIdentity(root, 0);
             if (identity != null) flow.IdentifySnapshot(identity);
             return value;
+        }
+        private static string FindPawnIdentity(XmlElement node, int depth)
+        {
+            if (node == null || depth > 3) return null;
+            string identity = PawnIdentity(node);
+            if (identity != null) return identity;
+            foreach (XmlNode child in node.ChildNodes)
+            {
+                identity = FindPawnIdentity(child as XmlElement, depth + 1);
+                if (identity != null) return identity;
+            }
+            return null;
         }
         private static string PawnIdentity(XmlElement node)
         {

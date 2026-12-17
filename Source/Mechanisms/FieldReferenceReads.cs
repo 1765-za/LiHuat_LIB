@@ -18,6 +18,15 @@ namespace LihuatLib.Mechanisms
         private static readonly ConditionalWeakTable<MethodInfo, Origin> copies = new();
         private static readonly ConditionalWeakTable<Delegate, Reader> readers = new();
         private static readonly Dictionary<MethodInfo, DynamicMethod> adapters = new();
+        private static DynamicMethod resolveAdapter;
+        private static readonly Type[] funcDefinitions =
+        {
+            typeof(Func<>), typeof(Func<,>), typeof(Func<,,>), typeof(Func<,,,>),
+            typeof(Func<,,,,>), typeof(Func<,,,,,>), typeof(Func<,,,,,,>), typeof(Func<,,,,,,,>),
+            typeof(Func<,,,,,,,,>), typeof(Func<,,,,,,,,,>), typeof(Func<,,,,,,,,,,>), typeof(Func<,,,,,,,,,,,>),
+            typeof(Func<,,,,,,,,,,,,>), typeof(Func<,,,,,,,,,,,,,>), typeof(Func<,,,,,,,,,,,,,,>), typeof(Func<,,,,,,,,,,,,,,,>),
+            typeof(Func<,,,,,,,,,,,,,,,,>)
+        };
         internal static void Record(Delegate result, MethodInfo source, object target)
         {
             if (result != null && source.ReturnType.IsByRef) sources.GetValue(result, _ => new Source(source, target));
@@ -40,17 +49,110 @@ namespace LihuatLib.Mechanisms
             for (int i = 0; i + 1 < code.Count; i++) if (ReadAt(code, i)) return true;
             return false;
         }
-        internal static void Rewrite(List<CodeInstruction> code)
+        internal static void Rewrite(List<CodeInstruction> code, ILGenerator il = null)
         {
             for (int i = 0; i + 1 < code.Count; i++)
-                if (ReadAt(code, i))
+            {
+                if (!ReadAt(code, i)) continue;
+                MethodInfo invoke = (MethodInfo)code[i].operand;
+                if (IsOpenGeneric(invoke))
                 {
-                    MethodInfo invoke = (MethodInfo)code[i].operand;
-                    code[i].opcode = OpCodes.Call;
-                    code[i].operand = Adapter(invoke);
-                    code[i + 1].opcode = OpCodes.Nop;
-                    code[i + 1].operand = null;
+                    if (il == null) continue;
+                    int inserted = RewriteOpenGenericInline(code, i, invoke, il);
+                    i += inserted - 1;
+                    continue;
                 }
+                code[i].opcode = OpCodes.Call;
+                code[i].operand = Adapter(invoke);
+                code[i + 1].opcode = OpCodes.Nop;
+                code[i + 1].operand = null;
+            }
+        }
+        private static bool IsOpenGeneric(MethodInfo invoke)
+            => invoke.ContainsGenericParameters || invoke.DeclaringType?.ContainsGenericParameters == true;
+        private static bool CanMakeGenericFunc(Type[] parameters, Type result)
+        {
+            if (parameters.Length >= funcDefinitions.Length) return false;
+            if (result.IsByRef || result.IsByRefLike || result.IsPointer || result.IsFunctionPointer) return false;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                Type p = parameters[i];
+                if (p.IsByRef || p.IsByRefLike || p.IsPointer || p.IsFunctionPointer) return false;
+            }
+            return true;
+        }
+        private static Type MakeGenericFuncType(Type[] parameters, Type result)
+        {
+            var args = new Type[parameters.Length + 1];
+            Array.Copy(parameters, args, parameters.Length);
+            args[parameters.Length] = result;
+            return funcDefinitions[parameters.Length].MakeGenericType(args);
+        }
+        private static DynamicMethod ResolveAdapter()
+        {
+            if (resolveAdapter != null) return resolveAdapter;
+            var adapter = new DynamicMethod(Guid.NewGuid().ToString("N"), typeof(Delegate),
+                new[] { typeof(Delegate) }, typeof(FieldReferenceReads).Module, true);
+            ILGenerator il = adapter.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, AccessTools.Method(typeof(FieldReferenceReads), nameof(Resolve)));
+            il.Emit(OpCodes.Ret);
+            return resolveAdapter = adapter;
+        }
+        // Open-generic callers cannot call a DynamicMethod carrying unresolved type parameters; emit the check inline in the generic body instead.
+        private static int RewriteOpenGenericInline(List<CodeInstruction> code, int at, MethodInfo invoke, ILGenerator il)
+        {
+            Type[] parameters = invoke.GetParameters().Select(p => p.ParameterType).ToArray();
+            Type result = invoke.ReturnType.GetElementType();
+            Type readerType = MakeGenericFuncType(parameters, result);
+            MethodInfo readerInvoke = readerType.GetMethod("Invoke");
+
+            LocalBuilder[] argLocals = new LocalBuilder[parameters.Length];
+            for (int k = 0; k < parameters.Length; k++) argLocals[k] = il.DeclareLocal(parameters[k]);
+            LocalBuilder delLocal = il.DeclareLocal(invoke.DeclaringType);
+            Label originalLabel = il.DefineLabel();
+            Label doneLabel = il.DefineLabel();
+
+            CodeInstruction callInst = code[at];
+            CodeInstruction derefInst = code[at + 1];
+            var replacement = new List<CodeInstruction>(parameters.Length * 3 + 12);
+
+            for (int k = parameters.Length - 1; k >= 0; k--)
+                replacement.Add(new CodeInstruction(OpCodes.Stloc, argLocals[k]));
+            replacement.Add(new CodeInstruction(OpCodes.Stloc, delLocal));
+            replacement.Add(new CodeInstruction(OpCodes.Ldloc, delLocal));
+            replacement.Add(new CodeInstruction(OpCodes.Call, ResolveAdapter()));
+            replacement.Add(new CodeInstruction(OpCodes.Dup));
+            replacement.Add(new CodeInstruction(OpCodes.Brfalse, originalLabel));
+            replacement.Add(new CodeInstruction(OpCodes.Castclass, readerType));
+            for (int k = 0; k < parameters.Length; k++)
+                replacement.Add(new CodeInstruction(OpCodes.Ldloc, argLocals[k]));
+            replacement.Add(new CodeInstruction(OpCodes.Callvirt, readerInvoke));
+            replacement.Add(new CodeInstruction(OpCodes.Br, doneLabel));
+
+            var fallbackStart = new CodeInstruction(OpCodes.Pop);
+            fallbackStart.labels.Add(originalLabel);
+            replacement.Add(fallbackStart);
+            replacement.Add(new CodeInstruction(OpCodes.Ldloc, delLocal));
+            for (int k = 0; k < parameters.Length; k++)
+                replacement.Add(new CodeInstruction(OpCodes.Ldloc, argLocals[k]));
+            replacement.Add(new CodeInstruction(OpCodes.Callvirt, invoke));
+            replacement.Add(new CodeInstruction(derefInst.opcode, derefInst.operand));
+
+            var done = new CodeInstruction(OpCodes.Nop);
+            done.labels.Add(doneLabel);
+            replacement.Add(done);
+
+            replacement[0].labels.AddRange(callInst.labels);
+            foreach (ExceptionBlock block in callInst.blocks)
+            {
+                if (block.blockType == ExceptionBlockType.EndExceptionBlock) done.blocks.Add(block);
+                else replacement[0].blocks.Add(block);
+            }
+
+            code.RemoveRange(at, 2);
+            code.InsertRange(at, replacement);
+            return replacement.Count;
         }
         private static bool ReadAt(List<CodeInstruction> code, int at)
         {
@@ -58,6 +160,8 @@ namespace LihuatLib.Mechanisms
                 || !invoke.ReturnType.IsByRef || invoke.Name != "Invoke" || !typeof(Delegate).IsAssignableFrom(invoke.DeclaringType)
                 || code[at + 1].labels.Count != 0 || code[at + 1].blocks.Count != 0) return false;
             Type value = invoke.ReturnType.GetElementType();
+            if (IsOpenGeneric(invoke) && !CanMakeGenericFunc(invoke.GetParameters().Select(p => p.ParameterType).ToArray(), value))
+                return false;
             return code[at + 1].opcode == OpCodes.Ldind_Ref && !value.IsValueType
                 || code[at + 1].opcode == OpCodes.Ldobj && Equals(code[at + 1].operand, value);
         }

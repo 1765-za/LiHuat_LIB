@@ -22,6 +22,7 @@ namespace LihuatLib.Mechanisms
         internal readonly Dictionary<MethodInfo, bool> Guards = new Dictionary<MethodInfo, bool>();
         internal readonly HashSet<MethodInfo> Prefixes = new HashSet<MethodInfo>();
         internal readonly HashSet<MethodInfo> Roots = new HashSet<MethodInfo>();
+        internal readonly Core.InfrastructureAssemblies.TrustObservation Trust = new();
         internal int Unreadable;
 
         internal LifeAvailabilityCatalog()
@@ -75,35 +76,38 @@ namespace LihuatLib.Mechanisms
 
         internal void Scan()
         {
-            ReadPrefixes();
-            var forbidden = new HashSet<FieldInfo>();
-            foreach (MethodInfo prefix in Prefixes)
+            using (Core.InfrastructureAssemblies.Observe(Trust))
             {
-                int target = AvailabilityIlPatterns.Recipient(prefix);
-                if (target < 0 || prefix.ReturnType != typeof(bool)) continue;
-                List<CodeInstruction> code = Read(prefix);
-                if (code == null) continue;
-                var flow = new LifeControlFlow(code);
-                for (int i = 0; i < code.Count; i++)
-                    if (Call(code[i]) is MethodInfo call && call.ReturnType == typeof(bool)
-                        && AvailabilityIlPatterns.Recipient(call) is int input && input >= 0
-                        && AvailabilityIlPatterns.TargetInput(code, i, call, input, target)
-                        && LifeAvailabilityBooleanFlow.Returns(flow, i, true))
-                    {
-                        HashSet<FieldInfo> fields = PredicateFields(call);
-                        forbidden.UnionWith(fields);
-                        if (fields.Count > 0 && !prefix.GetParameters().Any(p => p.ParameterType.IsByRef)) Guards[prefix] = true;
-                    }
+                ReadPrefixes();
+                var forbidden = new HashSet<FieldInfo>();
+                foreach (MethodInfo prefix in Prefixes)
+                {
+                    int target = AvailabilityIlPatterns.Recipient(prefix);
+                    if (target < 0 || prefix.ReturnType != typeof(bool)) continue;
+                    List<CodeInstruction> code = Read(prefix);
+                    if (code == null) continue;
+                    var flow = new LifeControlFlow(code);
+                    for (int i = 0; i < code.Count; i++)
+                        if (Call(code[i]) is MethodInfo call && call.ReturnType == typeof(bool)
+                            && AvailabilityIlPatterns.Recipient(call) is int input && input >= 0
+                            && AvailabilityIlPatterns.TargetInput(code, i, call, input, target)
+                            && LifeAvailabilityBooleanFlow.Returns(flow, i, true))
+                        {
+                            HashSet<FieldInfo> fields = PredicateFields(call);
+                            forbidden.UnionWith(fields);
+                            if (fields.Count > 0 && !prefix.GetParameters().Any(p => p.ParameterType.IsByRef)) Guards[prefix] = true;
+                        }
+                }
+                foreach (var pair in storage.Summaries)
+                {
+                    var reads = pair.Key.ReturnType == typeof(bool) ? pair.Value.Reads : pair.Value.ReferenceReads;
+                    if (reads.Count > 0 && reads.All(source => source.Field != null))
+                        predicates[pair.Key] = new HashSet<FieldInfo>(reads.Select(source => source.Field));
+                }
+                foreach (var pair in predicates)
+                    if (pair.Value.Overlaps(forbidden)) Guards[pair.Key] = false;
+                foreach (Assembly assembly in forbidden.Select(f => f.Module.Assembly).Distinct()) Writers(assembly, forbidden);
             }
-            foreach (var pair in storage.Summaries)
-            {
-                var reads = pair.Key.ReturnType == typeof(bool) ? pair.Value.Reads : pair.Value.ReferenceReads;
-                if (reads.Count > 0 && reads.All(source => source.Field != null))
-                    predicates[pair.Key] = new HashSet<FieldInfo>(reads.Select(source => source.Field));
-            }
-            foreach (var pair in predicates)
-                if (pair.Value.Overlaps(forbidden)) Guards[pair.Key] = false;
-            foreach (Assembly assembly in forbidden.Select(f => f.Module.Assembly).Distinct()) Writers(assembly, forbidden);
         }
 
         private HashSet<FieldInfo> PredicateFields(MethodInfo method)

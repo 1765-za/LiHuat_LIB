@@ -16,6 +16,7 @@ namespace LihuatLib.Patches
             if (LibraryCapabilities.Has(LibraryCapability.WorldArts)) WorldArts.WorldArtBoundary.Install();
             if (LibraryPreparation.Required) Patch(typeof(PreparationProgressPatch));
             if (LibraryCapabilities.Has(LibraryCapability.IlDispatch)) FixedPawnGenerationPatch.Install();
+            if (LibraryCapabilities.Has(LibraryCapability.Lifecycle)) Mechanisms.DeveloperActionBoundary.Install();
             if (LibraryCapabilities.Has(LibraryCapability.Lifecycle))
                 Patch(typeof(PawnGenerationStepPatch), typeof(PawnGenerationCallbackPatch), typeof(ApparelRemovalContinuationPatch),
                 typeof(PlacementCompletionPatch), typeof(PlacementHomeAreaPatch), typeof(ResurrectionPartRestorationPatch), typeof(CorpseSaveOwnershipPatch),
@@ -29,6 +30,11 @@ namespace LihuatLib.Patches
             bool astral = LibraryCapabilities.Has(LibraryCapability.AstralArts);
             bool starPaths = LibraryCapabilities.Has(LibraryCapability.StarPaths);
             bool combat = LibraryCapabilities.Has(LibraryCapability.Combat);
+            if (combat || astral)
+            {
+                Patch(typeof(Presentation.SkillDrawableAdded), typeof(Presentation.SkillDrawableRemoved));
+                if (!Configuration.HighMechanismPolicy.NativeProtection) Patch(typeof(Presentation.SkillTargetingPatch));
+            }
             if (domains || starBlood || astral || starPaths || combat) Patch(typeof(StarBloodDamagePatch));
             if (domains || starBlood)
                 Patch(typeof(RegistrationRemovalPatch), typeof(ListedPawnRemovalPatch),

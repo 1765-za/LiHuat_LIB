@@ -67,20 +67,40 @@ bool CodeEntry(void* precode, void**& slot, uint8_t*& body, EntryRoute* route, b
         memcpy(&body, bytes, sizeof(body));
     } else if (!TryCopy(slot, &body, sizeof(body))) return false;
     if (body == entry + 6) { if (pending) *pending = true; return false; }
-    for (size_t hop = 0; Readable(body, 24, true); ++hop) {
-        const uint8_t* bodyBytes = route ? route->Observe(body, 24, 16) : TryCopy(body, direct, 24) ? direct : nullptr;
+    for (size_t hop = 0; ; ++hop) {
+        size_t readSize = Readable(body, 24, true) ? 24 : Readable(body, 16, true) ? 16 : 0;
+        if (!readSize) break;
+        const uint8_t* bodyBytes = route ? route->Observe(body, readSize, 16) : TryCopy(body, direct, readSize) ? direct : nullptr;
         if (!bodyBytes) return false;
         const uint8_t prefix[] = {0x48, 0x8b, 0x05};
         const uint8_t branch[] = {0x66, 0xff, 0x08, 0x74, 0x06, 0xff, 0x25};
-        bool precodeThunk = bodyBytes[0] == 0xff && bodyBytes[1] == 0x25 && bodyBytes[6] == 0x4c && bodyBytes[7] == 0x8b
+        bool precodeThunk = readSize >= 20 && bodyBytes[0] == 0xff && bodyBytes[1] == 0x25 && bodyBytes[6] == 0x4c && bodyBytes[7] == 0x8b
             && bodyBytes[8] == 0x15 && bodyBytes[13] == 0xff && bodyBytes[14] == 0x25;
-        bool countingThunk = memcmp(bodyBytes, prefix, 3) == 0 && memcmp(bodyBytes + 7, branch, 7) == 0
+        bool countingThunk = readSize == 24 && memcmp(bodyBytes, prefix, 3) == 0 && memcmp(bodyBytes + 7, branch, 7) == 0
             && bodyBytes[18] == 0xff && bodyBytes[19] == 0x25;
-        if (!precodeThunk && !countingThunk) break;
-        if (route) route->observations[route->count - 1].writeSize = 24;
+        // ValueType interface/delegate methods expose a fixed CoreCLR unboxing stub (add rcx/rdx, 8; jmp unboxedPrecode).
+        bool unboxPrefix = bodyBytes[0] == 0x48 && bodyBytes[1] == 0x83
+            && (bodyBytes[2] == 0xc1 || bodyBytes[2] == 0xc2) && bodyBytes[3] == 0x08;
+        bool unboxAbs64 = unboxPrefix && bodyBytes[4] == 0x48 && bodyBytes[5] == 0xb8
+            && bodyBytes[14] == 0xff && bodyBytes[15] == 0xe0;
+        bool unboxRel32 = unboxPrefix && bodyBytes[4] == 0xe9;
+        bool unboxIndirect = unboxPrefix && bodyBytes[4] == 0xff && bodyBytes[5] == 0x25;
+        if (!precodeThunk && !countingThunk && !unboxAbs64 && !unboxRel32 && !unboxIndirect) break;
+        if (route && (precodeThunk || countingThunk)) route->observations[route->count - 1].writeSize = 24;
         if (hop == EntryRoute::MaxHops) return false;
+        if (unboxAbs64) {
+            memcpy(&body, bodyBytes + 6, sizeof(body));
+            if (!body) return false;
+            continue;
+        }
+        if (unboxRel32) {
+            int32_t relative;
+            memcpy(&relative, bodyBytes + 5, sizeof(relative));
+            body = body + 9 + relative;
+            continue;
+        }
         int32_t targetOffset;
-        int instructionEnd = precodeThunk ? 6 : 18;
+        int instructionEnd = precodeThunk ? 6 : unboxIndirect ? 10 : 18;
         memcpy(&targetOffset, bodyBytes + instructionEnd - 4, sizeof(targetOffset));
         auto target = reinterpret_cast<void**>(body + instructionEnd + targetOffset);
         if ((reinterpret_cast<uintptr_t>(target) & 7) || !Readable(target, sizeof(void*))) return false;

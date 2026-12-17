@@ -15,6 +15,7 @@ namespace LihuatLib.AstralArts
         private int lastTick = -1;
         public AstralPayments Payments { get; } = new();
         public int Count => active.Length;
+        internal bool HasBoundPawns => byPawn.Count != 0;
         public AstralEntry Find(Pawn pawn) => pawn != null && byPawn.TryGetValue(pawn, out AstralEntry entry) ? entry : null;
         public bool TryBlockOrdinary(Pawn pawn, DamageInfo info)
         {

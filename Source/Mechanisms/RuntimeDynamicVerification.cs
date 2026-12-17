@@ -107,7 +107,7 @@ namespace LihuatLib.Mechanisms
                 bypassPe.TryAdd(assembly, 0);
                 return;
             }
-            if (InfrastructureAssemblies.Contains(assembly) || LifePlatformAssemblies.Contains(assembly)) return;
+            if (InfrastructureAssemblies.ContainsUnobserved(assembly) || LifePlatformAssemblies.Contains(assembly)) return;
             string location = assembly.Location;
             if (string.IsNullOrEmpty(location) || !File.Exists(location))
             {

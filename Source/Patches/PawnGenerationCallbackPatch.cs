@@ -15,7 +15,7 @@ namespace LihuatLib.Patches
     {
         private static IEnumerable<MethodBase> TargetMethods()
         {
-            foreach (string name in new[] { "Tick", "TickInterval", "TickRare", "TickLong" })
+            foreach (string name in new[] { "Tick", "TickInterval", "TickRare", "TickLong", "PostApplyDamage", "Destroy" })
                 yield return AccessTools.DeclaredMethod(typeof(ThingWithComps), name);
             yield return AccessTools.DeclaredMethod(typeof(Pawn_HealthTracker), "MakeDowned");
         }

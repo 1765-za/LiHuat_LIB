@@ -8,6 +8,7 @@ namespace LihuatLib.AstralArts
     {
         internal static void Apply(AstralSpellRuntime runtime, StatDef stat, ref StatEffectSubject subject, ref float value)
         {
+            if (!runtime.HasActiveEntries) return;
             string name = stat.defName;
             bool weapon = name == "RangedWeapon_DamageMultiplier" || name == "RangedWeapon_Cooldown";
             if (!weapon && name != "MoveSpeed" && name != "MeleeDamageFactor" && name != "MeleeCooldownFactor" && name != "AimingDelayFactor") return;

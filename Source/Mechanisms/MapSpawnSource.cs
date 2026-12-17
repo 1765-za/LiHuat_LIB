@@ -13,12 +13,20 @@ namespace LihuatLib.Mechanisms
         private MapSpawnSource(int argument) { Argument = argument; }
         internal static MapSpawnSource Find(MethodInfo method)
         {
-            int[] maps=method.GetParameters().Select((p,i)=>new { p.ParameterType,Index=i })
-                .Where(p=>p.ParameterType==typeof(Map)).Select(p=>p.Index).ToArray();
-            return maps.Length==1 ? new MapSpawnSource(maps[0]+(method.IsStatic?0:1)) : null;
+            ParameterInfo[] parameters = method.GetParameters();
+            int found = -1;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                if (parameters[i].ParameterType != typeof(Map)) continue;
+                if (found >= 0) return null;
+                found = i;
+            }
+            return found >= 0 ? new MapSpawnSource(found + (method.IsStatic ? 0 : 1)) : null;
         }
-        internal bool Proven(MethodInfo method, RegenerationEvidence evidence)
+        internal bool Proven(MethodInfo method, RegenerationEvidence evidence, bool checkDirectWhenZero = false)
         {
+            if (!checkDirectWhenZero && (evidence & (RegenerationEvidence.Generation | RegenerationEvidence.Unknown)) == 0)
+                return false;
             var reader=new LifeIlReader();
             var code=reader.Read(method);
             if(code==null)return false;

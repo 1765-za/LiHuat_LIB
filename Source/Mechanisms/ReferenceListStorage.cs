@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 
 namespace LihuatLib.Mechanisms
@@ -12,14 +13,69 @@ namespace LihuatLib.Mechanisms
         internal static readonly AccessTools.FieldRef<List<T>, int> Count = AccessTools.FieldRefAccess<List<T>, int>("_size");
         private static readonly AccessTools.FieldRef<List<T>, int> Version = AccessTools.FieldRefAccess<List<T>, int>("_version");
         internal static readonly Func<List<T>, T, int> Remove = BuildRemoval();
+        [ThreadStatic] private static int[] positions;
 
         internal static bool Contains(List<T> list, T target)
         {
             if (list == null) return false;
             T[] items = Items(list);
             int count = Count(list);
+            if (count >= 256) return ContainsLarge(list, items, count, target);
             for (int i = 0; i < count; i++) if (ReferenceEquals(items[i], target)) return true;
             return false;
+        }
+
+        private static bool ContainsLarge(List<T> list, T[] items, int count, T target)
+        {
+            // Slot hints retain no objects. List versions alone cannot prove membership.
+            const int buckets = 512;
+            int[] slots = positions ??= new int[2 * buckets];
+            int key = (RuntimeHelpers.GetHashCode(list) ^ RuntimeHelpers.GetHashCode(target)) & (buckets - 1);
+            int first = slots[key], second = slots[key + buckets];
+            if ((uint)first < (uint)count && ReferenceEquals(items[first], target)) return true;
+            if ((uint)second < (uint)count && ReferenceEquals(items[second], target)) return true;
+            for (int i = 0; i < count; i++)
+            {
+                if (!ReferenceEquals(items[i], target)) continue;
+                slots[key + buckets] = first;
+                slots[key] = i;
+                return true;
+            }
+            return false;
+        }
+
+        internal static int CountOf(List<T> list, T target)
+        {
+            if (list == null) return 0;
+            T[] items = Items(list);
+            int count = Count(list), found = 0;
+            for (int i = 0; i < count; i++) if (ReferenceEquals(items[i], target)) found++;
+            return found;
+        }
+
+        internal static bool Deduplicate(List<T> list, T target)
+        {
+            if (list == null) return false;
+            T[] items = Items(list);
+            int count = Count(list);
+            bool seen = false;
+            int write = 0;
+            for (int read = 0; read < count; read++)
+            {
+                T item = items[read];
+                if (ReferenceEquals(item, target))
+                {
+                    if (seen) continue;
+                    seen = true;
+                }
+                if (write != read) items[write] = item;
+                write++;
+            }
+            if (write == count) return false;
+            for (int i = write; i < count; i++) items[i] = null;
+            Count(list) = write;
+            Version(list)++;
+            return true;
         }
 
         internal static List<T> Without(List<T> list, T target)

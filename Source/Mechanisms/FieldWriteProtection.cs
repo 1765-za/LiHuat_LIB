@@ -7,9 +7,12 @@ namespace LihuatLib.Mechanisms
 {
     public static class FieldWriteProtection
     {
+        internal enum FieldAddressDecision { Allow, Absorb, Deny }
         private static readonly HashSet<MethodInfo> registered = new HashSet<MethodInfo>();
+        private static readonly HashSet<MethodInfo> registeredAddress = new HashSet<MethodInfo>();
         private static readonly List<Func<FieldInfo, object, object, bool>> handlers = new List<Func<FieldInfo, object, object, bool>>();
         private static readonly List<Func<FieldInfo, object, bool>> addressHandlers = new();
+        private static readonly List<Func<FieldInfo, object, bool>> softAddressHandlers = new();
         private static bool installed;
         private static bool protectInfrastructureFields;
 
@@ -42,17 +45,27 @@ namespace LihuatLib.Mechanisms
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void RegisterAddress(MethodInfo handler)
+        public static void RegisterAddress(MethodInfo handler, bool absorbOnDeny = false)
         {
+            if (!LihuatLib.Configuration.HighMechanismPolicy.NativeProtection) return;
             CodePublicationAuthority.RequireCaller();
             CodePublicationAuthority.RequireBlueprint(handler);
-            addressHandlers.Add((Func<FieldInfo, object, bool>)GeneratedIntegrity.Create(handler).CreateDelegate(typeof(Func<FieldInfo, object, bool>)));
+            handler = MethodIdentity.Declaration(handler);
+            if (!registeredAddress.Add(handler)) return;
+            var callback = (Func<FieldInfo, object, bool>)GeneratedIntegrity.Create(handler).CreateDelegate(typeof(Func<FieldInfo, object, bool>));
+            if (absorbOnDeny) softAddressHandlers.Add(callback);
+            else addressHandlers.Add(callback);
+        }
+        internal static FieldAddressDecision EvaluateAddress(FieldInfo field, object target)
+        {
+            for (int i = 0; i < addressHandlers.Count; i++)
+                if (!addressHandlers[i](field, target)) return FieldAddressDecision.Deny;
+            for (int i = 0; i < softAddressHandlers.Count; i++)
+                if (!softAddressHandlers[i](field, target)) return FieldAddressDecision.Absorb;
+            return FieldAddressDecision.Allow;
         }
         internal static bool AllowsAddress(FieldInfo field, object target)
-        {
-            foreach (var handler in addressHandlers) if (!handler(field, target)) return false;
-            return true;
-        }
+            => EvaluateAddress(field, target) == FieldAddressDecision.Allow;
         internal static bool Allows(FieldInfo field, object target, object value)
         {
             if (GeneratedIntegrity.Owns(field))

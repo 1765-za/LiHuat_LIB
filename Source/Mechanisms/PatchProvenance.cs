@@ -20,6 +20,8 @@ namespace LihuatLib.Mechanisms
                 DynamicIlCatalogue.AcceptInfrastructureBody(replacement);
         }
         internal static bool IsReplacement(MethodInfo method) => replacements.ContainsKey(method) || !Equals(Harmony.GetOriginalMethod(method), method);
+        internal static bool IsReplacementFor(MethodBase method, MethodBase original)
+            => replacements.TryGetValue(method, out var owner) && owner == original;
         internal static bool ReplacesInfrastructure(MethodBase method) => InfrastructureSource(method) != null;
         internal static MethodBase InfrastructureSource(MethodBase method)
         {

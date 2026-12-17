@@ -6,6 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
 using LihuatLib.Core;
 using RimWorld.Planet;
 using Verse;
@@ -16,8 +18,20 @@ namespace LihuatLib.Mechanisms
     {
         private sealed class Mark { public int NextScan = -1; }
         private sealed record StaticPlan(FieldInfo[] Fields, FieldInfo[] PawnIndexes, MethodInfo[] Callbacks);
-        private static Game game;
-        private static ConditionalWeakTable<Pawn, Mark> victims = new ConditionalWeakTable<Pawn, Mark>();
+        private sealed class VictimState(Game game)
+        {
+            internal readonly Game Game = game;
+            internal readonly ConditionalWeakTable<Pawn, Mark> Victims = new();
+        }
+        private sealed class VictimHolder
+        {
+            internal VictimState State = new(null);
+        }
+        private static readonly object victimLock = new();
+        private static readonly IntPtr victimHandle = GCHandle.ToIntPtr(GCHandle.Alloc(new VictimHolder()));
+        private static VictimHolder VictimsHolder => (VictimHolder)GCHandle.FromIntPtr(victimHandle).Target;
+        private static Game game => Volatile.Read(ref VictimsHolder.State).Game;
+        private static ConditionalWeakTable<Pawn, Mark> victims => Volatile.Read(ref VictimsHolder.State).Victims;
         private static readonly ConcurrentDictionary<Type, FieldInfo[]> fields = new();
         private static readonly Dictionary<Type, StaticPlan> staticLinks = new Dictionary<Type, StaticPlan>();
         private static readonly HashSet<Type> installedCallbacks = new HashSet<Type>();
@@ -27,25 +41,37 @@ namespace LihuatLib.Mechanisms
         public static long LimitedScans { get; private set; }
         public static long Unreadable { get; private set; }
 
-        private static void CurrentGame()
+        private static VictimState CurrentGame()
         {
-            if (ReferenceEquals(game, Current.Game)) return;
-            game = Current.Game;
-            victims = new ConditionalWeakTable<Pawn, Mark>();
+            Game current = Current.Game;
+            VictimHolder holder = VictimsHolder;
+            VictimState existing = Volatile.Read(ref holder.State);
+            if (ReferenceEquals(existing.Game, current)) return existing;
+            lock (victimLock)
+            {
+                existing = holder.State;
+                if (ReferenceEquals(existing.Game, current)) return existing;
+                var created = new VictimState(current);
+                Volatile.Write(ref holder.State, created);
+                return created;
+            }
         }
 
         public static bool Contains(Pawn pawn)
         {
-            CurrentGame();
-            return pawn != null && victims.TryGetValue(pawn, out _)
+            if (pawn == null) return false;
+            VictimState current = CurrentGame();
+            return current.Victims.TryGetValue(pawn, out _)
                 && LihuatGame.Current?.Lifecycle.AllowsErasureObservers(pawn) != false;
         }
 
         public static void Remember(Pawn pawn)
         {
             LibraryCapabilities.Require(LibraryCapability.Erasure);
-            CurrentGame();
-            if (pawn != null && !victims.TryGetValue(pawn, out _)) victims.Add(pawn, new Mark());
+            VictimState current = CurrentGame();
+            if (pawn == null) return;
+            current.Victims.TryAdd(pawn, new Mark());
+            if (LibraryMod.RenderDefenseActive) RenderDefenseRegistry.SuppressThingInternal(pawn);
         }
 
         internal static FieldInfo[] Fields(Type type) => fields.GetOrAdd(type, static key => BuildFields(key));
@@ -101,6 +127,7 @@ namespace LihuatLib.Mechanisms
             int now = Find.TickManager.TicksGame;
             if (now < mark.NextScan) return;
             mark.NextScan = now + 60;
+            RegenerationRecordScribe.CaptureLineage(pawn);
             List<object> roots = Roots(pawn);
             ClearRecoveryIndexes(pawn, roots);
             var scan = new Scan(pawn);
@@ -137,7 +164,7 @@ namespace LihuatLib.Mechanisms
                 try
                 {
                     object index = field.GetValue(owner);
-                    if (index != null && indexes.Add(index))
+                    if (index != null && !MapRegistryMutation.IsEngineCollection(index, pawn) && indexes.Add(index))
                         RemovedReferences += ErasureCollectionEntries.RemovePawn(index, field.FieldType, pawn);
                 }
                 catch (Exception) { Unreadable++; }
@@ -258,6 +285,7 @@ namespace LihuatLib.Mechanisms
                 }
                 if (collection && value is IList list)
                 {
+                    if (MapRegistryMutation.IsEngineCollection(list, pawn)) return;
                     for (int i = list.Count - 1; i >= 0; i--)
                     {
                         if (!Step()) break;
@@ -283,6 +311,7 @@ namespace LihuatLib.Mechanisms
                 }
                 if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(HashSet<>) && value is IEnumerable entries)
                 {
+                    if (MapRegistryMutation.IsEngineCollection(value, pawn)) return;
                     var bound = new List<object>();
                     foreach (object item in entries)
                     {

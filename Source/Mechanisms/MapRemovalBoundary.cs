@@ -26,7 +26,10 @@ namespace LihuatLib.Mechanisms
 
         private static void End(Map state)
         {
-            if (state != null) LihuatGame.Current?.Lifecycle.AfterMapRemoval(state, !Find.Maps.Contains(state));
+            if (state == null) return;
+            bool removed = !Find.Maps.Contains(state);
+            if (removed) MapRegistrationStorage.Forget(state);
+            LihuatGame.Current?.Lifecycle.AfterMapRemoval(state, removed);
         }
     }
 }

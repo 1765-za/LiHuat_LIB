@@ -33,7 +33,7 @@ namespace LihuatLib.Mechanisms
                 && ObjectAddressCalls.Replacement(raw) is MethodInfo guarded)
             { il.Emit(OpCodes.Call, guarded); return true; }
             if ((opcode == OpCodes.Call || opcode == OpCodes.Callvirt) && operand is MethodInfo method
-                && PawnCollectionCalls.Replacement(method) is MethodInfo insertion)
+                && (PawnCollectionCalls.Replacement(method) ?? MapRegistryMutation.Replacement(method)) is MethodInfo insertion)
             { il.Emit(OpCodes.Call, insertion); return true; }
             if (operand is not FieldInfo field || !GeneratedMethodCatalogue.Sensitive(field)) return false;
             bool address = opcode == OpCodes.Ldflda || opcode == OpCodes.Ldsflda;
@@ -132,8 +132,20 @@ namespace LihuatLib.Mechanisms
         private static bool NeedsSaveCopy(int slot, object target)
         {
             FieldInfo field = OriginalGameMetadata.Definition(Field(slot));
-            if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
-                && FieldWriteProtection.AllowsAddress(field, target)) return false;
+            if (!DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field))
+                || !DynamicWritePolicy.AllowsNativeTarget(target))
+            {
+                if (Scribe.mode == LoadSaveMode.Saving) return true;
+                Denied(field);
+                return false;
+            }
+            FieldWriteProtection.FieldAddressDecision decision = FieldWriteProtection.EvaluateAddress(field, target);
+            if (decision == FieldWriteProtection.FieldAddressDecision.Allow) return false;
+            if (decision == FieldWriteProtection.FieldAddressDecision.Absorb)
+            {
+                DynamicWritePolicy.Denied();
+                return true;
+            }
             if (Scribe.mode == LoadSaveMode.Saving) return true;
             Denied(field);
             return false;

@@ -14,10 +14,8 @@ namespace LihuatLib.Presentation
 
         static PawnBurstAssets()
         {
-            AssetBundle bundle = LoadedModManager.GetMod<LibraryMod>().Content.assetBundles.loadedAssetBundles
-                .SingleOrDefault(candidate => candidate.name == "lihuatburst");
-            if (bundle == null) throw new InvalidDataException("Lihuat burst effect asset bundle is missing");
-            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_PawnBurst").Shader;
+            AssetBundle bundle = LibraryAssetBundles.Require("lihuatburst", "Lihuat burst effect asset bundle is missing");
+            Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_PawnBurst", false)?.Shader;
             if (Shader == null) throw new InvalidDataException("Incomplete Lihuat burst effect assets");
             for (int i = 0; i < names.Length; i++)
             {

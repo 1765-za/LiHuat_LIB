@@ -84,5 +84,31 @@ namespace LihuatLib.Mechanisms
             if (index >= 0) LifecycleComponentRelease.Killed(pawn);
             return PawnLife.Dead(pawn);
         }
+
+        internal static void SettleDeveloperDeath(Pawn pawn, Map previousMap, CellRect previousFootprint)
+        {
+            if (pawn?.health == null || !PawnLife.Dead(pawn)) return;
+            int index = mapIndex(pawn);
+            Map activeMap = index >= 0 && index < Find.Maps.Count ? Find.Maps[index] : null;
+            Map source = activeMap ?? previousMap;
+            CellRect footprint = activeMap != null ? MapRegistrationStorage.Footprint(pawn) : previousFootprint;
+            bool hasPreviousResidue = previousMap != null && previousMap != source && !previousMap.Disposed
+                && MapRegistrationStorage.HasPawnBody(previousMap, pawn, previousFootprint);
+            bool hasSourceResidue = source != null && !source.Disposed && MapRegistrationStorage.HasPawnBody(source, pawn, footprint);
+            if (index < 0 && !hasSourceResidue && !hasPreviousResidue) return;
+
+            using (new OperationScope(OperationKind.TerminalDeath, pawn))
+            {
+                if (!Settle(pawn, source, footprint))
+                {
+                    if (index >= 0) mapIndex(pawn) = -1;
+                    if (activeMap != null && !activeMap.Disposed) MapTransferResidue.Clear(activeMap, pawn, footprint);
+                    if (source != null && source != activeMap && !source.Disposed) MapTransferResidue.Clear(source, pawn, footprint);
+                    if (index >= 0) LifecycleComponentRelease.Killed(pawn);
+                }
+                if (hasPreviousResidue) MapTransferResidue.Clear(previousMap, pawn, previousFootprint);
+            }
+            Find.ColonistBar?.MarkColonistsDirty();
+        }
     }
 }

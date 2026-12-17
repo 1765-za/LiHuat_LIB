@@ -23,7 +23,10 @@ namespace LihuatLib.Core
         public Func<Pawn, bool> AllowsRestore;
         public Func<Pawn, bool> AllowsForcedUnspawn;
         public Func<Pawn, bool> AllowsRegistration;
+        public Func<Pawn, bool> DeniesDirectRegistration;
         public Func<Pawn, Map, IntVec3, bool> AllowsMovement;
+        public Func<Pawn, ThingDef, IntVec3, Ability, bool> AllowsFlight;
+        public Func<Pawn, Hediff, bool> AllowsHediffInsertion;
         public Func<bool> AllowsGeneration;
         public Action<Pawn> Restored;
         public Func<RegenerationOrigin, bool> AllowsRegeneration;
@@ -33,6 +36,7 @@ namespace LihuatLib.Core
         public Action<Pawn, Faction, Map> Kidnapped;
         public Func<Pawn, Lord, bool> AllowsLord;
         public Func<Pawn, bool> BeforeWorldDeparture;
+        public Func<Pawn, Action> CaptureDeveloperChanges;
         public Func<Map, bool> BlocksMapRemoval;
         public Action<Map> MapRemoving;
         public Action<Map, bool> MapRemovalFinished;
@@ -68,19 +72,25 @@ namespace LihuatLib.Core
         internal bool Blocks(Pawn pawn, DestructiveEntry entry)
         {
             if (pawn == null || OperationScope.Terminates(pawn)) return false;
+            if (DeveloperExecution.Allows(pawn)) return false;
             if (entry != DestructiveEntry.DeSpawn && entry != DestructiveEntry.WorldGC && StarBloodRegistry.For(pawn)?.BeforeDeath(pawn) == true) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.Block?.Invoke(pawn, entry) == true) return true;
             return false;
         }
         internal bool Before(Pawn pawn, DestructiveEntry entry)
         {
-            if (Blocks(pawn, entry)) return false;
+            if (Blocks(pawn, entry))
+            {
+                if (entry != DestructiveEntry.ShouldBeDead && entry != DestructiveEntry.WorldGC)
+                    Mechanisms.TransformationSpawnGuard.NoteBlockedRemoval(pawn);
+                return false;
+            }
             foreach (LifecycleHandler handler in handlers.Items) handler.Preparing?.Invoke(pawn, entry);
             return true;
         }
         internal bool BeforeThing(Thing thing, DestructiveEntry entry)
         {
-            if (thing == null || thing is Pawn || OperationScope.Terminates(thing)) return true;
+            if (thing == null || thing is Pawn || OperationScope.Terminates(thing) || DeveloperExecution.Allows(thing)) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.BlockThing?.Invoke(thing, entry) == true) return false;
             return true;
         }
@@ -96,42 +106,66 @@ namespace LihuatLib.Core
         }
         public bool AllowsComponentRemoval(Pawn pawn)
         {
+            if (DeveloperExecution.Allows(pawn)) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.BlocksComponentRemoval?.Invoke(pawn) == true) return false;
             return true;
         }
         public bool AllowsRestore(Pawn pawn)
         {
+            if (DeveloperExecution.Allows(pawn)) return true;
             if (!admission.AllowsRestore(pawn)) return false;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsRestore?.Invoke(pawn) == false) return false;
             return true;
         }
         internal bool AllowsForcedUnspawn(Pawn pawn)
         {
-            if (OperationScope.Terminates(pawn)) return true;
+            if (OperationScope.Terminates(pawn) || DeveloperExecution.Allows(pawn)) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsForcedUnspawn?.Invoke(pawn) == false) return false;
             return true;
         }
         public bool AllowsRegistration(Pawn pawn)
         {
+            if (DeveloperExecution.Allows(pawn)) return true;
             if (!admission.AllowsArrival(pawn)) return false;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsRegistration?.Invoke(pawn) == false) return false;
             return true;
         }
+        internal bool DeniesDirectRegistration(Pawn pawn)
+        {
+            if (pawn == null || DeveloperExecution.Allows(pawn)) return false;
+            foreach (LifecycleHandler handler in handlers.Items) if (handler.DeniesDirectRegistration?.Invoke(pawn) == true) return true;
+            return false;
+        }
         public bool AllowsGeneration()
         {
+            if (DeveloperExecution.AllowsGlobalActions) return true;
             if (!admission.AllowsGeneration) return false;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsGeneration?.Invoke() == false) return false;
             return true;
         }
         public bool AllowsMovement(Pawn pawn, Map map, IntVec3 cell)
         {
-            if (pawn == null) return true;
+            if (pawn == null || DeveloperExecution.Allows(pawn)) return true;
             foreach (LifecycleHandler handler in handlers.Items)
                 if (handler.AllowsMovement?.Invoke(pawn, map, cell) == false) return false;
             return true;
         }
+        public bool AllowsFlight(Pawn pawn, ThingDef flyingDef, IntVec3 destination, Ability triggeringAbility)
+        {
+            if (pawn == null || DeveloperExecution.Allows(pawn)) return true;
+            foreach (LifecycleHandler handler in handlers.Items)
+                if (handler.AllowsFlight?.Invoke(pawn, flyingDef, destination, triggeringAbility) == false) return false;
+            return true;
+        }
+        internal bool AllowsHediffInsertion(Pawn pawn, Hediff value)
+        {
+            foreach (LifecycleHandler handler in handlers.Items)
+                if (handler.AllowsHediffInsertion?.Invoke(pawn, value) == false) return false;
+            return true;
+        }
         public bool AllowsRegeneration(RegenerationOrigin origin)
         {
+            if (origin.Kind == RegenerationKind.Resurrection && DeveloperExecution.Allows(origin.Source)) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsRegeneration?.Invoke(origin) == false) return false;
             return true;
         }
@@ -152,11 +186,13 @@ namespace LihuatLib.Core
         }
         public bool AllowsLord(Pawn pawn, Lord lord)
         {
+            if (DeveloperExecution.Allows(pawn)) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsLord?.Invoke(pawn, lord) == false) return false;
             return true;
         }
         internal bool BeforeWorldDeparture(Pawn pawn)
         {
+            if (DeveloperExecution.Allows(pawn)) return true;
             foreach (LifecycleHandler handler in handlers.Items) if (handler.BeforeWorldDeparture?.Invoke(pawn) == false) return false;
             return true;
         }
@@ -174,6 +210,14 @@ namespace LihuatLib.Core
         {
             if (!PawnLife.Dead(pawn)) StarBloodRegistry.For(pawn)?.AcceptRestoration();
             foreach (LifecycleHandler handler in handlers.Items) handler.Restored?.Invoke(pawn);
+        }
+
+        internal Action CaptureDeveloperChanges(Pawn pawn)
+        {
+            if (!DeveloperExecution.Active) return null;
+            Action completion = null;
+            foreach (LifecycleHandler handler in handlers.Items) completion += handler.CaptureDeveloperChanges?.Invoke(pawn);
+            return completion;
         }
     }
 }

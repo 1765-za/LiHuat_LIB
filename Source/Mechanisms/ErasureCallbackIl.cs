@@ -51,11 +51,39 @@ namespace LihuatLib.Mechanisms
                 }
             if (original.ReturnType != typeof(void))
             {
-                LocalBuilder value = il.DeclareLocal(original.ReturnType);
-                il.Emit(OpCodes.Ldloca, value); il.Emit(OpCodes.Initobj, original.ReturnType); il.Emit(OpCodes.Ldloc, value);
+                MethodInfo emptySequence = EmptySequenceMethod(original.ReturnType);
+                if (emptySequence != null)
+                {
+                    il.Emit(OpCodes.Call, emptySequence);
+                }
+                else
+                {
+                    LocalBuilder value = il.DeclareLocal(original.ReturnType);
+                    il.Emit(OpCodes.Ldloca, value); il.Emit(OpCodes.Initobj, original.ReturnType); il.Emit(OpCodes.Ldloc, value);
+                }
             }
             il.Emit(OpCodes.Ret);
             return method;
+        }
+
+        private static MethodInfo EmptySequenceMethod(Type returnType)
+        {
+            if (returnType == null || returnType == typeof(string)) return null;
+            if (returnType.IsArray && returnType.GetArrayRank() == 1)
+                return AccessTools.Method(typeof(Array), nameof(Array.Empty)).MakeGenericMethod(returnType.GetElementType());
+            if (returnType == typeof(System.Collections.IEnumerable))
+                return AccessTools.Method(typeof(Array), nameof(Array.Empty)).MakeGenericMethod(typeof(object));
+            if (returnType.IsGenericType)
+            {
+                Type def = returnType.GetGenericTypeDefinition();
+                if (def == typeof(System.Collections.Generic.IEnumerable<>)
+                    || def == typeof(System.Collections.Generic.IReadOnlyCollection<>)
+                    || def == typeof(System.Collections.Generic.IReadOnlyList<>)
+                    || def == typeof(System.Collections.Generic.ICollection<>)
+                    || def == typeof(System.Collections.Generic.IList<>))
+                    return AccessTools.Method(typeof(Array), nameof(Array.Empty)).MakeGenericMethod(returnType.GetGenericArguments()[0]);
+            }
+            return null;
         }
     }
 }

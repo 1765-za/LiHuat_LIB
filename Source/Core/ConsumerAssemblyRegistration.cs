@@ -39,7 +39,7 @@ namespace LihuatLib.Core
 
         private void Register(Assembly assembly)
         {
-            if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly) || string.IsNullOrEmpty(assembly.Location)) return;
+            if (assembly.IsDynamic || InfrastructureAssemblies.ContainsUnobserved(assembly) || string.IsNullOrEmpty(assembly.Location)) return;
             string location = Path.GetFullPath(assembly.Location);
             foreach (string root in roots)
                 if (location.StartsWith(root, StringComparison.OrdinalIgnoreCase))

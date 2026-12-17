@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 using LihuatLib.Mechanisms;
@@ -35,6 +37,7 @@ namespace LihuatLib.Integrations
         private static readonly Func<IDictionary> reverseOwners = AccessTools.PropertyGetter(
             typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions", true), "ReverseOwners").CreateDelegate<Func<IDictionary>>();
         private static readonly Type coreDetour = typeof(Harmony).Assembly.GetType("MonoMod.Core.ICoreDetourBase", true);
+        private static readonly PropertyInfo detourTarget = typeof(Harmony).Assembly.GetType("MonoMod.Core.ICoreDetour", true).GetProperty("Target");
         private static readonly MethodInfo undo = coreDetour.GetMethod("Undo"), apply = coreDetour.GetMethod("Apply");
         private static RuntimeProvider runtime;
         [ThreadStatic] private static MethodBase transferring;
@@ -60,21 +63,176 @@ namespace LihuatLib.Integrations
 
         internal static void Restore(MethodBase method, MethodBase providerOwner = null)
         {
-            method = HarmonyBodyPublication.Declared(HarmonyRegistrations.TargetView(method));
-            if (Harmony.GetPatchInfo(method) != null || reverseOwners().Contains(method))
-                HarmonyBodyPublication.Rebuild(providerOwner ?? method);
+            MethodBase view = HarmonyRegistrations.TargetView(method);
+            MethodBase declared = HarmonyBodyPublication.Declared(view);
+            if (providerOwner != null)
+            {
+                if (Harmony.GetPatchInfo(declared) != null || reverseOwners().Contains(declared)
+                    || Harmony.GetPatchInfo(providerOwner) != null)
+                    HarmonyBodyPublication.Rebuild(providerOwner);
+                return;
+            }
+            if (HarmonyBodyPublication.RebuildView(view)) return;
+            if (Harmony.GetPatchInfo(declared) != null || reverseOwners().Contains(declared))
+                HarmonyBodyPublication.Rebuild(declared);
         }
 
         internal static MethodBase ActiveView(MethodBase[] views)
         {
             if (views.Length == 1) return views[0];
+            MethodBase declared = HarmonyBodyPublication.Declared(views[0]);
             var registry = (IDictionary)detours.GetValue(null);
             lock (registry)
             {
-                MethodBase[] active = views.Where(view => registry[view] is object detour && HarmonyDetourState.Active(detour)).ToArray();
-                if (active.Length != 1) throw new InvalidOperationException("Inherited Harmony views do not identify one active wrapper: " + views[0]);
-                return active[0];
+                if (TryResolveDetourView(registry, declared, views, out MethodBase detourView))
+                    return detourView;
             }
+            if (TryResolveRuntimeView(declared, views, out MethodBase runtimeView))
+                return runtimeView;
+            MethodBase fallback = SelectFallbackView(declared, views, views);
+            WarnAmbiguousViews(declared, fallback, "without a unique active wrapper");
+            return fallback;
+        }
+
+        private static bool TryResolveDetourView(IDictionary registry, MethodBase declared, MethodBase[] views, out MethodBase resolved)
+        {
+            // Harmony 3 keys DetourMethodDefault by Declared(method); unwrap the active detour's target replacement to find the exact view.
+            if (registry[declared] is object declaredDetour && HarmonyDetourState.Active(declaredDetour))
+            {
+                if (detourTarget?.GetValue(declaredDetour) is MethodInfo replacement)
+                {
+                    MethodBase owner = Harmony.GetOriginalMethod(replacement);
+                    if (owner != null && Array.IndexOf(views, owner) >= 0)
+                    {
+                        resolved = owner;
+                        return true;
+                    }
+                }
+                if (Array.IndexOf(views, declared) >= 0
+                    && !views.Any(view => !Equals(view, declared) && registry[view] is object other && HarmonyDetourState.Active(other)))
+                {
+                    resolved = declared;
+                    return true;
+                }
+            }
+            MethodBase[] active = views.Where(view => registry[view] is object detour && HarmonyDetourState.Active(detour)).ToArray();
+            if (active.Length == 1)
+            {
+                resolved = active[0];
+                return true;
+            }
+            resolved = null;
+            return false;
+        }
+
+        private static bool TryResolveRuntimeView(MethodBase declared, MethodBase[] views, out MethodBase resolved)
+        {
+            if (!RuntimeMethodBodies.Supported) { resolved = null; return false; }
+            byte[] currentIl = null;
+            byte[] defaultIl = null;
+            try
+            {
+                currentIl = RuntimeMethodBodies.ReadCurrent(declared);
+                defaultIl = RuntimeMethodBodies.Read(declared);
+            }
+            catch { }
+            if (currentIl == null || currentIl.Length == 0) { resolved = null; return false; }
+            HashSet<MethodInfo> liveCalls = ReadCalledMethods(declared, currentIl);
+            if (liveCalls == null) { resolved = null; return false; }
+            bool bodyModified = defaultIl != null && !currentIl.AsSpan().SequenceEqual(defaultIl);
+            var candidates = new List<(MethodBase View, bool HasPatches, int MatchedCount)>(views.Length);
+            foreach (MethodBase view in views)
+            {
+                HarmonyLib.Patches info = Harmony.GetPatchInfo(view);
+                if (info == null) continue;
+                int totalPatches = info.Prefixes.Count + info.Postfixes.Count + info.Transpilers.Count + info.Finalizers.Count
+                    + info.InnerPrefixes.Count + info.InnerPostfixes.Count + info.InnerFinalizers.Count;
+                bool allDirectPresent = true;
+                int matched = 0;
+                foreach (Patch patch in info.Prefixes.Concat(info.Postfixes).Concat(info.Finalizers))
+                {
+                    MethodInfo callback = NormalizeCallback(patch.PatchMethod);
+                    if (callback == null) continue;
+                    if (!liveCalls.Contains(callback)) { allDirectPresent = false; break; }
+                    matched++;
+                }
+                if (!allDirectPresent) continue;
+                foreach (Patch patch in info.InnerPrefixes.Concat(info.InnerPostfixes).Concat(info.InnerFinalizers))
+                {
+                    MethodInfo callback = NormalizeCallback(patch.PatchMethod);
+                    if (callback != null && liveCalls.Contains(callback)) matched++;
+                }
+                candidates.Add((view, totalPatches > 0, matched));
+            }
+            if (candidates.Count == 0) { resolved = null; return false; }
+            if (candidates.Count == 1) { resolved = candidates[0].View; return true; }
+
+            var narrowed = candidates;
+            if (bodyModified)
+            {
+                var modified = narrowed.Where(c => c.HasPatches).ToList();
+                if (modified.Count > 0) narrowed = modified;
+                int bestMatch = narrowed.Max(c => c.MatchedCount);
+                if (bestMatch > 0) narrowed = narrowed.Where(c => c.MatchedCount == bestMatch).ToList();
+            }
+            else
+            {
+                var empty = narrowed.Where(c => !c.HasPatches).ToList();
+                if (empty.Count > 0) narrowed = empty;
+            }
+            if (narrowed.Count == 1) { resolved = narrowed[0].View; return true; }
+            resolved = SelectFallbackView(declared, views, narrowed.Select(c => c.View).ToArray());
+            WarnAmbiguousViews(declared, resolved, "tied on live IL");
+            return true;
+        }
+
+        private static HashSet<MethodInfo> ReadCalledMethods(MethodBase declared, byte[] il)
+        {
+            var called = new HashSet<MethodInfo>();
+            try
+            {
+                LifeIlReader.Decode(il, (kind, token) =>
+                {
+                    if (kind != OperandType.InlineMethod) return null;
+                    try
+                    {
+                        if (RuntimeMethodBodies.ResolveToken(declared, token) is MethodInfo method)
+                            called.Add(NormalizeCallback(method));
+                    }
+                    catch { }
+                    return null;
+                });
+            }
+            catch { return null; }
+            return called;
+        }
+
+        private static MethodInfo NormalizeCallback(MethodInfo method)
+        {
+            if (method == null) return null;
+            if (method.IsGenericMethod && !method.IsGenericMethodDefinition)
+                method = method.GetGenericMethodDefinition();
+            return MethodIdentity.Declaration(method);
+        }
+
+        private static MethodBase SelectFallbackView(MethodBase declared, MethodBase[] allViews, MethodBase[] pool)
+        {
+            MethodBase[] source = pool is { Length: > 0 } ? pool : allViews;
+            foreach (MethodBase view in source)
+                if (Equals(view, declared) && Harmony.GetPatchInfo(view) != null) return view;
+            for (int i = source.Length - 1; i >= 0; i--)
+                if (Harmony.GetPatchInfo(source[i]) != null) return source[i];
+            return source[source.Length - 1];
+        }
+
+        private static void WarnAmbiguousViews(MethodBase declared, MethodBase selected, string reason)
+        {
+            try
+            {
+                Verse.Log.Warning("[LihuatLib.Harmony] Multiple inherited Harmony views share " + declared
+                    + " (" + reason + "); selected " + (selected?.ReflectedType?.FullName ?? "<null>") + ".");
+            }
+            catch { }
         }
 
         internal static void Replace(MethodBase method, byte[] body, out IntPtr previous, out long expected)

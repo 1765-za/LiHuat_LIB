@@ -62,6 +62,7 @@ namespace LihuatLib.Mechanisms
         private static readonly Func<Module, MethodBase, int> methodToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(MethodBase) }).CreateDelegate<Func<Module, MethodBase, int>>();
         private static readonly Func<Module, FieldInfo, int> fieldToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(FieldInfo) }).CreateDelegate<Func<Module, FieldInfo, int>>();
         private static readonly Func<Module, Type, int> typeToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(Type) }).CreateDelegate<Func<Module, Type, int>>();
+        private static readonly Func<MethodBase, int, object> resolveToken = updater.GetMethod("ResolveToken", new[] { typeof(MethodBase), typeof(int) })?.CreateDelegate<Func<MethodBase, int, object>>();
         internal static bool Supported => (bool)updater.GetProperty("IsSupported").GetValue(null);
         internal static byte[] Read(MethodBase method) => read(method);
         internal static byte[] ReadCurrent(MethodBase method) => readCurrent(method);
@@ -90,6 +91,7 @@ namespace LihuatLib.Mechanisms
         internal static int Token(MethodBase method, MethodBase member) => methodToken(method.Module, member);
         internal static int Token(MethodBase method, FieldInfo member) => fieldToken(method.Module, member);
         internal static int Token(MethodBase method, Type type) => typeToken(method.Module, type);
+        internal static object ResolveToken(MethodBase method, int token) => resolveToken?.Invoke(method, token);
 
         private static Action<MethodBase, byte[]> CreateReplace()
         {

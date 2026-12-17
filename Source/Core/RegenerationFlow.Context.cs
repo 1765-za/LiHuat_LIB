@@ -17,6 +17,8 @@ namespace LihuatLib.Core
             return true;
         }
 
+        internal Pawn ReplacementSource => HasOrigin && CausalOrigin.Kind == RegenerationKind.Replacement ? CausalOrigin.Source : null;
+
         private RegenerationOrigin CausalOrigin
         {
             get

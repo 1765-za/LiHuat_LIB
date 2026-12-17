@@ -29,9 +29,14 @@ namespace LihuatLib.Core
                 disposed = true;
             }
         }
+        private sealed class Storage
+        {
+            internal readonly ConditionalWeakTable<Pawn, Identity> Identities = new();
+            internal readonly Dictionary<string, bool> Prohibitions = new();
+        }
+        private static readonly RetainedTable<GenerationAdmission, Storage> storage = new();
+        private Storage State => storage.Get(this);
         private readonly ulong session = NativeGenerationAdmission.Open();
-        private readonly ConditionalWeakTable<Pawn, Identity> identities = new();
-        private readonly Dictionary<string, bool> prohibitions = new();
         private readonly object publications = new();
         private long nextIdentity;
         private ulong revision;
@@ -40,18 +45,19 @@ namespace LihuatLib.Core
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal GenerationAdmission() { }
         ~GenerationAdmission() { NativeGenerationAdmission.Close(session); }
-        private Identity FindIdentity(Pawn pawn) => pawn != null && identities.TryGetValue(pawn, out Identity value) ? value : null;
-        private Identity Identify(Pawn pawn) => identities.GetValue(pawn,
+        private Identity FindIdentity(Pawn pawn) => pawn != null && State.Identities.TryGetValue(pawn, out Identity value) ? value : null;
+        private Identity Identify(Pawn pawn) => State.Identities.GetValue(pawn,
             _ => new Identity { Value = (ulong)Interlocked.Increment(ref nextIdentity) });
-        public bool AllowsGeneration => NativeGenerationAdmission.Unrestricted(session) || NativeGenerationAdmission.Check(session, 0, 0);
+        public bool AllowsGeneration => DeveloperExecution.AllowsGlobalActions || NativeGenerationAdmission.Unrestricted(session)
+            || NativeGenerationAdmission.Check(session, 0, 0);
         public bool AllowsArrival(Pawn pawn)
         {
-            if (pawn == null || NativeGenerationAdmission.Unrestricted(session)) return true;
+            if (pawn == null || DeveloperExecution.Allows(pawn) || NativeGenerationAdmission.Unrestricted(session)) return true;
             Identity subject = FindIdentity(pawn);
             bool recovering = subject?.DeathCommitted == true || PawnLife.Dead(pawn) || pawn.Discarded || pawn.Destroyed;
             return NativeGenerationAdmission.Check(session, subject?.Value ?? 0, recovering ? 2 : 1);
         }
-        public bool AllowsRestore(Pawn pawn) => pawn == null || NativeGenerationAdmission.Unrestricted(session)
+        public bool AllowsRestore(Pawn pawn) => pawn == null || DeveloperExecution.Allows(pawn) || NativeGenerationAdmission.Unrestricted(session)
             || NativeGenerationAdmission.Check(session, FindIdentity(pawn)?.Value ?? 0, 2);
         internal bool AllowsContinuityRepair(Pawn pawn) => AllowsRestore(pawn)
             || FindIdentity(pawn)?.DeathCommitted != true && pawn.Corpse?.InnerPawn != pawn
@@ -69,14 +75,14 @@ namespace LihuatLib.Core
             if (string.IsNullOrWhiteSpace(owner)) throw new ArgumentException("A prohibition owner is required.", nameof(owner));
             lock (publications)
             {
-                prohibitions[owner] = blocked;
+                State.Prohibitions[owner] = blocked;
                 PublishCurrent();
             }
         }
         private void PublishCurrent()
         {
             if (!Ready) return;
-            bool blocked = prohibitions.ContainsValue(true);
+            bool blocked = State.Prohibitions.ContainsValue(true);
             if (revision != 0 && published == blocked) return;
             NativeGenerationAdmission.Publish(session, revision + 1, blocked);
             revision++;

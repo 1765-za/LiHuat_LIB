@@ -51,12 +51,37 @@ namespace LihuatLib.Mechanisms
         {
             method = MethodIdentity.Declaration(method);
             byte[] body = ManagedBody(method);
+            Observe(method, body);
+            return body ?? diskBody;
+        }
+        internal static byte[] ReadWithLocals(MethodInfo method, out Type[] locals)
+        {
+            method = MethodIdentity.Declaration(method);
+            byte[] body = null;
+            locals = Type.EmptyTypes;
+            if (LifeIlReader.HasMetadataBody(method))
+            {
+                try
+                {
+                    MethodBody source = NativeRuntime.SourceBody(method);
+                    if (source != null)
+                    {
+                        body = CilRewrite.ReadSource(method, source);
+                        locals = LifeLoadingAnalysis.ReadLocals(source);
+                    }
+                }
+                catch (Exception) { body = null; locals = Type.EmptyTypes; }
+            }
+            Observe(method, body);
+            return body;
+        }
+        private static void Observe(MethodInfo method, byte[] body)
+        {
             if (!known.ContainsKey(method) && LifeResourceEvidence.IsCustom(method.DeclaringType))
             {
                 var entry = new Entry { Method = method, Fingerprint = Fingerprint(body) };
                 known.Add(method, entry); entries.Add(entry);
             }
-            return body ?? diskBody;
         }
         internal static void Request()
         {

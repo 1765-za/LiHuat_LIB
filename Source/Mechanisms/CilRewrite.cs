@@ -12,6 +12,7 @@ namespace LihuatLib.Mechanisms
     {
         internal static event Action<MethodInfo> Changed;
         private static readonly Dictionary<MethodInfo, CilRewrite> rewrites = new Dictionary<MethodInfo, CilRewrite>();
+        private static volatile bool hasRewrites;
         private readonly MethodInfo method;
         private readonly byte[] replacement;
         public NativeIlStatus Status
@@ -34,6 +35,7 @@ namespace LihuatLib.Mechanisms
 
         internal static byte[] ReadSource(MethodBase method, MethodBody body)
         {
+            if (!hasRewrites) return body.GetILAsByteArray();
             method = MethodIdentity.Declaration(method);
             lock (rewrites)
                 if (method is MethodInfo info && rewrites.TryGetValue(info, out CilRewrite rewrite) && rewrite.Status.State == NativeIlState.Applied)
@@ -67,8 +69,9 @@ namespace LihuatLib.Mechanisms
                 if (rewrites.ContainsKey(method)) throw new InvalidOperationException("CIL rewrite already registered: " + method);
                 result = new CilRewrite(method, code);
                 rewrites.Add(method, result);
+                hasRewrites = true;
                 try { NativeRuntime.Register(method, expected, code, null); }
-                catch { rewrites.Remove(method); throw; }
+                catch { rewrites.Remove(method); hasRewrites = rewrites.Count > 0; throw; }
             }
             GC.KeepAlive(compiled);
             Changed?.Invoke(method);
@@ -85,6 +88,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (!rewrites.TryGetValue(method, out CilRewrite current) || current != this || !NativeRuntime.Remove(method)) return false;
                 rewrites.Remove(method);
+                hasRewrites = rewrites.Count > 0;
                 Changed?.Invoke(method);
                 return true;
             }

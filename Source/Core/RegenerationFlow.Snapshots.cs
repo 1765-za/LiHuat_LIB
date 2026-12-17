@@ -46,5 +46,16 @@ namespace LihuatLib.Core
             }
             finally { frame.Origin.Dispose(); cursor.Value.Snapshot = frame.Previous; }
         }
+
+        internal void ObserveDeserialized(Pawn pawn)
+        {
+            if (pawn?.def == null || Verse.Current.ProgramState != ProgramState.Playing || !admission.Ready) return;
+            string identity = pawn.ThingID;
+            if (string.IsNullOrEmpty(identity)) return;
+            string root = State.History.RootForBody(identity) ?? identity;
+            var origin = new RegenerationOrigin(null, root, RegenerationKind.Replacement).ForBody(pawn);
+            if (!AllowsContext(pawn) || !channel.AllowsRegeneration(origin))
+                Link(pawn, root);
+        }
     }
 }

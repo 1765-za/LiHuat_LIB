@@ -162,8 +162,12 @@ namespace LihuatLib.Mechanisms
         {
             field = OriginalGameMetadata.Definition(field);
             return field.DeclaringType == typeof(Pawn_HealthTracker) && (field.Name == "healthState" || field.Name == "pawn" || field.Name == "hediffSet")
-                || field.DeclaringType == typeof(Thing) && (field.Name == "mapIndexOrState" || field.Name == "def" || field.Name == "thingIDNumber")
+                || field.DeclaringType == typeof(Thing) && (field.Name == "mapIndexOrState" || field.Name == "def" || field.Name == "thingIDNumber"
+                    || field.Name == nameof(Thing.holdingOwner) || field.Name == "positionInt")
                 || field.DeclaringType == typeof(Pawn) && (field.Name == "markedForDiscard" || field.Name == "health" || field.Name == "kindDef")
+                || field.DeclaringType == typeof(Pawn_StanceTracker) && field.Name == nameof(Pawn_StanceTracker.curStance)
+                || field.DeclaringType == typeof(Stance_Busy) && field.Name == nameof(Stance_Busy.ticksLeft)
+                || field.DeclaringType == typeof(Verse.AI.Pawn_JobTracker) && (field.Name == nameof(Verse.AI.Pawn_JobTracker.curJob) || field.Name == nameof(Verse.AI.Pawn_JobTracker.curDriver))
                 || PawnOwnedStructures.Backlink(field);
         }
         private static Assembly Creator()

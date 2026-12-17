@@ -9,7 +9,7 @@ using Verse;
 namespace LihuatLib.Mechanisms
 {
     [Flags]
-    internal enum RegenerationEvidence { None = 0, Generation = 1, Spawn = 2, Removal = 4, Resurrection = 8, SnapshotKind = 16, Unknown = 32, WorldRegistration = 64 }
+    internal enum RegenerationEvidence { None = 0, Generation = 1, Spawn = 2, Removal = 4, Resurrection = 8, SnapshotKind = 16, Unknown = 32, WorldRegistration = 64, FixedKind = 128, SlotWrite = 256 }
     internal sealed class RegenerationAnalysis
     {
         private readonly LifeIlReader reader;
@@ -39,6 +39,14 @@ namespace LihuatLib.Mechanisms
                     if (instruction.opcode == OpCodes.Ldfld && instruction.operand is FieldInfo field
                         && field.FieldType == typeof(PawnKindDef) && (LifeResourceEvidence.IsCustom(field.DeclaringType) || field.DeclaringType == typeof(Pawn)))
                         result |= RegenerationEvidence.SnapshotKind;
+                    else if (instruction.opcode == OpCodes.Ldsfld && instruction.operand is FieldInfo staticKind
+                        && staticKind.FieldType == typeof(PawnKindDef))
+                        result |= RegenerationEvidence.FixedKind;
+                    else if (instruction.opcode == OpCodes.Stfld && instruction.operand is FieldInfo written
+                        && typeof(Pawn).IsAssignableFrom(written.FieldType)
+                        && root.DeclaringType != null && written.DeclaringType != null
+                        && written.DeclaringType.IsAssignableFrom(root.DeclaringType))
+                        result |= RegenerationEvidence.SlotWrite;
                     if (!resolved.TryGetValue(instruction, out MethodInfo call))
                     {
                         if (instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt
@@ -53,6 +61,10 @@ namespace LihuatLib.Mechanisms
                     else if (typeof(Entity).IsAssignableFrom(type) && call.Name == nameof(Thing.DeSpawn)) result |= RegenerationEvidence.Removal;
                     else if (type == typeof(ResurrectionUtility) && call.Name == nameof(ResurrectionUtility.TryResurrect)
                         || type == typeof(Pawn_HealthTracker) && call.Name == nameof(Pawn_HealthTracker.Notify_Resurrected)) result |= RegenerationEvidence.Resurrection;
+                    else if (type == typeof(DefDatabase<PawnKindDef>) && (call.Name == nameof(DefDatabase<PawnKindDef>.GetNamed)
+                        || call.Name == nameof(DefDatabase<PawnKindDef>.GetNamedSilentFail))
+                        || type == typeof(PawnKindDef) && call.Name == nameof(PawnKindDef.Named))
+                        result |= RegenerationEvidence.FixedKind;
                     else if (Follows(root, call))
                         pending.Push(call);
                 }
@@ -74,9 +86,14 @@ namespace LihuatLib.Mechanisms
             }
             return false;
         }
-        internal static bool Proven(RegenerationEvidence evidence, bool snapshot, bool recordedIdentity = false)
+        internal static bool Proven(RegenerationEvidence evidence, bool snapshot, bool recordedIdentity = false, bool controllerSlot = false)
         {
             if ((evidence & RegenerationEvidence.Unknown) != 0) return false;
+            if (controllerSlot)
+                return (evidence & RegenerationEvidence.Generation) != 0
+                    && (evidence & (RegenerationEvidence.Spawn | RegenerationEvidence.WorldRegistration)) != 0
+                    && (evidence & RegenerationEvidence.SlotWrite) != 0
+                    && (evidence & (RegenerationEvidence.FixedKind | RegenerationEvidence.SnapshotKind)) != 0;
             if (recordedIdentity)
                 return (evidence & RegenerationEvidence.Generation) != 0
                     && (evidence & (RegenerationEvidence.Spawn | RegenerationEvidence.WorldRegistration)) != 0;

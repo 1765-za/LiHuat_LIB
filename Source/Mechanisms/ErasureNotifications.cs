@@ -15,6 +15,7 @@ namespace LihuatLib.Mechanisms
             if (callbacks == null) return;
             Pawn source = target as Pawn ?? (target as Corpse)?.InnerPawn;
             using var scope = LihuatGame.Current?.Regeneration.ObserveRemoval(source) ?? default;
+            using var cancel = new PawnGenerationBoundary.CancellationScope(true);
             foreach (Action<Thing> callback in callbacks.GetInvocationList())
                 try { callback(target); }
                 catch (RegenerationDeniedException) { BlockedGenerations++; }

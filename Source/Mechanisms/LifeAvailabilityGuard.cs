@@ -68,7 +68,7 @@ namespace LihuatLib.Mechanisms
                 {
                     catalog.Scan();
                     LifeCachedPlans.Store(key, new LifeAnalysisResult { Methods = catalog.Prefixes.ToArray(),
-                        Availability = catalog.Guards.ToArray() }, catalog.Reads);
+                        Availability = catalog.Guards.ToArray() }, catalog.Reads, catalog.Trust);
                 }
                 observed = new HashSet<MethodInfo>(catalog.Reads);
                 roots = catalog.Roots;

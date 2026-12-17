@@ -13,7 +13,9 @@ namespace LihuatLib.StarBlood
         private readonly LifeResourceEvidence evidence;
         private readonly HashSet<Type> componentTypes = new HashSet<Type>();
         private readonly HashSet<MethodInfo> seen = new HashSet<MethodInfo>();
-        private readonly Queue<MethodInfo> pending = new Queue<MethodInfo>();
+        private readonly HashSet<MethodInfo> pendingSet = new HashSet<MethodInfo>();
+        private readonly Queue<MethodInfo> unrequested = new Queue<MethodInfo>();
+        private int publishedCursor;
         private MethodInfo[] damageEntries;
         private Map map;
         private int nextDiscovery;
@@ -23,7 +25,7 @@ namespace LihuatLib.StarBlood
         private int lastPublication = -1;
         private bool pendingChanged;
         public int Analyzed { get; private set; }
-        public int Pending => pending.Count;
+        public int Pending => pendingSet.Count;
         private readonly Func<int> now;
         public LifeCounterWatch(LifeResourceEvidence evidence, Func<int> now)
         { this.evidence = evidence; this.now = now; }
@@ -33,7 +35,17 @@ namespace LihuatLib.StarBlood
             Discover(pawn);
             auditFrame = UnityEngine.Time.frameCount + 120;
             assemblyRevision = LifeMethodRevisions.AssemblyRevision;
-            while (pending.Count > 0 && LifeResourceEvidence.CounterPrepared(pending.Peek())) AnalyzeNext();
+            while (unrequested.Count > 0 && LifeResourceEvidence.CounterPrepared(unrequested.Peek()))
+            {
+                MethodInfo method = unrequested.Dequeue();
+                if (!pendingSet.Contains(method)) continue;
+                if (evidence.TryInspectCounterMethod(method, out MethodInfo[] nested))
+                {
+                    pendingSet.Remove(method);
+                    foreach (MethodInfo item in nested) Enqueue(item);
+                    Analyzed++;
+                }
+            }
         }
 
         internal void DiscoverLoadedTypes()
@@ -68,11 +80,10 @@ namespace LihuatLib.StarBlood
                 if (auditFrame >= 0 && frame >= auditFrame) { LifeMethodRevisions.Request(); auditFrame = -1; }
                 LifeMethodRevisions.Update();
             }
-            if (pending.Count != 0 && (pendingChanged || lastPublication != LifeAnalysisCoordinator.Shared.Published))
+            if (pendingSet.Count != 0 && (pendingChanged || lastPublication != LifeAnalysisCoordinator.Shared.Published))
             {
                 pendingChanged = false; lastPublication = LifeAnalysisCoordinator.Shared.Published;
-                int queued = pending.Count;
-                for (int i = 0; i < queued; i++) AnalyzeNext();
+                DrainRuntime();
             }
         }
 
@@ -110,30 +121,82 @@ namespace LihuatLib.StarBlood
 
         private void Enqueue(MethodInfo method)
         {
-            if (method == null || !LifeResourceEvidence.IsCustom(method.DeclaringType) || method.IsAbstract
-                || method.ContainsGenericParameters || !seen.Add(method)) return;
-            pending.Enqueue(method);
+            if (method == null || method.IsAbstract || method.ContainsGenericParameters) return;
+            method = MethodIdentity.Declaration(method);
+            if (method == null || !LifeResourceEvidence.IsCustom(method.DeclaringType) || !seen.Add(method)) return;
+            pendingSet.Add(method);
+            unrequested.Enqueue(method);
             pendingChanged = true;
         }
 
-        internal void AnalyzeNext()
+        private void DrainRuntime()
         {
-            MethodInfo method = pending.Dequeue();
-            if (!evidence.TryInspectCounterMethod(method, out MethodInfo[] methods)) { pending.Enqueue(method); return; }
-            foreach (MethodInfo nested in methods) Enqueue(nested);
-            Analyzed++;
+            var snapshot = new List<MethodInfo>(pendingSet);
+            unrequested.Clear();
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                MethodInfo method = snapshot[i];
+                if (!pendingSet.Contains(method)) continue;
+                if (!evidence.TryInspectCounterMethod(method, out MethodInfo[] nested)) continue;
+                pendingSet.Remove(method);
+                for (int n = 0; n < nested.Length; n++) Enqueue(nested[n]);
+                Analyzed++;
+            }
         }
 
         internal int DrainReady()
         {
-            int count = pending.Count;
-            if (count == 0) return 0;
-            int drained = 0;
-            for (int i = 0; i < count; i++)
+            if (pendingSet.Count == 0) return 0;
+            if (LifeAnalysisPreparation.Ready)
             {
                 int before = Analyzed;
-                AnalyzeNext();
-                if (Analyzed > before) drained++;
+                DrainRuntime();
+                return Analyzed - before;
+            }
+            LifeAnalysisCoordinator coordinator = LifeAnalysisCoordinator.Shared;
+            int drained = 0;
+            while (true)
+            {
+                bool progressed = false;
+                while (unrequested.Count > 0)
+                {
+                    MethodInfo method = unrequested.Dequeue();
+                    if (!pendingSet.Contains(method)) continue;
+                    if (evidence.TryInspectCounterMethod(method, out MethodInfo[] nested))
+                    {
+                        pendingSet.Remove(method);
+                        for (int i = 0; i < nested.Length; i++) Enqueue(nested[i]);
+                        Analyzed++;
+                        drained++;
+                        progressed = true;
+                    }
+                }
+                if (coordinator != null)
+                {
+                    IReadOnlyList<MethodInfo> ready = coordinator.PublishedCounters;
+                    while (publishedCursor < ready.Count)
+                    {
+                        MethodInfo method = ready[publishedCursor++];
+                        if (!pendingSet.Contains(method)) continue;
+                        if (evidence.TryInspectCounterMethod(method, out MethodInfo[] nested))
+                        {
+                            pendingSet.Remove(method);
+                            for (int i = 0; i < nested.Length; i++) Enqueue(nested[i]);
+                            Analyzed++;
+                            drained++;
+                            progressed = true;
+                        }
+                    }
+                }
+                if (pendingSet.Count > 0 && unrequested.Count == 0 && (coordinator == null || coordinator.Pending == 0))
+                {
+                    int before = Analyzed;
+                    DrainRuntime();
+                    int recovered = Analyzed - before;
+                    drained += recovered;
+                    if (recovered > 0) progressed = true;
+                }
+                if (!progressed || unrequested.Count == 0) break;
             }
             return drained;
         }

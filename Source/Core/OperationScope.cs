@@ -22,7 +22,7 @@ namespace LihuatLib.Core
         public static bool Transferring => transfer > 0;
         public static bool Rebirthing => rebirth > 0;
         public static bool Terminating => terminal > 0;
-        public static bool MedicalFor(Thing thing) => Allows(OperationKind.Medical, thing);
+        public static bool MedicalFor(Thing thing) => Allows(OperationKind.Medical, thing) || DeveloperExecution.Allows(thing);
         public static bool ControlsDamage(Thing thing) => Allows(OperationKind.ControlledDamage, thing);
         public static bool CheckingTerminalInjury(Pawn pawn) => Allows(OperationKind.TerminalInjury, pawn);
 

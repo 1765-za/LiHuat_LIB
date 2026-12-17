@@ -8,12 +8,24 @@ namespace LihuatLib.Mechanisms
 {
     internal static class FieldReferenceWriterPlan
     {
+        internal static bool FastSignatureMatch(MethodInfo method)
+        {
+            if (method.ReturnType != typeof(void) || method.IsAbstract || method.ContainsGenericParameters) return false;
+            ParameterInfo[] parameters = method.GetParameters();
+            if (parameters.Length < 3) return false;
+            int fields = 0, objects = 0;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                Type pt = parameters[i].ParameterType;
+                if (pt == typeof(FieldInfo)) fields++;
+                else if (pt == typeof(object)) objects++;
+            }
+            return fields == 1 && objects >= 2;
+        }
+
         internal static int[] Arguments(MethodInfo method, Type[] types)
         {
-            if (method.ReturnType != typeof(void) || method.IsAbstract || method.ContainsGenericParameters) return null;
-            ParameterInfo[] parameters = method.GetParameters();
-            if (parameters.Count(p => p.ParameterType == typeof(FieldInfo)) != 1
-                || parameters.Count(p => p.ParameterType == typeof(object)) < 2) return null;
+            if (!FastSignatureMatch(method)) return null;
             var instructions = new LifeIlReader().Read(method);
             if (instructions == null) return null;
             int[] found = null;

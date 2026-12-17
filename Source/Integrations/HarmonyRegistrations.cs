@@ -28,8 +28,10 @@ namespace LihuatLib.Integrations
         }
         internal static MethodBase[] TargetViews(MethodBase method)
         {
-            lock (sync) return targets.TryGetValue(MethodIdentity.Declaration(method), out Registration registration)
-                ? registration.Views.ToArray() : new[] { method };
+            MethodBase key = MethodIdentity.Declaration(method);
+            lock (sync) return targets.TryGetValue(key, out Registration registration)
+                ? registration.Views.ToArray()
+                : Equals(key, method) ? new[] { method } : new[] { key, method };
         }
         internal static HarmonyLib.Patches ReadPatches(MethodBase method) => Harmony.GetPatchInfo(TargetView(method));
 
@@ -61,6 +63,7 @@ namespace LihuatLib.Integrations
                 }
                 if (!targets.TryGetValue(key, out Registration registration)) targets.Add(key, registration = new Registration());
                 registration.TargetView = target;
+                registration.Views.Add(key);
                 registration.Views.Add(target);
                 HashSet<MethodInfo> previous = registration.Prefixes;
                 if (previous != null)

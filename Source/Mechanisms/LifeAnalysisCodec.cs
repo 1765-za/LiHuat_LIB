@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,27 @@ using System.Security.Cryptography;
 
 namespace LihuatLib.Mechanisms
 {
+    internal sealed class LifeCodecCache
+    {
+        internal readonly struct FileBodyEntry
+        {
+            internal readonly byte[] Body;
+            internal readonly byte[] Digest;
+            internal FileBodyEntry(byte[] body, byte[] digest) { Body = body; Digest = digest; }
+        }
+
+        internal readonly ConcurrentDictionary<string, Type> Types = new(StringComparer.Ordinal);
+        internal readonly ConcurrentDictionary<Type, Dictionary<int, MemberInfo>> Members = new();
+        internal readonly ConcurrentDictionary<MethodInfo, FileBodyEntry> FileBodies = new();
+
+        internal void Clear()
+        {
+            Types.Clear();
+            Members.Clear();
+            FileBodies.Clear();
+        }
+    }
+
     internal sealed class LifeAnalysisCodec
     {
         private const int FileBody = -2;
@@ -18,15 +40,23 @@ namespace LihuatLib.Mechanisms
         private readonly Func<Guid, Module> module;
         private readonly Func<string, Assembly> assembly;
         private readonly LifeAnalysisSnapshots snapshots;
+        private readonly LifeCodecCache sharedCache;
         private readonly Dictionary<Type, int> writtenTypes = new();
         private readonly List<Type> readTypes = new();
         private readonly Dictionary<Module, int> writtenModules = new();
         private readonly List<Module> readModules = new();
-        private readonly Dictionary<Type, Dictionary<int, MemberInfo>> members = new Dictionary<Type, Dictionary<int, MemberInfo>>();
+        private readonly Dictionary<Type, Dictionary<int, MemberInfo>> members;
         internal readonly HashSet<Module> Modules = new HashSet<Module>();
         private const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        public LifeAnalysisCodec(Func<Guid, Module> module, Func<string, Assembly> assembly, LifeAnalysisSnapshots snapshots = null)
-        { this.module = module; this.assembly = assembly; this.snapshots = snapshots; }
+        public LifeAnalysisCodec(Func<Guid, Module> module, Func<string, Assembly> assembly,
+            LifeAnalysisSnapshots snapshots = null, LifeCodecCache sharedCache = null)
+        {
+            this.module = module;
+            this.assembly = assembly;
+            this.snapshots = snapshots;
+            this.sharedCache = sharedCache;
+            members = sharedCache == null ? new Dictionary<Type, Dictionary<int, MemberInfo>>() : null;
+        }
 
         internal void Write(BinaryWriter writer, LifeAnalysisArtifact artifact)
         {
@@ -143,12 +173,22 @@ namespace LihuatLib.Mechanisms
             writer.Write(body?.Length ?? -1);
             if (body != null) writer.Write(body);
         }
+        private LifeCodecCache.FileBodyEntry GetFileBodyEntry(MethodInfo method)
+        {
+            if (sharedCache != null && sharedCache.FileBodies.TryGetValue(method, out LifeCodecCache.FileBodyEntry cached))
+                return cached;
+            byte[] original = fileBodies.ReadFileBody(method);
+            byte[] digest = original != null ? SHA256.HashData(original) : null;
+            var entry = new LifeCodecCache.FileBodyEntry(original, digest);
+            sharedCache?.FileBodies.TryAdd(method, entry);
+            return entry;
+        }
         private byte[] FileBodyDigest(MethodInfo method, byte[] captured)
         {
             try
             {
-                byte[] original = fileBodies.ReadFileBody(method);
-                return captured.AsSpan().SequenceEqual(original) ? SHA256.HashData(captured) : null;
+                LifeCodecCache.FileBodyEntry entry = GetFileBodyEntry(method);
+                return entry.Body != null && captured.AsSpan().SequenceEqual(entry.Body) ? entry.Digest : null;
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is BadImageFormatException)
             {
@@ -164,12 +204,10 @@ namespace LihuatLib.Mechanisms
                 if (length < MinimumFileBodyBytes) throw new InvalidDataException();
                 Span<byte> expected = stackalloc byte[32];
                 reader.BaseStream.ReadExactly(expected);
-                byte[] original = fileBodies.ReadFileBody(method);
-                if (original?.Length != length) throw new InvalidDataException();
-                Span<byte> digest = stackalloc byte[32];
-                SHA256.HashData(original, digest);
-                if (!expected.SequenceEqual(digest)) throw new InvalidDataException();
-                return original;
+                LifeCodecCache.FileBodyEntry entry = GetFileBodyEntry(method);
+                if (entry.Body?.Length != length || entry.Digest == null || !expected.SequenceEqual(entry.Digest))
+                    throw new InvalidDataException();
+                return entry.Body;
             }
             if (length < -1 || length > reader.BaseStream.Length - reader.BaseStream.Position) throw new InvalidDataException();
             if (length == -1) return null;
@@ -270,7 +308,20 @@ namespace LihuatLib.Mechanisms
             int index = reader.Read7BitEncodedInt();
             if ((uint)index > (uint)readTypes.Count) throw new InvalidDataException();
             if (index < readTypes.Count) return readTypes[index];
-            Type type = System.Type.GetType(reader.ReadString(), identity => assembly(identity.FullName), null, true);
+            string typeName = reader.ReadString();
+            Type type;
+            if (sharedCache != null)
+            {
+                if (!sharedCache.Types.TryGetValue(typeName, out type))
+                {
+                    type = System.Type.GetType(typeName, identity => assembly(identity.FullName), null, true);
+                    sharedCache.Types.TryAdd(typeName, type);
+                }
+            }
+            else
+            {
+                type = System.Type.GetType(typeName, identity => assembly(identity.FullName), null, true);
+            }
             readTypes.Add(type);
             return type;
         }
@@ -325,7 +376,18 @@ namespace LihuatLib.Mechanisms
             Type[] arguments = count == 0 ? System.Type.EmptyTypes : new Type[count];
             for (int i = 0; i < arguments.Length; i++) arguments[i] = Type(reader);
             if (declaring.Module != resolved) throw new InvalidDataException();
-            if (!members.TryGetValue(declaring, out Dictionary<int, MemberInfo> declared))
+            Dictionary<int, MemberInfo> declared;
+            if (sharedCache != null)
+            {
+                declared = sharedCache.Members.GetOrAdd(declaring, static key =>
+                {
+                    var map = new Dictionary<int, MemberInfo>();
+                    foreach (MemberInfo member in key.GetMembers(Members))
+                        map.TryAdd(member.MetadataToken, member);
+                    return map;
+                });
+            }
+            else if (!members.TryGetValue(declaring, out declared))
             {
                 declared = new Dictionary<int, MemberInfo>();
                 foreach (MemberInfo member in declaring.GetMembers(Members))

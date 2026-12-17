@@ -9,14 +9,17 @@ namespace LihuatLib.Mechanisms
 {
     internal static class FieldReferenceConsumer
     {
-        internal static List<CodeInstruction> Read(MethodInfo method, byte[] metadata, out bool complete)
+        internal static List<CodeInstruction> Read(MethodInfo method, byte[] metadata, out bool complete,
+            Dictionary<long, (object Member, Exception Error)> memberCache = null)
         {
             Type[] types = method.DeclaringType?.IsGenericType == true ? method.DeclaringType.GetGenericArguments() : null;
             Type[] arguments = method.IsGenericMethod ? method.GetGenericArguments() : null;
+            bool genericContext = types != null || arguments != null;
             Exception failure = null;
             try
             {
-                var code = LifeIlReader.Decode(metadata, (kind, token) => ResolveMember(method.Module, kind, token, types, arguments, ref failure));
+                var code = LifeIlReader.Decode(metadata, (kind, token) => ResolveMember(method.Module, kind, token, types, arguments,
+                    !genericContext ? memberCache : null, ref failure));
                 if (code == null && failure == null) failure = new BadImageFormatException("Method IL could not be decoded.");
                 if (failure != null) LifeDiscoveryMetadata.Report(method, failure);
                 complete = failure == null;
@@ -30,17 +33,27 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        private static object ResolveMember(Module module, OperandType kind, int token, Type[] types, Type[] arguments, ref Exception failure)
+        private static object ResolveMember(Module module, OperandType kind, int token, Type[] types, Type[] arguments,
+            Dictionary<long, (object Member, Exception Error)> memberCache, ref Exception failure)
         {
             if (kind != OperandType.InlineMethod && kind != OperandType.InlineField) return null;
+            long cacheKey = ((long)kind << 32) | (uint)token;
+            if (memberCache != null && memberCache.TryGetValue(cacheKey, out var cached))
+            {
+                if (cached.Error != null) failure ??= cached.Error;
+                return cached.Member;
+            }
             try
             {
-                return kind == OperandType.InlineMethod
+                object resolved = kind == OperandType.InlineMethod
                     ? (object)module.ResolveMethod(token, types, arguments)
                     : module.ResolveField(token, types, arguments);
+                if (memberCache != null) memberCache[cacheKey] = (resolved, null);
+                return resolved;
             }
             catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error) || error is ArgumentException)
             {
+                if (memberCache != null) memberCache[cacheKey] = (null, error);
                 failure ??= error;
                 return null;
             }
@@ -88,7 +101,7 @@ namespace LihuatLib.Mechanisms
                 if (unsafeField == null || GeneratedIntegrity.Owns(unsafeField)) return true;
             }
             return DynamicWriteCatalogue.AddressResult(method.ReturnType)
-                || IndirectFieldMutation.Writes(code, _ => false, reference: candidate => candidate == called);
+                || IndirectFieldMutation.Writes(code, _ => false, callSite: candidate => ReferenceEquals(candidate, line));
         }
     }
 }

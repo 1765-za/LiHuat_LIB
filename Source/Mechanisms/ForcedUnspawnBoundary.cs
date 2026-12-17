@@ -17,7 +17,12 @@ namespace LihuatLib.Mechanisms
             state = null;
             if (!(thing is Pawn pawn)) return LihuatGame.Current?.Lifecycle.BeforeThing(thing, DestructiveEntry.DeSpawn) != false;
             LifecycleChannel channel = LihuatGame.Current?.Lifecycle;
-            if (channel?.AllowsForcedUnspawn(pawn) == false || channel?.Before(pawn, DestructiveEntry.DeSpawn) == false) return false;
+            if (channel?.AllowsForcedUnspawn(pawn) == false)
+            {
+                TransformationSpawnGuard.NoteBlockedRemoval(pawn);
+                return false;
+            }
+            if (channel?.Before(pawn, DestructiveEntry.DeSpawn) == false) return false;
             state = pawn;
             return true;
         }

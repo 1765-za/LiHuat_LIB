@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using LihuatLib.Core;
 using Verse;
 
 namespace LihuatLib.StarBlood
@@ -37,6 +39,15 @@ namespace LihuatLib.StarBlood
         internal void AcceptTransfers()
         {
             foreach (StarBloodRules engine in owners.Engines) engine.Anchor.AcceptLocation();
+        }
+
+        internal Action CaptureDeveloperChanges(Pawn selected)
+        {
+            if (!DeveloperExecution.Active) return null;
+            Action complete = null;
+            foreach (StarBloodRules engine in owners.Engines)
+                if (selected == null || engine.Subject.Pawn == selected) complete += engine.CaptureDeveloperChanges();
+            return complete;
         }
     }
 }

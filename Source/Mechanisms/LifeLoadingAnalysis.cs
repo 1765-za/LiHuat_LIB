@@ -13,8 +13,8 @@ namespace LihuatLib.Mechanisms
     internal sealed class LifeLoadingAnalysis
     {
         private sealed record Prepared(LifeLoadingPayload Payload, bool FromCache);
-        private static long MaximumBytes => LibraryMod.UseDualNative ? 96L * 1024 * 1024 : 32L * 1024 * 1024;
-        private static int MaximumEntries => LibraryMod.UseDualNative ? 65536 : 32768;
+        private static long MaximumBytes => LibraryMod.UseDualNative ? 256L * 1024 * 1024 : 32L * 1024 * 1024;
+        private static int MaximumEntries => LibraryMod.UseDualNative ? 131072 : 32768;
         private readonly Dictionary<LifeAnalysisKey, Prepared> completed = new();
         private readonly string directory;
         private readonly LifeCacheOwner[] owners;
@@ -86,7 +86,10 @@ namespace LihuatLib.Mechanisms
 
         private void Run()
         {
-            var snapshots = new LifeAnalysisSnapshots(1024, 8 * 1024 * 1024);
+            var snapshots = LibraryMod.UseDualNative
+                ? new LifeAnalysisSnapshots(8192, 64 * 1024 * 1024)
+                : new LifeAnalysisSnapshots(1024, 8 * 1024 * 1024);
+            LifeAnalysisDiskCache cache = null;
             try
             {
                 if (NativePePrescan.Enabled) RuntimeDynamicVerification.InstallAssemblyWatcher();
@@ -106,19 +109,29 @@ namespace LihuatLib.Mechanisms
                 callGraphsRunning = false;
                 if (stopped || policy != InfrastructureAssemblies.PolicyKey) return;
 
-                var cache = new LifeAnalysisDiskCache(directory, snapshots, owners);
+                cache = new LifeAnalysisDiskCache(directory, snapshots, owners);
                 int loadingWorkers = LibraryMod.UseDualNative
-                    ? Math.Max(LifeCallGraphPreparation.Workers, Math.Min(4, Math.Max(1, Environment.ProcessorCount / 3)))
+                    ? Math.Max(LifeCallGraphPreparation.Workers, Math.Min(8, Math.Max(2, Environment.ProcessorCount / 3)))
                     : LifeCallGraphPreparation.Workers;
                 var options = new ParallelOptions { MaxDegreeOfParallelism = loadingWorkers, TaskScheduler = TaskScheduler.Default };
-                Parallel.ForEach(assemblies.Distinct(), options, (assembly, loop) =>
+                Assembly[] distinctAssemblies = assemblies.Distinct().ToArray();
+                Parallel.ForEach(distinctAssemblies, options, (assembly, loop) =>
                 {
                     if (ShouldStop() || policy != InfrastructureAssemblies.PolicyKey) loop.Stop();
-                    else WithLoadingPriority(() => PrepareAssembly(assembly, cache, snapshots));
+                    else WithLoadingPriority(() => PrepareAssembly(assembly, cache, snapshots, regenerationPass: false));
                 });
+                if (!ShouldStop() && policy == InfrastructureAssemblies.PolicyKey
+                    && LibraryCapabilities.Has(LibraryCapability.Regeneration))
+                {
+                    Parallel.ForEach(distinctAssemblies, options, (assembly, loop) =>
+                    {
+                        if (ShouldStop() || policy != InfrastructureAssemblies.PolicyKey) loop.Stop();
+                        else WithLoadingPriority(() => PrepareAssembly(assembly, cache, snapshots, regenerationPass: true));
+                    });
+                }
             }
             catch (Exception) { lock (completed) failures++; }
-            finally { callGraphsRunning = false; snapshots.Clear(); }
+            finally { callGraphsRunning = false; cache?.ClearDecodeCaches(); snapshots.Clear(); }
         }
 
         internal static void WithLoadingPriority(Action action)
@@ -131,13 +144,20 @@ namespace LihuatLib.Mechanisms
 
         private bool ShouldStop() => stopped || capacityReached;
 
-        private void PrepareAssembly(Assembly assembly, LifeAnalysisDiskCache cache, LifeAnalysisSnapshots snapshots)
+        private void PrepareAssembly(Assembly assembly, LifeAnalysisDiskCache cache, LifeAnalysisSnapshots snapshots, bool regenerationPass)
         {
             using var reader = new LifeCachePackage.ReadBatch();
             long slice = Stopwatch.GetTimestamp();
-            foreach (LifeAnalysisKey key in LifeLoadingRoots.Discover(new[] { assembly }, ShouldStop))
+            IEnumerable<LifeAnalysisKey> keys = regenerationPass
+                ? LifeLoadingRoots.DiscoverRegeneration(new[] { assembly }, ShouldStop)
+                : LifeLoadingRoots.Discover(new[] { assembly }, ShouldStop);
+            foreach (LifeAnalysisKey key in keys)
             {
                 if (ShouldStop() || policy != InfrastructureAssemblies.PolicyKey) break;
+                lock (completed)
+                {
+                    if (completed.ContainsKey(key)) continue;
+                }
                 long start = Stopwatch.GetTimestamp();
                 try
                 {
@@ -157,6 +177,7 @@ namespace LihuatLib.Mechanisms
                     {
                         workMilliseconds += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                         if (ShouldStop()) break;
+                        if (completed.ContainsKey(key)) continue;
                         if (bytes + size > MaximumBytes || completed.Count >= MaximumEntries)
                         { capacityReached = true; break; }
                         completed.Add(key, new Prepared(payload, fromCache));
@@ -164,7 +185,7 @@ namespace LihuatLib.Mechanisms
                     }
                 }
                 catch (Exception) { lock (completed) failures++; }
-                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= (LibraryMod.UseDualNative ? 25 : 8))
+                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= (LibraryMod.UseDualNative ? 40 : 8))
                 { Thread.Sleep(1); slice = Stopwatch.GetTimestamp(); }
             }
         }
@@ -177,16 +198,31 @@ namespace LihuatLib.Mechanisms
                 foreach (MethodInfo method in work.Missing)
                 {
                     if (ShouldStop()) return null;
-                    // Early reads do not register runtime watchers or install guards.
-                    MethodBody body = method.GetMethodBody();
-                    work.Inputs[method] = snapshots.Intern(method, body?.GetILAsByteArray(),
-                        body?.LocalVariables.Select(local => local.LocalType).ToArray() ?? Type.EmptyTypes);
+                    if (snapshots.Find(method) is LifeMethodSnapshot existing)
+                    {
+                        work.Inputs[method] = existing;
+                        continue;
+                    }
+                    // Early reads do not register runtime watchers or install guards, but must use
+                    // NativeRuntime.SourceBody so ModLoadingBootstrap and early Harmony patches match validation.
+                    MethodBody body = NativeRuntime.SourceBody(method) ?? method.GetMethodBody();
+                    byte[] il = body == null ? null : CilRewrite.ReadSource(method, body);
+                    work.Inputs[method] = snapshots.Intern(method, il, ReadLocals(body));
                 }
                 work.Missing.Clear();
                 LifeAnalysisArtifact artifact = work.Analyze();
                 if (work.Missing.Count == 0) return artifact;
             }
             return null;
+        }
+
+        internal static Type[] ReadLocals(MethodBody body)
+        {
+            IList<LocalVariableInfo> vars = body?.LocalVariables;
+            if (vars == null || vars.Count == 0) return Type.EmptyTypes;
+            var locals = new Type[vars.Count];
+            for (int i = 0; i < locals.Length; i++) locals[i] = vars[i].LocalType;
+            return locals;
         }
 
     }

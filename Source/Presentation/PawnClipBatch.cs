@@ -26,17 +26,27 @@ namespace LihuatLib.Presentation
         private Bounds bounds;
         private int firstDirty,lastDirty,uploadedCount;
         private bool disposed;
+        private bool needsShieldFrames;
+        private SequenceTexture impact;
+        private const string ShieldName = nameof(PawnClipKind.FacetShield);
         public int Count {get;private set;}
         public int UploadedBytes {get;private set;}
         public PawnClipKind Kind {get;}
         public static bool Supported=>SystemInfo.supportsInstancing&&SystemInfo.supports2DArrayTextures;
+
+        public static bool PrepareNextFrame(PawnClipKind kind)
+        {
+            if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+            return Supported && PawnClipAssets.PrepareNextFrame(kind.ToString());
+        }
 
         public PawnClipBatch(PawnClipKind kind)
         {
             if(!Enum.IsDefined(typeof(PawnClipKind),kind))throw new ArgumentOutOfRangeException(nameof(kind));
             Kind=kind;
             material=new Material(Verse.DefDatabase<Verse.ShaderDef>.GetNamed("Lihuat_PawnClip").Shader){name="LihuatPawnClip",enableInstancing=true,hideFlags=HideFlags.HideAndDontSave};
-            material.SetTexture("_Frames",PawnClipAssets.Frames(kind.ToString()));
+            needsShieldFrames = kind == PawnClipKind.FacetShield && !PawnClipAssets.Complete(ShieldName);
+            if (!needsShieldFrames) material.SetTexture("_Frames", PawnClipAssets.Frames(kind.ToString()));
             BeginFrame();
         }
         public void BeginFrame()
@@ -76,10 +86,50 @@ namespace LihuatLib.Presentation
             Add(new Vector3(center.x,backAltitude,center.z),size,tint,opacity,speed,phase,intensity,half:PawnBurstHalf.Back);
             Add(new Vector3(center.x,frontAltitude,center.z),size,tint,opacity,speed,phase,intensity,half:PawnBurstHalf.Front);
         }
+        private void BindFullShield()
+        {
+            material.SetTexture("_Frames", PawnClipAssets.Frames(ShieldName));
+            needsShieldFrames = false;
+            impact?.Dispose();
+            impact = null;
+        }
+
+        private void BindShield(float time)
+        {
+            if (PawnClipAssets.Complete(ShieldName)) { BindFullShield(); return; }
+            bool continuing = false;
+            for (int i = 0; i < Count; i++)
+            {
+                Vector4 motion = instances[i].Motion;
+                float t = time + motion.y;
+                // Keep both interpolation samples inside the loaded interval, with
+                // one layer of margin for differences in shader arithmetic.
+                if (motion.x != 1f || !(t >= 2.2f && t <= 3.8f))
+                {
+                    BindFullShield();
+                    return;
+                }
+                continuing |= t > 2.95f;
+            }
+            if (impact == null)
+            {
+                impact = PawnClipAssets.ShieldImpact();
+                material.SetTexture("_Frames", impact);
+            }
+            if (!continuing) return;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (int n = 0; n < 3; n++)
+            {
+                if (PawnClipAssets.PrepareNextFrame(ShieldName)) { BindFullShield(); return; }
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2.5) break;
+            }
+        }
+
         public bool Draw(float timeSeconds,Camera camera)
         {
             ThrowIfDisposed();UploadedBytes=0;
             if(!Supported||!material.shader.isSupported||Count==0||camera==null)return false;
+            if (needsShieldFrames) BindShield(timeSeconds);
             if(buffer==null||buffer.count<Count)
             {
                 buffer?.Release();buffer=new ComputeBuffer(instances.Length,InstanceBytes,ComputeBufferType.Structured);
@@ -98,6 +148,7 @@ namespace LihuatLib.Presentation
         public void Dispose()
         {
             if(disposed)return;disposed=true;buffer?.Release();buffer=null;instanceDraw.Dispose();UnityEngine.Object.Destroy(material);
+            impact?.Dispose(); impact = null;
         }
     }
 }

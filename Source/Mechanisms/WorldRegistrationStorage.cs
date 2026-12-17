@@ -34,6 +34,17 @@ namespace LihuatLib.Mechanisms
             && (RegistrationStorage.Set(alive(world), pawn, remove) | RegistrationStorage.Set(mothballed(world), pawn, remove)
                 | RegistrationStorage.Set(dead(world), pawn, remove) | RegistrationStorage.Set(kept(world), pawn, remove));
 
+        internal static bool HasResidue(WorldPawns world, Pawn pawn) => world != null && pawn != null
+            && (ContainsReference(alive(world), pawn) || ContainsReference(mothballed(world), pawn)
+                || ContainsReference(dead(world), pawn) || ContainsReference(kept(world), pawn));
+
+        private static bool ContainsReference(HashSet<Pawn> set, Pawn pawn)
+            => set != null && set.TryGetValue(pawn, out Pawn actual) && ReferenceEquals(actual, pawn);
+
+        internal static bool OwnsSet(WorldPawns world, HashSet<Pawn> candidate) => world != null && candidate != null
+            && (ReferenceEquals(alive(world), candidate) || ReferenceEquals(mothballed(world), candidate)
+                || ReferenceEquals(dead(world), candidate) || ReferenceEquals(kept(world), candidate));
+
         internal static void Restore(Snapshot snapshot, bool isDead)
         {
             HashSet<Pawn> destination = isDead ? dead(snapshot.World)

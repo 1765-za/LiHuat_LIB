@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using HarmonyLib;
 using LihuatLib.Core;
 using LihuatLib.StarBlood;
@@ -27,7 +28,8 @@ namespace LihuatLib.Mechanisms
         private static readonly HashSet<Assembly> incompleteCandidates = new();
         private static readonly ConditionalWeakTable<Assembly, FieldGuardScan> fieldGuards = new();
         private static readonly ConcurrentQueue<Assembly> loadedAssemblies = new ConcurrentQueue<Assembly>();
-        private static readonly Queue<MethodInfo> pending = new Queue<MethodInfo>();
+        private static readonly Queue<MethodInfo> unrequested = new Queue<MethodInfo>();
+        private static readonly Queue<MethodInfo> ready = new Queue<MethodInfo>();
         private static readonly List<(MethodInfo Method, LifeAnalysisResult Result)> deferredApplies = new();
         private static readonly HashSet<MethodInfo> queued = new HashSet<MethodInfo>();
         private static readonly Dictionary<Assembly, HashSet<MethodInfo>> candidates = new();
@@ -44,7 +46,7 @@ namespace LihuatLib.Mechanisms
         private static int retryMetadata;
         [ThreadStatic] private static bool scanningFieldGuards;
         public static int Installed => guarded.Count;
-        public static int Pending => pending.Count;
+        public static int Pending => queued.Count;
         public static int Unreadable { get; private set; }
         public static int Rejected { get; private set; }
         public static long Prevented { get; private set; }
@@ -130,14 +132,48 @@ namespace LihuatLib.Mechanisms
                     try { harmonyPatched = new HashSet<MethodBase>(Harmony.GetAllPatchedMethods().Select(m => m is MethodInfo mi ? NativeIlGuards.Definition(mi) : m)); }
                     catch { }
                 }
+                List<Assembly> policyAssemblies = null;
+                AssemblyFieldPreScan[] preScans = null;
+                if (policyChanged)
+                {
+                    lastFieldGuardPolicyKey = policyKey;
+                    GeneratedMethodBoundary.Invalidate();
+                    Assembly[] all = AppDomain.CurrentDomain.GetAssemblies();
+                    if (LibraryMod.UseDualNative)
+                    {
+                        policyAssemblies = new List<Assembly>(all.Length);
+                        for (int i = 0; i < all.Length; i++)
+                        {
+                            Assembly assembly = all[i];
+                            if (!IsExternalAssembly(assembly)) continue;
+                            FieldGuardScan scan = fieldGuards.GetOrCreateValue(assembly);
+                            if (scan.AttemptedPolicy != policyKey) policyAssemblies.Add(assembly);
+                        }
+                        if (policyAssemblies.Count >= 4)
+                        {
+                            using (LifeDiscoveryMetadata.Batch())
+                                preScans = PreScanFieldGuardsParallel(policyAssemblies, policyKey, harmonyPatched);
+                        }
+                    }
+                    else
+                    {
+                        policyAssemblies = new List<Assembly>(all);
+                    }
+                }
                 using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
                 {
                     if (policyChanged)
                     {
-                        lastFieldGuardPolicyKey = policyKey;
-                        GeneratedMethodBoundary.Invalidate();
-                        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-                            ScanFieldGuards(assembly, policyKey, false, harmonyPatched);
+                        if (preScans != null)
+                        {
+                            for (int i = 0; i < policyAssemblies.Count; i++)
+                                ApplyPreScannedFieldGuards(policyAssemblies[i], policyKey, preScans[i], harmonyPatched);
+                        }
+                        else
+                        {
+                            for (int i = 0; i < policyAssemblies.Count; i++)
+                                ScanFieldGuards(policyAssemblies[i], policyKey, false, harmonyPatched);
+                        }
                     }
                     bool added = false;
                     while (loadedAssemblies.TryDequeue(out Assembly loaded))
@@ -162,6 +198,126 @@ namespace LihuatLib.Mechanisms
             finally { scanningFieldGuards = false; }
         }
 
+        private sealed class AssemblyFieldPreScan
+        {
+            internal Type[] Types;
+            internal NativePeModule PeModule;
+            internal Dictionary<int, FieldReferenceGetterGuard.CallTokenInfo> CallTokenCache;
+            internal Dictionary<int, FieldReferenceGetterGuard.FieldTokenInfo> FieldTokenCache;
+            internal List<MethodInfo> WriterCandidates;
+            internal List<MethodInfo> GetterCandidates;
+            internal bool MetadataUnavailable;
+        }
+
+        private static AssemblyFieldPreScan[] PreScanFieldGuardsParallel(List<Assembly> assemblies, string policyKey, HashSet<MethodBase> harmonyPatched)
+        {
+            var results = new AssemblyFieldPreScan[assemblies.Count];
+            int workers = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+            Parallel.For(0, assemblies.Count, new ParallelOptions { MaxDegreeOfParallelism = workers, TaskScheduler = TaskScheduler.Default }, i =>
+            {
+                Assembly assembly = assemblies[i];
+                bool unavailable = false;
+                Action markUnavailable = () => unavailable = true;
+                Type[] types = StartupMetadataIndex.Types(assembly, markUnavailable);
+                NativePePrescan.TryAcquireVerifiedModule(assembly, out NativePeModule peModule, scanIfMissing: false, countGraphStat: false);
+                var callTokenCache = new Dictionary<int, FieldReferenceGetterGuard.CallTokenInfo>();
+                var fieldTokenCache = new Dictionary<int, FieldReferenceGetterGuard.FieldTokenInfo>();
+                var reader = new LifeIlReader();
+                List<MethodInfo> writers = null;
+                List<MethodInfo> getters = null;
+                for (int t = 0; t < types.Length; t++)
+                {
+                    Type type = types[t];
+                    if (!IsExternalCodeType(type)) continue;
+                    IReadOnlyList<MethodInfo> methods = StartupMetadataIndex.DeclaredMethods(type, markUnavailable);
+                    for (int m = 0; m < methods.Count; m++)
+                    {
+                        MethodInfo method = methods[m];
+                        try
+                        {
+                            if (FieldReferenceWriterPlan.FastSignatureMatch(method))
+                                (writers ??= new List<MethodInfo>()).Add(method);
+                            if (!FieldReferenceGetterGuard.CanSkipInPreScan(method, reader, policyKey, peModule, callTokenCache, fieldTokenCache, harmonyPatched))
+                                (getters ??= new List<MethodInfo>()).Add(method);
+                        }
+                        catch
+                        {
+                            (writers ??= new List<MethodInfo>()).Add(method);
+                            (getters ??= new List<MethodInfo>()).Add(method);
+                        }
+                    }
+                }
+                results[i] = new AssemblyFieldPreScan
+                {
+                    Types = types,
+                    PeModule = peModule,
+                    CallTokenCache = callTokenCache,
+                    FieldTokenCache = fieldTokenCache,
+                    WriterCandidates = writers,
+                    GetterCandidates = getters,
+                    MetadataUnavailable = unavailable
+                };
+            });
+            return results;
+        }
+
+        private static void ApplyPreScannedFieldGuards(Assembly assembly, string policyKey, AssemblyFieldPreScan preScan, HashSet<MethodBase> harmonyPatched)
+        {
+            FieldGuardScan scan = fieldGuards.GetOrCreateValue(assembly);
+            bool firstAttempt = scan.AttemptedPolicy != policyKey;
+            if (!firstAttempt) return;
+            scan.AttemptedPolicy = policyKey;
+            bool complete = !preScan.MetadataUnavailable;
+            using var diagnostics = LifeDiscoveryMetadata.Batch();
+            if (preScan.WriterCandidates != null)
+            {
+                for (int i = 0; i < preScan.WriterCandidates.Count; i++)
+                {
+                    MethodInfo method = preScan.WriterCandidates[i];
+                    try { FieldReferenceWriterGuard.Discover(method, preScan.Types); }
+                    catch (Exception error)
+                    {
+                        complete = false;
+                        LifeDiscoveryMetadata.Report(method, error);
+                    }
+                }
+            }
+            if (preScan.GetterCandidates != null)
+            {
+                var references = new LifeIlReader();
+                var memberCache = new Dictionary<long, (object Member, Exception Error)>();
+                for (int i = 0; i < preScan.GetterCandidates.Count; i++)
+                {
+                    MethodInfo method = preScan.GetterCandidates[i];
+                    try
+                    {
+                        MethodInfo capturedMethod = method;
+                        if (!FieldReferenceGetterGuard.DiscoverWithReader(method, references, policyKey, error =>
+                        {
+                            scan.ReadyPolicy = null;
+                            incompleteFieldGuards.Add(assembly);
+                            LifeDiscoveryMetadata.Report(capturedMethod, error);
+                        }, preScan.PeModule, preScan.CallTokenCache, harmonyPatched, preScan.FieldTokenCache, skipPreScan: true, memberCache: memberCache)) complete = false;
+                    }
+                    catch (Exception error)
+                    {
+                        complete = false;
+                        LifeDiscoveryMetadata.Report(method, error);
+                    }
+                }
+            }
+            if (complete)
+            {
+                scan.ReadyPolicy = policyKey;
+                incompleteFieldGuards.Remove(assembly);
+            }
+            else
+            {
+                incompleteFieldGuards.Add(assembly);
+                if (firstAttempt) Log.Warning("[LihuatLib.Protection] Assembly field guards are incomplete: " + assembly.FullName);
+            }
+        }
+
         private static void ScanFieldGuards(Assembly assembly, string policyKey, bool retry = false, HashSet<MethodBase> harmonyPatched = null)
         {
             if (!IsExternalAssembly(assembly)) return;
@@ -174,7 +330,8 @@ namespace LihuatLib.Mechanisms
             using var diagnostics = LifeDiscoveryMetadata.Batch();
             Type[] types = StartupMetadataIndex.Types(assembly, unavailable);
             NativePePrescan.TryAcquireVerifiedModule(assembly, out NativePeModule peModule, scanIfMissing: false, countGraphStat: false);
-            var callTokenCache = peModule != null ? new Dictionary<int, (bool Interesting, bool Failed)>() : null;
+            var callTokenCache = new Dictionary<int, FieldReferenceGetterGuard.CallTokenInfo>();
+            var fieldTokenCache = new Dictionary<int, FieldReferenceGetterGuard.FieldTokenInfo>();
             var references = new LifeIlReader();
             foreach (Type type in types)
             {
@@ -190,7 +347,7 @@ namespace LihuatLib.Mechanisms
                             scan.ReadyPolicy = null;
                             incompleteFieldGuards.Add(assembly);
                             LifeDiscoveryMetadata.Report(capturedMethod, error);
-                        }, peModule, callTokenCache, harmonyPatched)) complete = false;
+                        }, peModule, callTokenCache, harmonyPatched, fieldTokenCache)) complete = false;
                     }
                     catch (Exception error)
                     {
@@ -233,11 +390,12 @@ namespace LihuatLib.Mechanisms
                 foreach (Type type in types)
                 {
                     if (type == null || !LifeResourceEvidence.IsCustom(type) || type.IsValueType) continue;
-                    foreach (MethodInfo method in StartupMetadataIndex.DeclaredMethods(type, unavailable))
+                    foreach (MethodInfo raw in StartupMetadataIndex.DeclaredMethods(type, unavailable))
                     {
-                        if (LifeRetirementRecipient.Candidate(method) && !PatchProvenance.IsReplacement(method)
-                            && methods.Add(method) && queued.Add(method))
-                        { pending.Enqueue(method); pendingChanged = true; }
+                        if (!LifeRetirementRecipient.Candidate(raw) || PatchProvenance.IsReplacement(raw)) continue;
+                        MethodInfo method = MethodIdentity.Declaration(raw);
+                        if (method != null && methods.Add(method) && queued.Add(method))
+                        { unrequested.Enqueue(method); pendingChanged = true; }
                     }
                 }
                 if (complete) incompleteCandidates.Remove(assembly);
@@ -252,54 +410,66 @@ namespace LihuatLib.Mechanisms
             if (coordinator == null) return;
             if (lastFrame == UnityEngine.Time.frameCount) return;
             lastFrame = UnityEngine.Time.frameCount;
-            if (pending.Count == 0 || !pendingChanged && lastPublication == coordinator.Published) return;
+            if (queued.Count == 0 || !pendingChanged && lastPublication == coordinator.Published) return;
             pendingChanged = false; lastPublication = coordinator.Published;
-            int queuedCount = pending.Count;
+            RequestAllPending();
             using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
             {
-                for (int i = 0; i < queuedCount; i++)
-                    AnalyzeNext();
+                DrainReady(deferInstall: false);
                 scope.Commit();
             }
         }
         internal static void RequestAllPending()
         {
-            if (pending.Count == 0) return;
-            int count = pending.Count;
-            for (int i = 0; i < count; i++)
+            while (unrequested.Count > 0)
             {
-                MethodInfo method = pending.Dequeue();
+                MethodInfo method = unrequested.Dequeue();
+                if (!queued.Contains(method)) continue;
                 var key = new LifeAnalysisKey(LifeAnalysisKind.Retirement, method);
-                if (LifeAnalysisCoordinator.Shared.Find(key) != null || LifeAnalysisCoordinator.Shared.Request(key))
-                    pending.Enqueue(method);
-                else { queued.Remove(method); Rejected++; }
+                if (LifeAnalysisCoordinator.Shared.Find(key) != null)
+                    ready.Enqueue(method);
+                else if (!LifeAnalysisCoordinator.Shared.Request(key))
+                { queued.Remove(method); Rejected++; }
             }
         }
         internal static int DrainReady(bool deferInstall = false)
         {
-            int count = pending.Count;
-            if (count == 0) return 0;
+            if (unrequested.Count > 0) RequestAllPending();
+            if (queued.Count == 0) return 0;
+            LifeAnalysisCoordinator coordinator = LifeAnalysisCoordinator.Shared;
             int drained = 0;
-            for (int i = 0; i < count; i++)
+            while (ready.Count > 0)
             {
-                MethodInfo method = pending.Dequeue();
-                var key = new LifeAnalysisKey(LifeAnalysisKind.Retirement, method);
-                LifeAnalysisResult result = LifeAnalysisCoordinator.Shared.Find(key);
-                if (result == null)
+                if (TryConsumeReady(ready.Dequeue(), coordinator, deferInstall)) drained++;
+            }
+            while (coordinator.TryDequeueReady(LifeAnalysisKind.Retirement, out MethodInfo method))
+            {
+                if (TryConsumeReady(method, coordinator, deferInstall)) drained++;
+            }
+            if (queued.Count > 0 && unrequested.Count == 0 && ready.Count == 0 && coordinator.Pending == 0)
+            {
+                foreach (MethodInfo method in queued.ToArray())
                 {
-                    pending.Enqueue(method);
-                    continue;
+                    if (TryConsumeReady(method, coordinator, deferInstall)) drained++;
+                    else if (!coordinator.Request(new LifeAnalysisKey(LifeAnalysisKind.Retirement, method)))
+                    { queued.Remove(method); Rejected++; drained++; }
                 }
-                if (deferInstall && RequiresDeferredInstall(result))
-                {
-                    queued.Remove(method);
-                    deferredApplies.Add((method, result));
-                    if (deferredApplies.Count >= 256) FlushDeferredInstalls();
-                }
-                else ApplyResult(method, result);
-                drained++;
             }
             return drained;
+        }
+        private static bool TryConsumeReady(MethodInfo method, LifeAnalysisCoordinator coordinator, bool deferInstall)
+        {
+            if (!queued.Contains(method)) return false;
+            LifeAnalysisResult result = coordinator.Find(new LifeAnalysisKey(LifeAnalysisKind.Retirement, method));
+            if (result == null) return false;
+            if (deferInstall && RequiresDeferredInstall(result))
+            {
+                queued.Remove(method);
+                deferredApplies.Add((method, result));
+                if (deferredApplies.Count >= 256) FlushDeferredInstalls();
+            }
+            else ApplyResult(method, result);
+            return true;
         }
         private static bool RequiresDeferredInstall(LifeAnalysisResult result)
         {
@@ -330,16 +500,16 @@ namespace LihuatLib.Mechanisms
         internal static void ClearDeferredInstalls() => deferredApplies.Clear();
         internal static void AnalyzeNext()
         {
-            MethodInfo method = pending.Dequeue();
-            var key = new LifeAnalysisKey(LifeAnalysisKind.Retirement, method);
-            LifeAnalysisResult result = LifeAnalysisCoordinator.Shared.Find(key);
-            if (result == null)
+            if (unrequested.Count > 0) RequestAllPending();
+            LifeAnalysisCoordinator coordinator = LifeAnalysisCoordinator.Shared;
+            while (ready.Count > 0)
             {
-                if (!LifeAnalysisCoordinator.Shared.Request(key)) { queued.Remove(method); Rejected++; return; }
-                pending.Enqueue(method);
-                return;
+                if (TryConsumeReady(ready.Dequeue(), coordinator, false)) return;
             }
-            ApplyResult(method, result);
+            while (coordinator.TryDequeueReady(LifeAnalysisKind.Retirement, out MethodInfo method))
+            {
+                if (TryConsumeReady(method, coordinator, false)) return;
+            }
         }
         private static void ApplyResult(MethodInfo method, LifeAnalysisResult result)
         {
@@ -409,8 +579,9 @@ namespace LihuatLib.Mechanisms
         }
         internal static void QueueRefresh(MethodInfo root)
         {
-            if (candidates.TryGetValue(root.Module.Assembly, out HashSet<MethodInfo> roots) && roots.Contains(root) && queued.Add(root))
-            { pending.Enqueue(root); pendingChanged = true; }
+            root = MethodIdentity.Declaration(root);
+            if (root != null && candidates.TryGetValue(root.Module.Assembly, out HashSet<MethodInfo> roots) && roots.Contains(root) && queued.Add(root))
+            { unrequested.Enqueue(root); pendingChanged = true; }
         }
         internal static void ObserveInvocation(MethodInfo method, object instance, object[] arguments)
         {

@@ -17,6 +17,7 @@ namespace LihuatLib.Mechanisms
         private static readonly List<MethodInfo> deferredInstalls = new List<MethodInfo>();
         private static readonly HashSet<MethodInfo> selected = new();
         private static readonly LifeIlReader reader = new LifeIlReader();
+        private static readonly Dictionary<Module, (Dictionary<int, byte> Methods, Dictionary<int, byte> Fields)> rawScanCaches = new();
         private static readonly Dictionary<MethodInfo, MethodInfo> calls = new Dictionary<MethodInfo, MethodInfo>();
         private static readonly FieldInfo listField = AccessTools.Field(typeof(HediffSet), "hediffs");
         private static readonly MethodInfo replace = AccessTools.Method(typeof(PinnedHediffs), nameof(PinnedHediffs.ReplaceList));
@@ -150,13 +151,16 @@ namespace LihuatLib.Mechanisms
                     MethodInfo method = pending.Dequeue();
                     try
                     {
-                        List<CodeInstruction> code = reader.Read(method);
                         bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
+                        byte[] rawIl = reader.ReadBody(method);
+                        if (rawIl == null || rawIl.Length == 0 || CanPruneRawIl(method, rawIl, insertion)) continue;
+                        List<CodeInstruction> code = LifeIlReader.Decode(method, rawIl);
                         if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
                         deferredInstalls.Add(method);
                     }
                     catch (Exception) { Rejected++; }
                 }
+                if (pending.Count == 0) rawScanCaches.Clear();
                 if (deferredInstalls.Count > 0 && (pending.Count == 0 || deferredInstalls.Count >= 256))
                     FlushDeferredInstalls();
                 return;
@@ -184,6 +188,7 @@ namespace LihuatLib.Mechanisms
         }
         internal static void FlushDeferredInstalls()
         {
+            if (pending.Count == 0 && rawScanCaches.Count > 0) rawScanCaches.Clear();
             if (deferredInstalls.Count == 0) return;
             MethodInfo[] batch = deferredInstalls.ToArray();
             deferredInstalls.Clear();
@@ -204,6 +209,107 @@ namespace LihuatLib.Mechanisms
                 scope.Commit();
             }
         }
+        // Token cache flags: 0 = uninteresting, 1 = call match, 2 = insertion match, 4 = resolution failure.
+        private static bool CanPruneRawIl(MethodInfo method, byte[] body, bool insertion)
+        {
+            Module module = method.Module;
+            Type[] typeArgs = method.DeclaringType?.IsGenericType == true ? method.DeclaringType.GetGenericArguments() : null;
+            Type[] methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : null;
+            bool genericContext = typeArgs != null || methodArgs != null;
+            if (!rawScanCaches.TryGetValue(module, out var cache))
+            {
+                cache = (new Dictionary<int, byte>(), new Dictionary<int, byte>());
+                rawScanCaches[module] = cache;
+            }
+            sbyte[] singleSizes = LifeIlReader.SingleOperandSizes;
+            sbyte[] extSizes = LifeIlReader.ExtendedOperandSizes;
+            int pos = 0;
+            while (pos < body.Length)
+            {
+                byte op = body[pos++];
+                if (op == 0xFE)
+                {
+                    if (pos >= body.Length) return false;
+                    byte ext = body[pos++];
+                    if (ext == 0x06 || ext == 0x07)
+                    {
+                        if (pos + 4 > body.Length) return false;
+                        int token = BitConverter.ToInt32(body, pos);
+                        pos += 4;
+                        byte flags = ClassifyMethodToken(module, token, genericContext, typeArgs, methodArgs, cache.Methods);
+                        if ((flags & 4) != 0 || insertion && (flags & 2) != 0) return false;
+                        continue;
+                    }
+                    sbyte extSize = extSizes[ext];
+                    if (extSize < 0 || pos + extSize > body.Length) return false;
+                    pos += extSize;
+                    continue;
+                }
+                if (op == 0x7D)
+                {
+                    if (pos + 4 > body.Length) return false;
+                    int token = BitConverter.ToInt32(body, pos);
+                    pos += 4;
+                    byte flags = ClassifyFieldToken(module, token, genericContext, typeArgs, methodArgs, cache.Fields);
+                    if (flags != 0) return false;
+                    continue;
+                }
+                if (op == 0x28 || op == 0x6F)
+                {
+                    if (pos + 4 > body.Length) return false;
+                    int token = BitConverter.ToInt32(body, pos);
+                    pos += 4;
+                    byte flags = ClassifyMethodToken(module, token, genericContext, typeArgs, methodArgs, cache.Methods);
+                    if ((flags & 5) != 0 || insertion && (flags & 2) != 0) return false;
+                    continue;
+                }
+                sbyte size = singleSizes[op];
+                if (size == -1)
+                {
+                    if (pos + 4 > body.Length) return false;
+                    int count = BitConverter.ToInt32(body, pos);
+                    pos += 4;
+                    if (count < 0 || (long)count * 4 > body.Length - pos) return false;
+                    pos += count * 4;
+                }
+                else if (size < 0 || pos + size > body.Length) return false;
+                else pos += size;
+            }
+            return true;
+        }
+
+        private static byte ClassifyMethodToken(Module module, int token, bool genericContext,
+            Type[] typeArgs, Type[] methodArgs, Dictionary<int, byte> cache)
+        {
+            if (!genericContext && cache.TryGetValue(token, out byte cached)) return cached;
+            byte flags = 0;
+            try
+            {
+                if (module.ResolveMethod(token, typeArgs, methodArgs) is MethodInfo resolved)
+                {
+                    if (calls.ContainsKey(resolved)) flags |= 1;
+                    if (PawnCollectionCalls.Replacement(resolved) != null) flags |= 2;
+                }
+            }
+            catch { flags = 4; }
+            if (!genericContext) cache[token] = flags;
+            return flags;
+        }
+
+        private static byte ClassifyFieldToken(Module module, int token, bool genericContext,
+            Type[] typeArgs, Type[] methodArgs, Dictionary<int, byte> cache)
+        {
+            if (!genericContext && cache.TryGetValue(token, out byte cached)) return cached;
+            byte flags = 0;
+            try
+            {
+                if (Equals(module.ResolveField(token, typeArgs, methodArgs), listField)) flags = 1;
+            }
+            catch { flags = 4; }
+            if (!genericContext) cache[token] = flags;
+            return flags;
+        }
+
         private static MethodInfo Replacement(CodeInstruction line, bool insertion)
         {
             if (insertion && line.operand is MethodInfo insertionCall && (line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt

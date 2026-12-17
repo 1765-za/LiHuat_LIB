@@ -13,11 +13,20 @@ namespace LihuatLib.Loading
 {
     internal static class DefinitionLoadBoundary
     {
-        private sealed class PackWrite(ModContentPack pack, Def definition) : IDisposable
+        private readonly struct PackWrite : IDisposable
         {
-            internal readonly ModContentPack Pack = pack;
-            internal readonly Def Definition = definition;
-            private readonly DefinitionWriteScope scope = new(pack);
+            internal readonly ModContentPack Pack;
+            internal readonly Def Definition;
+            internal readonly bool Active;
+            private readonly DefinitionWriteScope scope;
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal PackWrite(ModContentPack pack, Def definition)
+            {
+                Pack = pack;
+                Definition = definition;
+                scope = new DefinitionWriteScope(pack);
+                Active = true;
+            }
             public void Dispose() => scope.Dispose();
         }
         private static ModRegistrationSession registration;
@@ -102,12 +111,14 @@ namespace LihuatLib.Loading
         {
             bool previous = parsing;
             parsing = true;
+            registry.BeginParse();
             try { registration.Restore(); parse(document, assets, hotReload); }
-            finally { parsing = previous; registry.CapturePacks(registration.Packs); }
+            finally { registry.EndParse(); parsing = previous; registry.CapturePacks(registration.Packs); }
         }
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool BeginPackAdd(ModContentPack pack, Def definition, out PackWrite state)
         {
-            state = null;
+            state = default;
             if (!parsing && !registry.CanAdd(pack, definition)) return false;
             state = new PackWrite(pack, definition);
             registry.PreparePack(pack, definition, parsing);
@@ -115,8 +126,8 @@ namespace LihuatLib.Loading
         }
         private static void EndPackAdd(PackWrite state)
         {
-            if (state == null) return;
-            try { registry.Remember(state.Definition); registry.RefreshCollection(state.Pack.AllDefs); }
+            if (!state.Active) return;
+            try { registry.OnPackAdded(state.Pack, state.Definition); }
             finally { state.Dispose(); }
         }
         private static bool AllowClear(ModContentPack pack) => DefinitionWriteScope.Allows(pack) || parsing;

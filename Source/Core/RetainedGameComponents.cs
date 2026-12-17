@@ -17,12 +17,17 @@ namespace LihuatLib.Core
         private static class Index<T> where T : GameComponent
         {
             internal static ConditionalWeakTable<Game, ComponentSet.Entry> Entries;
+            internal static readonly System.WeakReference<ComponentSet.Entry> Latest = new(null);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static T Find<T>(Game game) where T : GameComponent
         {
-            ConditionalWeakTable<Game, ComponentSet.Entry> index = Volatile.Read(ref Index<T>.Entries);
-            return game != null && index != null && index.TryGetValue(game, out ComponentSet.Entry entry) ? entry.Component as T : null;
+            if (game == null) return null;
+            if (Index<T>.Latest.TryGetTarget(out var current) && ReferenceEquals(current.Owner, game))
+                return Volatile.Read(ref current.Component) as T;
+            var index = Volatile.Read(ref Index<T>.Entries);
+            return index != null && index.TryGetValue(game, out var entry) ? Volatile.Read(ref entry.Component) as T : null;
         }
 
         public static void Register(Game game, GameComponent component)
@@ -31,7 +36,7 @@ namespace LihuatLib.Core
             if (component == null) throw new ArgumentNullException(nameof(component));
             lock (games)
             {
-                ComponentSet.Entry created = games.GetValue(game, _ => new ComponentSet()).Register(component);
+                ComponentSet.Entry created = games.GetValue(game, _ => new ComponentSet()).Register(game, component);
                 if (created == null) return;
                 Type type = component.GetType();
                 if (!indexWriters.TryGetValue(type, out Action<Game, ComponentSet.Entry> publish))
@@ -52,6 +57,7 @@ namespace LihuatLib.Core
                 Volatile.Write(ref Index<T>.Entries, index);
             }
             index.Add(game, entry);
+            Index<T>.Latest.SetTarget(entry);
         }
         public static void Maintain(Game game)
         {
@@ -64,7 +70,9 @@ namespace LihuatLib.Core
         {
             internal sealed class Entry
             {
+                internal readonly Game Owner;
                 internal GameComponent Component;
+                internal Entry(Game game, GameComponent component) { Owner = game; Component = component; }
                 internal int Slot = -1;
             }
             private static readonly AccessTools.FieldRef<List<GameComponent>, int> version =
@@ -74,18 +82,18 @@ namespace LihuatLib.Core
             private int observedVersion;
             private int observedCount;
             internal long Repairs { get; private set; }
-            internal Entry Register(GameComponent component)
+            internal Entry Register(Game game, GameComponent component)
             {
                 Type type = component.GetType();
                 if (entries.TryGetValue(type, out Entry entry))
                 {
                     // Loading constructs the saved component after Game's empty placeholder.
                     if (Scribe.mode != LoadSaveMode.LoadingVars) return null;
-                    entry.Component = component;
+                    Volatile.Write(ref entry.Component, component);
                     observed = null;
                     return null;
                 }
-                entry = new Entry { Component = component };
+                entry = new Entry(game, component);
                 entries.Add(type, entry);
                 observed = null;
                 return entry;

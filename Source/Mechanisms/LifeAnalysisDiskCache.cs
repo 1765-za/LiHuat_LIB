@@ -13,7 +13,9 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class LifeAnalysisDiskCache
     {
-        private const int Format = 10;
+        private const int Format = 11;
+        private const byte TrustedModuleFlag = 0x80;
+        private const byte PlatformModuleMask = 0x3F;
         private const int MaximumBytes = 8 * 1024 * 1024;
         private static readonly Module[] platformModules = { typeof(Verse.Pawn).Module, typeof(UnityEngine.Mathf).Module };
         private static readonly Lazy<string> platformPolicy = new(() => string.Join(":", platformModules
@@ -36,6 +38,7 @@ namespace LihuatLib.Mechanisms
                 ? "" : ":" + LibraryMod.ActiveAnalysisCacheRevision.ToString(System.Globalization.CultureInfo.InvariantCulture))
             + (LibraryMod.UseDualNative ? ":dual-native" : "");
         private readonly LifeAnalysisSnapshots snapshots;
+        private readonly LifeCodecCache codecCache = new();
         private int hits, misses, invalid, writes, failures;
         private string lastFailure;
         public int Hits => Volatile.Read(ref hits);
@@ -53,23 +56,28 @@ namespace LihuatLib.Mechanisms
         internal LifeAnalysisDiskCache(string directory, LifeAnalysisSnapshots snapshots)
             : this(directory, snapshots, null) { }
         internal LifeAnalysisDiskCache(string directory, LifeAnalysisSnapshots snapshots, IEnumerable<LifeCacheOwner> owners)
-        { storage = new LifeCacheStorage(directory, owners, analyzer + ":" + Core.InfrastructureAssemblies.PolicyKey); this.snapshots = snapshots; RegisterAssemblies(); }
+        { storage = new LifeCacheStorage(directory, owners, analyzer + ":f" + Format); this.snapshots = snapshots; RegisterAssemblies(); }
         internal Task MaintainAsync() => storage.MaintainAsync();
         internal int RemovedFiles => storage.Removed;
         internal long RemovedBytes => storage.RemovedBytes;
         internal int CleanupFailures => storage.CleanupFailures;
         public void RegisterAssemblies()
         {
+            bool added = false;
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (assembly.IsDynamic || assemblies.ContainsKey(assembly.FullName)) continue;
                 assemblies.TryAdd(assembly.FullName, assembly);
                 foreach (Module module in assembly.GetModules()) modules.TryAdd(module.ModuleVersionId, module);
+                added = true;
             }
+            if (added) codecCache.Clear();
         }
+        internal void ClearDecodeCaches() => codecCache.Clear();
         private LifeAnalysisCodec Codec(Bindings bindings = null) => new LifeAnalysisCodec(
             id => (bindings?.Modules.TryGetValue(id, out Module rebound) == true ? rebound : modules.GetValueOrDefault(id)),
-            name => (bindings?.Assemblies.TryGetValue(name, out Assembly rebound) == true ? rebound : assemblies.GetValueOrDefault(name)), snapshots);
+            name => (bindings?.Assemblies.TryGetValue(name, out Assembly rebound) == true ? rebound : assemblies.GetValueOrDefault(name)),
+            snapshots, bindings == null ? codecCache : null);
         private string FileName(LifeAnalysisKey key) => storage.Package(key).Path;
         internal void Accept(LifeAnalysisKey key) => storage.Package(key).Accept();
         internal byte[] ReadPayload(LifeAnalysisKey key)
@@ -142,21 +150,26 @@ namespace LihuatLib.Mechanisms
             Stream stream = reader.BaseStream;
             if (stream.Length < 32 || stream.Length > MaximumBytes) throw new InvalidDataException();
             expected = reader.ReadBytes(32);
-            if (reader.ReadInt32() != Format || reader.ReadString() != analyzer || reader.ReadString() != key.ToString()
-                || reader.ReadString() != Core.InfrastructureAssemblies.PolicyKey) throw new InvalidDataException();
+            if (reader.ReadInt32() != Format || reader.ReadString() != analyzer || reader.ReadString() != key.ToString())
+                throw new InvalidDataException();
             int count = LifeAnalysisCodec.Count(reader, 512);
             Bindings bindings = null;
             for (int i = 0; i < count; i++)
             {
                 Guid id = Guid.ParseExact(reader.ReadString(), "N");
-                int platform = reader.ReadByte();
+                byte flags = reader.ReadByte();
+                if ((flags & ~(TrustedModuleFlag | PlatformModuleMask)) != 0) throw new InvalidDataException();
+                int platform = flags & PlatformModuleMask;
+                bool wasTrusted = (flags & TrustedModuleFlag) != 0;
                 string identity = reader.ReadString();
                 if (platform == 0)
                 {
-                    if (!modules.TryGetValue(id, out Module module) || Hash(module) != identity) throw new InvalidDataException();
+                    if (!modules.TryGetValue(id, out Module module) || Hash(module) != identity
+                        || Core.InfrastructureAssemblies.ContainsUnobserved(module.Assembly) != wasTrusted)
+                        throw new InvalidDataException();
                     continue;
                 }
-                if (platform > platformModules.Length) throw new InvalidDataException();
+                if (wasTrusted || platform > platformModules.Length) throw new InvalidDataException();
                 Module current = platformModules[platform - 1];
                 if (id == current.ModuleVersionId && identity == current.Assembly.FullName) continue;
                 if ((modules.TryGetValue(id, out Module existingModule) && existingModule != current)
@@ -170,6 +183,15 @@ namespace LihuatLib.Mechanisms
                 bindings ??= new Bindings();
                 bindings.Modules.Add(id, current);
                 bindings.Assemblies.Add(identity, current.Assembly);
+            }
+            int trustCount = LifeAnalysisCodec.Count(reader, 256);
+            for (int i = 0; i < trustCount; i++)
+            {
+                string assemblyName = reader.ReadString();
+                bool wasTrusted = reader.ReadBoolean();
+                if (!assemblies.TryGetValue(assemblyName, out Assembly observedAssembly)
+                    || Core.InfrastructureAssemblies.ContainsUnobserved(observedAssembly) != wasTrusted)
+                    throw new InvalidDataException();
             }
             return bindings;
         }
@@ -200,15 +222,50 @@ namespace LihuatLib.Mechanisms
                     codec.Write(content, result); content.Flush();
                     codec.Modules.Add(key.Root.Module);
                     writer.Write(Format); writer.Write(analyzer); writer.Write(key.ToString());
-                    writer.Write(Core.InfrastructureAssemblies.PolicyKey); writer.Write(codec.Modules.Count);
+                    writer.Write(codec.Modules.Count);
+                    var coveredAssemblies = new HashSet<Assembly>();
                     foreach (Module module in codec.Modules.OrderBy(m => m.ModuleVersionId))
                     {
                         int platform = Array.IndexOf(platformModules, module) + 1;
                         string identity = platform == 0 ? Hash(module) : module.Assembly.FullName;
                         if (identity == null) return null;
+                        bool wasTrusted = false;
+                        if (platform == 0)
+                        {
+                            coveredAssemblies.Add(module.Assembly);
+                            wasTrusted = result.TrustObservations != null
+                                && result.TrustObservations.TryGetValue(module.Assembly, out bool observedTrust)
+                                ? observedTrust : Core.InfrastructureAssemblies.ContainsUnobserved(module.Assembly);
+                        }
+                        byte flags = (byte)(platform | (wasTrusted ? TrustedModuleFlag : 0));
                         writer.Write(module.ModuleVersionId.ToString("N"));
-                        writer.Write((byte)platform);
+                        writer.Write(flags);
                         writer.Write(identity);
+                    }
+                    List<(string Name, bool Trusted)> extraTrust = null;
+                    if (result.TrustObservations != null)
+                    {
+                        foreach (var pair in result.TrustObservations)
+                        {
+                            Assembly observedAssembly = pair.Key;
+                            if (observedAssembly == null || coveredAssemblies.Contains(observedAssembly)) continue;
+                            if (!pair.Value && LifePlatformAssemblies.Contains(observedAssembly)) continue;
+                            if (observedAssembly.IsDynamic) return null;
+                            string fullName = observedAssembly.FullName;
+                            if (string.IsNullOrEmpty(fullName)) return null;
+                            (extraTrust ??= new List<(string Name, bool Trusted)>()).Add((fullName, pair.Value));
+                        }
+                    }
+                    if (extraTrust == null || extraTrust.Count == 0) writer.Write(0);
+                    else
+                    {
+                        extraTrust.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
+                        writer.Write(extraTrust.Count);
+                        for (int i = 0; i < extraTrust.Count; i++)
+                        {
+                            writer.Write(extraTrust[i].Name);
+                            writer.Write(extraTrust[i].Trusted);
+                        }
                     }
                     writer.Flush();
                     long length = 32 + header.Length + data.Length;

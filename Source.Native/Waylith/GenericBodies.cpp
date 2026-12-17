@@ -168,13 +168,15 @@ bool GenericInlineBlocked(void* context, void* method) {
     Shared lock;
     return Find(context, method) != nullptr;
 }
-bool GenericBodyAllowed(void* context, const MethodBodyInput& method) {
+bool GenericBodyAllowed(void* context, const MethodBodyInput& method, bool* matched) {
+    if (matched) *matched = false;
     if (!HasGenericBodies()) return true;
     NativeWriteScope nativeWrite;
     if (!nativeWrite) return false;
     Exclusive lock;
     Body* body = Find(context, method.method);
     if (!body) return true;
+    if (matched) *matched = true;
     bool matches = (!body->metadata.empty() && PublishedMethod(method.method))
         || (method.il && ((body->current.size() == method.length && !std::memcmp(body->current.data(), method.il, method.length))
         || (!body->previous.empty() && body->previous.size() == method.length && !std::memcmp(body->previous.data(), method.il, method.length))));

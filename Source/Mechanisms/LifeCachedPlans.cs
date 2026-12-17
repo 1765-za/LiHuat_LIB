@@ -22,10 +22,11 @@ namespace LihuatLib.Mechanisms
             catch (Exception) { return null; }
         }
 
-        internal static void Store(LifeAnalysisKey key, LifeAnalysisResult result, IEnumerable<MethodInfo> methods)
+        internal static void Store(LifeAnalysisKey key, LifeAnalysisResult result, IEnumerable<MethodInfo> methods,
+            Core.InfrastructureAssemblies.TrustObservation trust = null)
         {
             LifeAnalysisDiskCache cache = LifeAnalysisCoordinator.Shared?.Cache;
-            if (cache == null || StarBloodScanPolicy.CacheOnly) return;
+            if (cache == null || StarBloodScanPolicy.CacheOnly || trust?.Inconsistent == true) return;
             var reader = new LifeIlReader(true);
             var inputs = new Dictionary<MethodInfo, LifeMethodSnapshot>();
             foreach (MethodInfo method in methods.Distinct())
@@ -36,7 +37,9 @@ namespace LihuatLib.Mechanisms
                 if (body == null) return;
                 inputs.Add(method, new LifeMethodSnapshot(body, reader.Locals(method)));
             }
-            byte[] encoded = cache.Encode(key, new LifeAnalysisArtifact(result, inputs));
+            IReadOnlyDictionary<Assembly, bool> observedTrust = trust?.Observed.Count > 0
+                ? new Dictionary<Assembly, bool>(trust.Observed) : null;
+            byte[] encoded = cache.Encode(key, new LifeAnalysisArtifact(result, inputs, true, observedTrust));
             if (encoded == null) return;
             using (LifePreparedCacheWrite write = cache.PrepareWrite(key, encoded))
                 if (write != null) cache.Commit(write, true);

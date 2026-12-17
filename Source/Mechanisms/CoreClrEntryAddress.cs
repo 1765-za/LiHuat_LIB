@@ -7,8 +7,17 @@ namespace LihuatLib.Mechanisms
     internal static class CoreClrEntryAddress
     {
         [ThreadStatic] private static RuntimeMethodHandle requestedPrecode;
+        [ThreadStatic] private static int compilingControl;
 
         internal static bool ReadingPrecode(RuntimeMethodHandle handle) => requestedPrecode.Equals(handle);
+        internal static bool CompilingControl => compilingControl != 0;
+
+        internal static IntPtr CompileControl(MethodBase method)
+        {
+            compilingControl++;
+            try { return Code(method); }
+            finally { compilingControl--; }
+        }
 
         internal static IntPtr Precode(MethodBase method)
         {

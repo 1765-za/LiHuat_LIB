@@ -14,6 +14,8 @@ namespace LihuatLib.Mechanisms
             [AccessTools.Method(typeof(ThingComp), nameof(ThingComp.CompTickInterval))] = AccessTools.Method(typeof(PawnGenerationCallbacks), nameof(TickInterval)),
             [AccessTools.Method(typeof(ThingComp), nameof(ThingComp.CompTickRare))] = AccessTools.Method(typeof(PawnGenerationCallbacks), nameof(TickRare)),
             [AccessTools.Method(typeof(ThingComp), nameof(ThingComp.CompTickLong))] = AccessTools.Method(typeof(PawnGenerationCallbacks), nameof(TickLong)),
+            [AccessTools.Method(typeof(ThingComp), nameof(ThingComp.PostPostApplyDamage))] = AccessTools.Method(typeof(PawnGenerationCallbacks), nameof(PostApplyDamage)),
+            [AccessTools.Method(typeof(ThingComp), nameof(ThingComp.PostDestroy))] = AccessTools.Method(typeof(PawnGenerationCallbacks), nameof(PostDestroy)),
             [AccessTools.Method(typeof(Hediff), nameof(Hediff.Notify_Downed))] = AccessTools.Method(typeof(PawnGenerationCallbacks), nameof(Downed))
         };
 
@@ -21,30 +23,49 @@ namespace LihuatLib.Mechanisms
 
         private static void Tick(ThingComp comp)
         {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTick(); }
             catch (RegenerationDeniedException) { }
         }
 
         private static void TickInterval(ThingComp comp, int delta)
         {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTickInterval(delta); }
             catch (RegenerationDeniedException) { }
         }
 
         private static void TickRare(ThingComp comp)
         {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTickRare(); }
             catch (RegenerationDeniedException) { }
         }
 
         private static void TickLong(ThingComp comp)
         {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTickLong(); }
+            catch (RegenerationDeniedException) { }
+        }
+
+        private static void PostApplyDamage(ThingComp comp, DamageInfo dinfo, float totalDamageDealt)
+        {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
+            try { comp.PostPostApplyDamage(dinfo, totalDamageDealt); }
+            catch (RegenerationDeniedException) { }
+        }
+
+        private static void PostDestroy(ThingComp comp, DestroyMode mode, Map previousMap)
+        {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
+            try { comp.PostDestroy(mode, previousMap); }
             catch (RegenerationDeniedException) { }
         }
 
         private static void Downed(Hediff hediff)
         {
+            using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { hediff.Notify_Downed(); }
             catch (RegenerationDeniedException) { }
         }

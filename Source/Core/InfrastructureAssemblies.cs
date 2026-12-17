@@ -12,12 +12,41 @@ namespace LihuatLib.Core
 {
     public static class InfrastructureAssemblies
     {
+        internal sealed class TrustObservation
+        {
+            private readonly Dictionary<Assembly, bool> observed = new Dictionary<Assembly, bool>();
+            internal bool Inconsistent { get; private set; }
+            internal IReadOnlyDictionary<Assembly, bool> Observed => observed;
+            internal void Record(Assembly assembly, bool trusted)
+            {
+                if (assembly == null) return;
+                if (observed.TryGetValue(assembly, out bool previous))
+                {
+                    if (previous != trusted) Inconsistent = true;
+                    return;
+                }
+                observed.Add(assembly, trusted);
+            }
+        }
+
+        internal readonly struct ObservationScope : System.IDisposable
+        {
+            private readonly TrustObservation previous;
+            internal ObservationScope(TrustObservation next)
+            {
+                previous = observation;
+                observation = next;
+            }
+            public void Dispose() => observation = previous;
+        }
+
         private sealed class Membership(HashSet<Assembly> published, HashSet<Assembly> pending)
         {
             internal readonly HashSet<Assembly> Published = published;
             internal readonly HashSet<Assembly> Pending = pending;
         }
 
+        [System.ThreadStatic] private static TrustObservation observation;
         private static readonly HashSet<Assembly> assemblies = new HashSet<Assembly> { typeof(InfrastructureAssemblies).Assembly };
         private static Membership membership = new(new HashSet<Assembly>(assemblies), null);
         private static int registrationDepth;
@@ -65,7 +94,19 @@ namespace LihuatLib.Core
         private static void PublishPending() =>
             Volatile.Write(ref membership, new Membership(membership.Published, new HashSet<Assembly>(assemblies)));
 
+        internal static ObservationScope Observe(TrustObservation collector) => new(collector);
+
+        internal static bool ContainsUnobserved(Assembly assembly) => ContainsCore(assembly);
+
         public static bool Contains(Assembly assembly)
+        {
+            bool result = ContainsCore(assembly);
+            TrustObservation collector = observation;
+            if (collector != null && assembly != null) collector.Record(assembly, result);
+            return result;
+        }
+
+        private static bool ContainsCore(Assembly assembly)
         {
             Membership current = Volatile.Read(ref membership);
             if (current.Published.Contains(assembly)) return true;
@@ -77,7 +118,7 @@ namespace LihuatLib.Core
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool IsCaller(Assembly observed, Assembly required = null)
         {
-            if (required == null ? Contains(observed) : observed == required) return true;
+            if (required == null ? ContainsUnobserved(observed) : observed == required) return true;
             MethodBase source = PatchProvenance.InfrastructureSource(new StackFrame(2, false).GetMethod());
             return source != null && (required == null || source.Module.Assembly == required);
         }

@@ -10,13 +10,15 @@ namespace LihuatLib.Mechanisms
     {
         internal static bool Writes(List<CodeInstruction> code, Func<FieldInfo, bool> sensitive,
             Func<MethodInfo, bool> reference = null, Func<CodeInstruction, bool> address = null,
-            Func<int, bool> argument = null, Func<MethodInfo, int, bool> callWrite = null)
+            Func<int, bool> argument = null, Func<MethodInfo, int, bool> callWrite = null,
+            Func<CodeInstruction, bool> callSite = null)
         {
             if (code.Count == 0) return false;
             bool stores = false;
             foreach (CodeInstruction line in code)
                 if (line.opcode == OpCodes.Initobj || line.opcode == OpCodes.Stobj || line.opcode == OpCodes.Cpobj
                     || line.opcode == OpCodes.Cpblk || line.opcode == OpCodes.Initblk
+                    || line.opcode == OpCodes.Stfld
                     || line.opcode == OpCodes.Conv_I || line.opcode == OpCodes.Conv_U
                     || line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt
                     || line.opcode.Name.StartsWith("stind.", StringComparison.Ordinal)) { stores = true; break; }
@@ -61,7 +63,7 @@ namespace LihuatLib.Mechanisms
                 local = Local(line, true);
                 if (local >= 0) { stack.Add(locals.TryGetValue(local, out bool value) && value); Visit(index + 1, state); continue; }
                 if (op == OpCodes.Initobj) { if (Pop(stack)) return true; Visit(index + 1, state); continue; }
-                if (op == OpCodes.Stobj || op == OpCodes.Cpobj || op.Name.StartsWith("stind.", StringComparison.Ordinal))
+                if (op == OpCodes.Stobj || op == OpCodes.Cpobj || op == OpCodes.Stfld || op.Name.StartsWith("stind.", StringComparison.Ordinal))
                 { Pop(stack); if (Pop(stack)) return true; Visit(index + 1, state); continue; }
                 if (op == OpCodes.Cpblk || op == OpCodes.Initblk)
                 { Pop(stack); Pop(stack); if (Pop(stack)) return true; Visit(index + 1, state); continue; }
@@ -95,7 +97,7 @@ namespace LihuatLib.Mechanisms
                         stack.Add(alias && method is MethodInfo returning && DynamicWriteCatalogue.AddressResult(returning.ReturnType)
                             || field != null && sensitive(field)
                             || HarmonyFieldReference.Sensitive(method as MethodInfo, sensitive)
-                            || method is MethodInfo accessor && reference?.Invoke(accessor) == true);
+                            || (callSite != null ? callSite(line) : method is MethodInfo accessor && reference?.Invoke(accessor) == true));
                     }
                     Visit(index + 1, state); continue;
                 }

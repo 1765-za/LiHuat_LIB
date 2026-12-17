@@ -293,7 +293,7 @@ namespace LihuatLib.Mechanisms
         internal static void EnqueueAssembly(Assembly assembly)
         {
             if (!enabled || released || assembly == null || assembly.IsDynamic || !EnsureBound()) return;
-            if (LifePlatformAssemblies.Contains(assembly) || Core.InfrastructureAssemblies.Contains(assembly)) return;
+            if (LifePlatformAssemblies.Contains(assembly) || Core.InfrastructureAssemblies.ContainsUnobserved(assembly)) return;
             string location = assembly.Location;
             if (!string.IsNullOrEmpty(location) && File.Exists(location))
                 enqueueCall(NativeModule.Authority, location);

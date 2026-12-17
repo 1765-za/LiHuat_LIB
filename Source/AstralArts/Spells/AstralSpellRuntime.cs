@@ -10,6 +10,7 @@ namespace LihuatLib.AstralArts
         private readonly Dictionary<(Pawn, AstralSpellKind), AstralTimedEffect> byPawn = new();
         private readonly Dictionary<string, int> byCaster = new(StringComparer.Ordinal);
         private readonly PriorityQueue<(AstralTimedEffect Effect, int Revision), int> events = new();
+        internal bool HasActiveEntries => byPawn.Count != 0;
         internal bool HasEffects(Pawn caster) => byCaster.ContainsKey(caster.GetUniqueLoadID());
         internal AstralTimedEffect Active(Pawn pawn, AstralSpellKind kind)
             => Configuration.HighMechanismPolicy.AstralArts && pawn != null && byPawn.TryGetValue((pawn, kind), out var effect)

@@ -15,7 +15,10 @@ namespace LihuatLib.Presentation
             IntVec3 last = IntVec3.Invalid;
             int revision = -1;
             List<IntVec3> selection = null, cast = null;
-            Find.Targeter.BeginTargeting(new TargetingParameters { canTargetPawns = true, canTargetBuildings = false }, target =>
+            TargetingParameters parameters = SkillTargeting.Register(
+                new TargetingParameters { canTargetPawns = true, canTargetBuildings = false, mustBeSelectable = false },
+                caster);
+            Find.Targeter.BeginTargeting(parameters, target =>
             {
                 if (!AstralHealing.Order(entry, target.Pawn, budget))
                     Messages.Message("Lihuat_AstralHealFailed".Translate(), MessageTypeDefOf.RejectInput, false);

@@ -12,13 +12,13 @@ namespace LihuatLib.Core
             Thing thing = request.Thing;
             Pawn pawn = thing as Pawn;
             bool astral = LibraryCapabilities.Has(LibraryCapability.AstralArts);
-            if (astral) AstralArts.AstralEnhancementStats.Apply(game.AstralArts, stat, thing, pawn, ref value);
+            if (astral && game.AstralArts.HasBoundPawns) AstralArts.AstralEnhancementStats.Apply(game.AstralArts, stat, thing, pawn, ref value);
 
             // Enhancement permission callbacks can change who holds the item.
             var subject = new StatEffectSubject(thing, pawn);
             if (astral) AstralArts.AstralBuffStats.Apply(game.AstralArts.SpellRuntime, stat, ref subject, ref value);
-            if (LibraryCapabilities.Has(LibraryCapability.StarPaths)) StarPaths.StarPathStats.Apply(game.StarPaths, stat, ref subject, ref value);
-            if (LibraryCapabilities.Has(LibraryCapability.Domains)) Domains.DomainStatRules.ApplyPressure(game.Domains, stat, request, ref value);
+            if (LibraryCapabilities.Has(LibraryCapability.StarPaths) && game.StarPaths.HasBoundPawns) StarPaths.StarPathStats.Apply(game.StarPaths, stat, ref subject, ref value);
+            if (pawn != null && LibraryCapabilities.Has(LibraryCapability.Domains)) Domains.DomainStatRules.ApplyPressure(game.Domains, stat, request, ref value);
             game.StatLimits.Apply(stat, pawn, ref value);
         }
     }

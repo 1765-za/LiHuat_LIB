@@ -9,11 +9,21 @@ namespace LihuatLib.WorldArts
 {
     internal static class WorldArtCommands
     {
+        private static readonly Dictionary<string, Texture2D> iconCache = new(System.StringComparer.Ordinal);
+        private static Texture2D GetIcon(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            if (iconCache.TryGetValue(path, out Texture2D cached)) return cached;
+            Texture2D loaded = ContentFinder<Texture2D>.Get(path);
+            iconCache[path] = loaded;
+            return loaded;
+        }
+
         internal static IEnumerable<Command> For(Ability ability, WorldArtSubject subject, WorldArtService service)
         {
             Caravan caravan = subject.Pawn.GetCaravan();
             var state = service.Flight(caravan);
-            Texture2D icon = ContentFinder<Texture2D>.Get(ability.def.iconPath);
+            Texture2D icon = GetIcon(ability.def.iconPath);
             if (ability.def != WorldArtDefs.Lihuat_StarPower)
             {
                 WorldArtKind kind = ability.def == WorldArtDefs.Lihuat_Opening ? WorldArtKind.Opening : WorldArtKind.Starfall;

@@ -16,12 +16,13 @@ namespace LihuatLib.Loading
             if (!File.Exists(path)) return settings;
             var document = new XmlDocument { XmlResolver = null };
             document.Load(path);
-            XmlNode selected = document.SelectSingleNode("/SettingsBlock/ModSettings/militaryMode");
-            if (selected != null) settings.SelectMilitaryMode(bool.Parse(selected.InnerText));
-            if (Enum.TryParse(document.SelectSingleNode("/SettingsBlock/ModSettings/analysisScanner")?.InnerText, out AnalysisScanner scanner)
-                && Enum.IsDefined(scanner)) settings.SelectScanner(scanner);
-            if (Enum.TryParse(document.SelectSingleNode("/SettingsBlock/ModSettings/protectionInstaller")?.InnerText, out ProtectionInstaller installer)
-                && Enum.IsDefined(installer)) settings.SelectInstaller(installer);
+            XmlNode options = document.SelectSingleNode("/SettingsBlock/ModSettings");
+            if (bool.TryParse(options?["militaryMode"]?.InnerText, out bool militaryMode)) settings.SelectMilitaryMode(militaryMode);
+            if (bool.TryParse(options?["renderDefense"]?.InnerText, out bool renderDefense)) settings.SelectRenderDefense(renderDefense);
+            settings.LoadAnalysisSettings(
+                Enum.TryParse(options?["analysisScanner"]?.InnerText, out AnalysisScanner scanner) ? scanner : MechanismSettings.DefaultScanner,
+                Enum.TryParse(options?["protectionInstaller"]?.InnerText, out ProtectionInstaller installer) ? installer : MechanismSettings.DefaultInstaller,
+                long.TryParse(options?["analysisCacheRevision"]?.InnerText, out long revision) ? revision : 0L);
             return settings;
         }
     }

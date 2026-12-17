@@ -9,6 +9,7 @@ namespace LihuatLib.Mechanisms
 {
     public static class MapTransfer
     {
+        public static bool RestoringFlightJobs(Pawn pawn, Verse.AI.JobQueue queue) => Domains.PawnFlightRules.Restores(pawn, queue);
         private static readonly AccessTools.FieldRef<Thing, sbyte> mapIndex = AccessTools.FieldRefAccess<Thing, sbyte>("mapIndexOrState");
         private static readonly Action<Thing, DestroyMode> despawn = OriginalMethods.CreateTransfer<Action<Thing, DestroyMode>>(
             AccessTools.Method(typeof(Thing), nameof(Thing.DeSpawn)));
@@ -56,10 +57,10 @@ namespace LihuatLib.Mechanisms
                 try { if (MapTransferResidue.Contains(previous, thing, footprint)) despawn(thing, DestroyMode.Vanish); }
                 finally
                 {
-                    bool retained = CurrentMap(thing) != null || MapTransferResidue.Contains(previous, thing, footprint);
-                    MapTransferResidue.Clear(previous, thing, footprint);
+                    bool retained = CurrentMap(thing) != null;
+                    bool removed = MapTransferResidue.Clear(previous, thing, footprint);
                     mapIndex(thing) = -1;
-                    if (retained) ReconciledDepartures++;
+                    if (retained || removed) ReconciledDepartures++;
                 }
                 if (CurrentMap(thing) != null || MapTransferResidue.Contains(previous, thing, footprint))
                     throw new InvalidOperationException("Source map retained " + thing.ThingID + " mapIndex=" + mapIndex(thing)
@@ -69,7 +70,16 @@ namespace LihuatLib.Mechanisms
                         + " pawns=" + (thing is Pawn retained && previous.mapPawns.AllPawnsSpawned.Contains(retained))
                         + " holder=" + thing.holdingOwner?.Owner?.GetType().FullName + " targets=" + MapTargetRegistration.Contains(previous, thing));
             }
+            CellRect orphanFootprint = thing.def != null ? MapRegistrationStorage.Footprint(thing) : CellRect.Empty;
+            foreach (Map other in Find.Maps)
+            {
+                if (other == null || other.Disposed || other == previous) continue;
+                if (!MapRegistrationStorage.HasResidue(other, thing, orphanFootprint)) continue;
+                MapTransferResidue.Clear(other, thing, orphanFootprint);
+                ReconciledDepartures++;
+            }
             ThingOwner holder = thing.holdingOwner;
+            Corpse emptiedCorpse = thing is Pawn ? holder?.Owner as Corpse : null;
             if (holder != null)
             {
                 if (RegistrationStorage.Holder(holder, thing, false)) remove(holder, thing);
@@ -78,6 +88,8 @@ namespace LihuatLib.Mechanisms
                 if (RegistrationStorage.Holder(holder, thing, false) || thing.holdingOwner != null)
                     throw new InvalidOperationException("Source container retained " + thing.ThingID);
             }
+            if (emptiedCorpse != null && !emptiedCorpse.Destroyed && emptiedCorpse.InnerPawn == null)
+                DiscardEmptyCorpse(emptiedCorpse);
             if (thing is Pawn pawn)
             {
                 if (inWorld(Find.WorldPawns, pawn)) removeWorld(Find.WorldPawns, pawn);
@@ -85,6 +97,26 @@ namespace LihuatLib.Mechanisms
                 if (WorldRegistrationStorage.Process(Find.WorldPawns, pawn, false)) throw new InvalidOperationException("World membership retained " + thing.ThingID);
             }
             RegistrationStorage.Signals(thing, true);
+        }
+
+        private static void DiscardEmptyCorpse(Corpse corpse)
+        {
+            Map map = CurrentMap(corpse);
+            CellRect footprint = map != null ? MapRegistrationStorage.Footprint(corpse) : CellRect.Empty;
+            using (new OperationScope(OperationKind.TerminalDeath, corpse))
+            {
+                if (!corpse.Destroyed)
+                {
+                    try { corpse.Destroy(DestroyMode.Vanish); }
+                    catch
+                    {
+                        if (map != null && !map.Disposed) MapTransferResidue.Clear(map, corpse, footprint);
+                        mapIndex(corpse) = -2;
+                    }
+                }
+                if (map != null && !map.Disposed && MapTransferResidue.Contains(map, corpse, footprint))
+                    MapTransferResidue.Clear(map, corpse, footprint);
+            }
         }
 
         public static void Place(Thing thing, Map map, IntVec3 cell, Rot4 rotation)
@@ -99,6 +131,12 @@ namespace LihuatLib.Mechanisms
                 throw new InvalidOperationException("No arrival cell outside the destination barrier.");
             using var intent = new MapTransferIntent(thing, map);
             Detach(thing);
+            CellRect arrivalFootprint = thing.def != null ? GenAdj.OccupiedRect(cell, rotation, thing.def.size) : CellRect.Empty;
+            if (MapRegistrationStorage.HasResidue(map, thing, arrivalFootprint))
+            {
+                MapTransferResidue.Clear(map, thing, arrivalFootprint);
+                ReconciledDepartures++;
+            }
             if (thing is Pawn arriving) StarBlood.PawnContinuity.PrepareArrival(arriving);
             spawn(thing, cell, map, rotation, WipeMode.VanishOrMoveAside, false, false);
             if (thing is Pawn) MapCellRegistration.Reconcile(map, thing.OccupiedRect().ExpandedBy(1));
