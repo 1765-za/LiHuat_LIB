@@ -9,6 +9,7 @@ using System.Threading;
 using HarmonyLib;
 using LihuatLib.Mechanisms;
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace LihuatLib.Loading
@@ -21,9 +22,19 @@ namespace LihuatLib.Loading
             internal readonly string[] Selection = selection;
             internal readonly bool User = user;
         }
-        internal sealed class EditScope(ModConfigurationSession owner, string[] previous, int thread, int depth) : IDisposable
+        internal sealed class EditScope(ModConfigurationSession owner, EditScope previous, string[] selection, List<string> saveList = null) : IDisposable
         {
-            public void Dispose() { owner.commitSelection = previous; owner.commitThread = thread; owner.commitDepth = depth; }
+            private readonly int thread = Environment.CurrentManagedThreadId;
+            private bool consumed;
+            internal bool Allows(IEnumerable<string> request, string[] values)
+            {
+                if (thread != Environment.CurrentManagedThreadId || !Same(selection, values)) return false;
+                if (saveList == null) return true;
+                if (consumed || !ReferenceEquals(request, saveList)) return false;
+                consumed = true;
+                return true;
+            }
+            public void Dispose() => owner.edit = previous;
         }
         private static readonly FieldInfo data = AccessTools.Field(typeof(ModsConfig), "data");
         private static readonly FieldInfo active = AccessTools.Field(data.FieldType, "activeMods");
@@ -31,6 +42,7 @@ namespace LihuatLib.Loading
         private static readonly AccessTools.FieldRef<Page_ModsConfig, bool> saves = AccessTools.FieldRefAccess<Page_ModsConfig, bool>("saveChanges");
         private readonly object sync = new();
         private readonly ConditionalWeakTable<Page_ModsConfig, object> editors = new();
+        private readonly ConditionalWeakTable<Dialog_ModMismatch, string[]> saveLists = new();
         private readonly ModConfigurationSnapshot file = new(GenFilePaths.ModsConfigFilePath);
         private readonly LoadingJournal journal;
         private readonly Action<List<string>> restoreSelection = IndependentIl.Clone(AccessTools.Method(typeof(ModsConfig), nameof(ModsConfig.SetActiveToList))).CreateDelegate<Action<List<string>>>();
@@ -38,8 +50,8 @@ namespace LihuatLib.Loading
         private readonly string workingDirectory = Environment.CurrentDirectory;
         private readonly string[] arguments = Environment.GetCommandLineArgs();
         private string[] accepted = CurrentSelection();
-        private string[] commitSelection;
-        private int commitThread, commitDepth, openEditors, deniedWrites, deniedRestarts;
+        private EditScope edit;
+        private int openEditors, deniedWrites, deniedRestarts;
         private bool rejectedChange, restartAccepted;
         internal ModConfigurationSession(LoadingJournal journal)
         {
@@ -52,7 +64,6 @@ namespace LihuatLib.Loading
             });
         }
         internal static string[] CurrentSelection() => ((List<string>)active.GetValue(data.GetValue(null))).ToArray();
-        private bool UserCommit => commitDepth > 0 && commitThread == Environment.CurrentManagedThreadId;
         private static bool Same(IEnumerable<string> left, IEnumerable<string> right) => left.SequenceEqual(right, StringComparer.OrdinalIgnoreCase);
         internal void OpenEditor(Page_ModsConfig page)
         {
@@ -67,16 +78,29 @@ namespace LihuatLib.Loading
         internal EditScope BeginEditorCommit(Page_ModsConfig page)
         {
             if (!editors.TryGetValue(page, out _) || !saves(page)) return null;
-            var scope = new EditScope(this, commitSelection, commitThread, commitDepth);
-            commitSelection = CurrentSelection();
-            commitThread = Environment.CurrentManagedThreadId;
-            commitDepth++;
-            return scope;
+            return edit = new EditScope(this, edit, CurrentSelection());
         }
         internal void CloseEditor(Page_ModsConfig page, EditScope scope)
         {
             scope?.Dispose();
             lock (sync) { if (editors.Remove(page)) openEditors--; }
+        }
+        internal void OpenMismatch(Dialog_ModMismatch dialog, List<string> mods) => saveLists.AddOrUpdate(dialog, mods.ToArray());
+        internal EditScope BeginSaveListCommit(Dialog_ModMismatch dialog, List<string> mods)
+        {
+            if (!UnityData.IsInMainThread || Event.current?.rawType is not (EventType.MouseDown or EventType.MouseUp or EventType.KeyDown or EventType.Used)
+                || !saveLists.TryGetValue(dialog, out string[] displayed) || !Same(mods, displayed)) return null;
+            WindowStack stack = Find.WindowStack;
+            if (!stack.IsOpen(dialog)) return null;
+            for (int i = stack.Count - 1; i >= 0; i--)
+            {
+                if (stack[i] is not Dialog_MessageBox box || !stack.GetsInput(box)) continue;
+                Action action = box.buttonAAction;
+                if (action?.Target != dialog || action.Method.DeclaringType != typeof(Dialog_ModMismatch) || action != box.acceptAction) return null;
+                // During play, the list from the save differs from the running selection until the next launch.
+                return edit = new EditScope(this, edit, displayed, mods);
+            }
+            return null;
         }
         internal WriteAttempt BeginWrite(IEnumerable<string> requested)
         {
@@ -85,7 +109,7 @@ namespace LihuatLib.Loading
             try
             {
                 string[] selection = requested.ToArray();
-                bool user = UserCommit && Same(selection, commitSelection);
+                bool user = edit?.Allows(requested, selection) == true;
                 if (!user && !Same(selection, accepted))
                 {
                     rejectedChange = true; restartAccepted = false; deniedWrites++;

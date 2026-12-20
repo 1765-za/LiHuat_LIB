@@ -25,6 +25,6 @@ namespace LihuatLib.StarPaths
 
         internal static bool AllowsIntercept(Projectile projectile, Vector3 last, Vector3 next)
             => !StarPathCombat.GuaranteedHit(projectile.Launcher as Pawn)
-                || LihuatGame.Current.Domains.Barriers.Intercepts(projectile.Map, origin(projectile), last, next);
+                || LihuatGame.Current.Domains.Barriers.Intercepts(projectile, origin(projectile), last, next);
     }
 }

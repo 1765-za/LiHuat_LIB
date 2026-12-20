@@ -7,6 +7,11 @@ using Verse;
 
 namespace LihuatLib.Domains
 {
+    public abstract class DomainBarrierAccess : DefModExtension
+    {
+        public abstract bool AllowsPassage(DomainArea area, Thing source);
+    }
+
     public sealed class DomainBarrierService
     {
         private sealed class Departure { internal Map Map; internal IntVec3 Cell; }
@@ -43,6 +48,9 @@ namespace LihuatLib.Domains
         }
 
         private static bool Live(DomainArea area) => !area.Ending && !area.Closed;
+        private static bool Permits(DomainArea area, Thing source) =>
+            source != null && area.Profile?.GetModExtension<DomainBarrierAccess>()?.AllowsPassage(area, source) == true;
+
         public bool Sheltered(Map map, IntVec3 cell)
         {
             if (map == null || !byMap.TryGetValue(map, out List<DomainArea> list)) return false;
@@ -51,14 +59,24 @@ namespace LihuatLib.Domains
         }
 
         public bool Blocks(Map originMap, IntVec3 origin, Map targetMap, IntVec3 target)
+            => Blocks(originMap, origin, targetMap, target, null);
+
+        private bool Blocks(Map originMap, IntVec3 origin, Map targetMap, IntVec3 target, Thing entrant)
         {
             if (targetMap == null || !byMap.TryGetValue(targetMap, out List<DomainArea> list)) return false;
             foreach (DomainArea area in list)
-                if (Live(area) && area.CoversCell(target) && (originMap != targetMap || !area.CoversCell(origin))) return true;
+                if (Live(area) && area.CoversCell(target) && (originMap != targetMap || !area.CoversCell(origin))
+                    && !Permits(area, entrant)) return true;
             return false;
         }
 
         public bool Intercepts(Map map, Vector3 origin, Vector3 from, Vector3 to)
+            => Intercepts(map, origin, from, to, null);
+
+        internal bool Intercepts(Projectile projectile, Vector3 origin, Vector3 from, Vector3 to)
+            => Intercepts(projectile.Map, origin, from, to, projectile.Launcher);
+
+        private bool Intercepts(Map map, Vector3 origin, Vector3 from, Vector3 to, Thing launcher)
         {
             if (map == null || !byMap.TryGetValue(map, out List<DomainArea> list)) return false;
             Vector2 a = new Vector2(from.x, from.z), b = new Vector2(to.x, to.z), step = b - a;
@@ -68,7 +86,8 @@ namespace LihuatLib.Domains
                 Vector3 center = area.MapCenter.ToVector3Shifted();
                 Vector2 c = new Vector2(center.x, center.z);
                 float t = step.sqrMagnitude > .000001f ? Mathf.Clamp01(Vector2.Dot(c - a, step) / step.sqrMagnitude) : 0f;
-                if ((a + t * step - c).sqrMagnitude <= area.ExternalBarrierRadius * area.ExternalBarrierRadius) return true;
+                if ((a + t * step - c).sqrMagnitude <= area.ExternalBarrierRadius * area.ExternalBarrierRadius
+                    && !Permits(area, launcher)) return true;
             }
             return false;
         }
@@ -84,7 +103,7 @@ namespace LihuatLib.Domains
         }
 
         internal bool AllowsMove(Thing thing, IntVec3 destination) => !Active || !(thing is Pawn) || !thing.Spawned
-            || thing.Position.DistanceToSquared(destination) <= 2 || !Blocks(thing.Map, thing.Position, thing.Map, destination);
+            || thing.Position.DistanceToSquared(destination) <= 2 || !Blocks(thing.Map, thing.Position, thing.Map, destination, thing);
 
         internal void ObserveDeparture(Pawn pawn, DestructiveEntry entry)
         {
@@ -105,7 +124,7 @@ namespace LihuatLib.Domains
             IntVec3 origin = thing.PositionHeld;
             if (thing is Pawn pawn && !pawn.Spawned && departures.TryGetValue(pawn, out Departure saved))
             { originMap = saved.Map; origin = saved.Cell; }
-            if (!Blocks(originMap, origin, map, cell)) return true;
+            if (!Blocks(originMap, origin, map, cell, thing)) return true;
             // Redirect arrivals after a foreign caller has already unspawned them; rejecting Spawn would strand the payload.
             int radius = 1;
             if (byMap.TryGetValue(map, out List<DomainArea> list))

@@ -20,6 +20,8 @@ namespace LihuatLib.Loading
             Register(AccessTools.Method(typeof(ModsConfig), nameof(ModsConfig.SaveFromList)), nameof(SaveList), nameof(Saved));
             Register(AccessTools.Method(typeof(Page_ModsConfig), nameof(Page_ModsConfig.PreOpen)), nameof(OpenEditor), null);
             Register(AccessTools.Method(typeof(Page_ModsConfig), nameof(Page_ModsConfig.PostClose)), nameof(CloseEditor), nameof(EditorClosed));
+            Register(AccessTools.DeclaredMethod(typeof(Dialog_ModMismatch), nameof(Dialog_ModMismatch.PreOpen)), nameof(OpenMismatch), null);
+            Register(AccessTools.DeclaredMethod(typeof(Dialog_ModMismatch), "HandleChangeLoadedModClicked"), nameof(ConfirmSaveList), nameof(SaveListFinished));
             RestartBoundary.Install();
         }
         private static void Register(MethodInfo method, string prefix, string finalizer)
@@ -45,6 +47,18 @@ namespace LihuatLib.Loading
         private static Exception EditorClosed(Page_ModsConfig __instance, ModConfigurationSession.EditScope __state, Exception __exception)
         {
             session.CloseEditor(__instance, __state);
+            return __exception;
+        }
+        private static void OpenMismatch(Dialog_ModMismatch __instance, List<string> ___loadedModIdsList)
+            => session.OpenMismatch(__instance, ___loadedModIdsList);
+        private static bool ConfirmSaveList(Dialog_ModMismatch __instance, List<string> ___loadedModIdsList, out ModConfigurationSession.EditScope __state)
+        {
+            __state = session.BeginSaveListCommit(__instance, ___loadedModIdsList);
+            return __state != null;
+        }
+        private static Exception SaveListFinished(ModConfigurationSession.EditScope __state, Exception __exception)
+        {
+            __state?.Dispose();
             return __exception;
         }
     }

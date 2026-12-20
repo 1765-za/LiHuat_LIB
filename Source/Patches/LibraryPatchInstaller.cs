@@ -19,8 +19,10 @@ namespace LihuatLib.Patches
             if (LibraryCapabilities.Has(LibraryCapability.Lifecycle)) Mechanisms.DeveloperActionBoundary.Install();
             if (LibraryCapabilities.Has(LibraryCapability.Lifecycle))
                 Patch(typeof(PawnGenerationStepPatch), typeof(PawnGenerationCallbackPatch), typeof(ApparelRemovalContinuationPatch),
-                typeof(PlacementCompletionPatch), typeof(PlacementHomeAreaPatch), typeof(ResurrectionPartRestorationPatch), typeof(CorpseSaveOwnershipPatch),
+                typeof(PlacementCompletionPatch), typeof(PlacementHomeAreaPatch), typeof(DownedBrainLossPatch),
+                typeof(ResurrectionPartRestorationPatch), typeof(CorpseSaveOwnershipPatch),
                 typeof(WorldPawnRetirementPatch), typeof(WorldPawnDiscardPatch),
+                typeof(PawnSilhouettePatch), typeof(PawnBodySilhouettePatch),
                 typeof(ShouldDieEntryPatch), typeof(PawnDeathCommitPatch), typeof(RuntimeComponentRemovalPatch), typeof(ColonistMoodPatch),
                 typeof(EndingWindowPatch), typeof(EndingCreditsPatch), typeof(EndingGameOverPatch));
             bool domains = LibraryCapabilities.Has(LibraryCapability.Domains);
