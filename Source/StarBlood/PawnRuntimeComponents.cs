@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Threading;
 using Verse;
 
 namespace LihuatLib.StarBlood
@@ -10,7 +11,7 @@ namespace LihuatLib.StarBlood
     {
         private static readonly FieldInfo[] fields = FindFields();
         private static readonly HashSet<FieldInfo> roots = new HashSet<FieldInfo>(fields);
-        private static readonly Func<Pawn, object[], bool> matches = BuildMatcher();
+        private static Func<Pawn, object[], bool> matches;
         private readonly object[] originals = new object[fields.Length];
         private readonly PawnOwnedStructures owned;
         internal IEnumerable<object> Owners => owned.Nodes;
@@ -25,7 +26,15 @@ namespace LihuatLib.StarBlood
             owned = new PawnOwnedStructures(pawn, originals);
             if (pawn.AllComps.Count != 0) owned.Nodes.Add(pawn.AllComps);
         }
-        internal bool Intact(Pawn pawn) => matches(pawn, originals) && owned.Intact;
+        internal bool Intact(Pawn pawn) => Matches()(pawn, originals) && owned.Intact;
+
+        private static Func<Pawn, object[], bool> Matches()
+        {
+            Func<Pawn, object[], bool> current = Volatile.Read(ref matches);
+            if (current != null) return current;
+            Func<Pawn, object[], bool> built = BuildMatcher();
+            return Interlocked.CompareExchange(ref matches, built, null) ?? built;
+        }
         internal bool Rejects(FieldInfo field, object owner, object value) => owned.Rejects(field, owner, value);
         internal bool Rejects(FieldInfo field, object value)
         {

@@ -2,6 +2,7 @@
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
@@ -12,7 +13,7 @@ namespace LihuatLib.Mechanisms
 {
     public static class ReverseLifecycle
     {
-        private static readonly AccessTools.FieldRef<Pawn_HealthTracker, Pawn> owner = AccessTools.FieldRefAccess<Pawn_HealthTracker, Pawn>("pawn");
+        private static AccessTools.FieldRef<Pawn_HealthTracker, Pawn> owner;
         private const int Restore = 7;
         private const int ReleaseKilled = 8;
         private const int ReleaseDespawned = 9;
@@ -80,7 +81,15 @@ namespace LihuatLib.Mechanisms
             return wrapper;
         }
 
-        private static Pawn PawnFor(object receiver) => receiver as Pawn ?? (receiver is Pawn_HealthTracker health ? owner(health) : null);
+        private static AccessTools.FieldRef<Pawn_HealthTracker, Pawn> HealthOwner()
+        {
+            AccessTools.FieldRef<Pawn_HealthTracker, Pawn> current = Volatile.Read(ref owner);
+            if (current != null) return current;
+            AccessTools.FieldRef<Pawn_HealthTracker, Pawn> created = AccessTools.FieldRefAccess<Pawn_HealthTracker, Pawn>("pawn");
+            return Interlocked.CompareExchange(ref owner, created, null) ?? created;
+        }
+
+        private static Pawn PawnFor(object receiver) => receiver as Pawn ?? (receiver is Pawn_HealthTracker health ? HealthOwner()(health) : null);
         private static bool Before(object receiver, int entry)
         {
             Pawn pawn = PawnFor(receiver);
