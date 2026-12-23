@@ -10,10 +10,41 @@ namespace LihuatLib.Mechanisms
 {
     internal static class ExecutableWriteProtection
     {
+        private sealed class RangeSnapshot
+        {
+            internal static readonly RangeSnapshot Empty = new(Array.Empty<long>(), long.MaxValue, long.MinValue);
+            internal readonly long[] Entries;
+            internal readonly long Min;
+            internal readonly long MaxExclusive;
+            internal RangeSnapshot(long[] entries, long min, long maxExclusive)
+            {
+                Entries = entries;
+                Min = min;
+                MaxExclusive = maxExclusive;
+            }
+        }
+
         private static readonly SortedSet<long> entries = new SortedSet<long>();
         private static long[] published = Array.Empty<long>();
+        private static RangeSnapshot snapshot = RangeSnapshot.Empty;
         [ThreadStatic] private static int writing;
+        internal static bool IsWriting => writing != 0;
         internal static long Rejected { get; private set; }
+
+        private static void PublishSnapshotLocked()
+        {
+            var copy = new long[entries.Count];
+            entries.CopyTo(copy);
+            Volatile.Write(ref published, copy);
+            if (copy.Length == 0)
+            {
+                Volatile.Write(ref snapshot, RangeSnapshot.Empty);
+                return;
+            }
+            long last = copy[copy.Length - 1];
+            long maxExclusive = last <= long.MaxValue - 16 ? last + 16 : long.MaxValue;
+            Volatile.Write(ref snapshot, new RangeSnapshot(copy, copy[0], maxExclusive));
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Run(Action action)
@@ -28,8 +59,10 @@ namespace LihuatLib.Mechanisms
         internal static void Install()
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.NativeProtection) return;
+            MethodInfo copy = AccessTools.Method(typeof(Marshal), nameof(Marshal.Copy), new[] { typeof(byte[]), typeof(int), typeof(IntPtr), typeof(int) });
+            PatchIntegrity.RegisterProtectedHub(copy);
             NativeIlGuards.Guard(
-                AccessTools.Method(typeof(Marshal), nameof(Marshal.Copy), new[] { typeof(byte[]), typeof(int), typeof(IntPtr), typeof(int) }),
+                copy,
                 AccessTools.Method(typeof(ExecutableWriteProtection), nameof(RequireWrite)), 2, 3);
             Integrations.HarmonyNativeDetourBoundary.Install();
         }
@@ -40,8 +73,7 @@ namespace LihuatLib.Mechanisms
             lock (entries)
             {
                 if (!entries.Add(address.ToInt64())) return;
-                var copy = new long[entries.Count]; entries.CopyTo(copy);
-                Volatile.Write(ref published, copy);
+                PublishSnapshotLocked();
             }
         }
 
@@ -57,8 +89,7 @@ namespace LihuatLib.Mechanisms
                     if (address != IntPtr.Zero && entries.Add(address.ToInt64())) added = true;
                 }
                 if (!added) return;
-                var copy = new long[entries.Count]; entries.CopyTo(copy);
-                Volatile.Write(ref published, copy);
+                PublishSnapshotLocked();
             }
         }
 
@@ -68,16 +99,23 @@ namespace LihuatLib.Mechanisms
             long start = destination.ToInt64();
             if (start < 0 || start > long.MaxValue - length) return;
             long end = start + length;
-            long[] current = Volatile.Read(ref published);
-            int low = 0, high = current.Length;
-            while (low < high)
+            RangeSnapshot current = Volatile.Read(ref snapshot);
+            bool overlapsManaged = false;
+            if (end > current.Min && start < current.MaxExclusive)
             {
-                int middle = low + (high - low) / 2;
-                if (current[middle] < end) low = middle + 1;
-                else high = middle;
+                long[] addresses = current.Entries;
+                int low = 0, high = addresses.Length;
+                while (low < high)
+                {
+                    int middle = low + ((high - low) >> 1);
+                    if (addresses[middle] < end) low = middle + 1;
+                    else high = middle;
+                }
+                overlapsManaged = low > 0 && addresses[low - 1] + 16 > start;
             }
-            if ((low == 0 || current[low - 1] + 16 <= start) && !NativeEntryBackend.Overlaps(destination, length)) return;
+            if (!overlapsManaged && !NativeEntryBackend.Overlaps(destination, length)) return;
             Rejected++;
+            ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.ExecutableWriteTamper, detail: "0x" + start.ToString("X"));
             throw new UnauthorizedAccessException("Cannot overwrite a protected executable entry at 0x" + start.ToString("X") + ".");
         }
     }

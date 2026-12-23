@@ -21,11 +21,26 @@ namespace LihuatLib.Mechanisms
         private static readonly Dictionary<MethodInfo, MethodInfo> calls = new Dictionary<MethodInfo, MethodInfo>();
         private static readonly FieldInfo listField = AccessTools.Field(typeof(HediffSet), "hediffs");
         private static readonly MethodInfo replace = AccessTools.Method(typeof(PinnedHediffs), nameof(PinnedHediffs.ReplaceList));
+        private static readonly List<string> installFailures = new();
         private static volatile bool changed;
         private static bool active;
         public static int Installed { get; private set; }
         public static int Pending => pending.Count;
         public static int Rejected { get; private set; }
+        public static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
+
+        private static void RecordInstallFailure(MethodInfo method, Exception error)
+        {
+            Rejected++;
+            InstallFailureCount++;
+            string reason = (error?.GetType().Name ?? "Error") + ": " + (error?.Message ?? "");
+            string detail = "HediffMutationGuard: " + (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?")
+                + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            Core.LibraryPreparation.RecordInstallFailure("HediffMutationGuard", method, reason);
+            Log.Warning("[LihuatLib.Hediff] Protection was not installed: " + detail);
+        }
 
         static HediffMutationGuard()
         {
@@ -158,7 +173,12 @@ namespace LihuatLib.Mechanisms
                         if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
                         deferredInstalls.Add(method);
                     }
-                    catch (Exception) { Rejected++; }
+                    catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error))
+                    {
+                        Rejected++;
+                        LifeDiscoveryMetadata.Report(method, error);
+                    }
+                    catch (Exception error) { RecordInstallFailure(method, error); }
                 }
                 if (pending.Count == 0) rawScanCaches.Clear();
                 if (deferredInstalls.Count > 0 && (pending.Count == 0 || deferredInstalls.Count >= 256))
@@ -171,17 +191,22 @@ namespace LihuatLib.Mechanisms
                 for (int i = 0; i < maxItems && pending.Count > 0 && watch.ElapsedMilliseconds < budgetMs; i++)
                 {
                     MethodInfo method = pending.Dequeue();
-                    try
+                    List<CodeInstruction> code;
+                    bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
+                    try { code = reader.Read(method); }
+                    catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error))
                     {
-                        List<CodeInstruction> code = reader.Read(method);
-                        bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
-                        if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
-                        NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(HediffMutationGuard), nameof(Transpile)) { priority = int.MinValue, order = 200 });
-                        Installed++;
-                        if (NativeIlGuards.InInstallScope)
-                            NativeIlGuards.OnDeferredFailure(method, _ => { Installed--; Rejected++; });
+                        Rejected++;
+                        LifeDiscoveryMetadata.Report(method, error);
+                        continue;
                     }
-                    catch (Exception) { Rejected++; }
+                    catch (Exception error)
+                    {
+                        RecordInstallFailure(method, error);
+                        continue;
+                    }
+                    if (code == null || !code.Any(line => Replacement(line, insertion) != null)) continue;
+                    Install(method);
                 }
                 scope.Commit();
             }
@@ -194,20 +219,22 @@ namespace LihuatLib.Mechanisms
             deferredInstalls.Clear();
             using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
             {
-                for (int i = 0; i < batch.Length; i++)
-                {
-                    MethodInfo method = batch[i];
-                    try
-                    {
-                        NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(HediffMutationGuard), nameof(Transpile)) { priority = int.MinValue, order = 200 });
-                        Installed++;
-                        if (NativeIlGuards.InInstallScope)
-                            NativeIlGuards.OnDeferredFailure(method, _ => { Installed--; Rejected++; });
-                    }
-                    catch (Exception) { Rejected++; }
-                }
+                for (int i = 0; i < batch.Length; i++) Install(batch[i]);
                 scope.Commit();
             }
+        }
+        private static void Install(MethodInfo method)
+        {
+            try
+            {
+                Action recovered = Core.LibraryPreparation.BeginInstallRetry(nameof(HediffMutationGuard), method);
+                NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(HediffMutationGuard), nameof(Transpile)) { priority = int.MinValue, order = 200 });
+                Installed++;
+                if (NativeIlGuards.InInstallScope)
+                    NativeIlGuards.OnDeferredFailure(method, error => { Installed--; RecordInstallFailure(method, error); });
+                NativeIlGuards.OnScopeCommitted(recovered);
+            }
+            catch (Exception error) { RecordInstallFailure(method, error); }
         }
         // Token cache flags: 0 = uninteresting, 1 = call match, 2 = insertion match, 4 = resolution failure.
         private static bool CanPruneRawIl(MethodInfo method, byte[] body, bool insertion)

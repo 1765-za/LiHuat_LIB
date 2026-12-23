@@ -59,7 +59,7 @@ namespace LihuatLib.Mechanisms
             if (owned == null) return;
             if (nested)
             {
-                if (!committed) owned.Aborted = true;
+                if (!committed && !owned.IsolateFailures) owned.Aborted = true;
                 if (owned.Depth > 0) owned.Depth--;
                 if (owned.Depth == 0 && owned.Aborted)
                     NativeIlGuards.AbortInstallScope(owned);
@@ -161,6 +161,7 @@ namespace LihuatLib.Mechanisms
         private static Exception rollbackFailure;
         private static readonly HashSet<MethodBase> unconfirmedRollbacks = new HashSet<MethodBase>();
         internal static bool InInstallScope => activeScope != null && activeScope.Depth > 0 && !activeScope.Committing;
+        internal static bool CurrentScopeIsolated => InInstallScope && activeScope.IsolateFailures;
         private static bool BatchInstallerSelected => LibraryMod.ActiveInstaller == Configuration.ProtectionInstaller.Native;
         public static bool RollbackCorrupted => rollbackFailure != null;
         public static string RollbackFailure => rollbackFailure?.ToString();
@@ -187,6 +188,30 @@ namespace LihuatLib.Mechanisms
         {
             CodePublicationAuthority.RequireCaller();
             return InstallScope(isolateFailures: onFailure != null, scopeFailureHandler: onFailure);
+        }
+
+        internal static NativeInstallScope JoinOrOpenInstallScope()
+        {
+            LibraryCapabilities.RequirePublicationThread();
+            if (!BatchInstallerSelected) return new NativeInstallScope(null, null, false);
+            if (RollbackCorrupted) throw new InvalidOperationException("Native installation cannot continue after an unconfirmed rollback.", rollbackFailure);
+            ScopeState current = activeScope;
+            if (current != null && current.Committing) return new NativeInstallScope(null, null, false);
+            if (current != null && current.Depth > 0)
+            {
+                if (current.Aborted)
+                    throw new InvalidOperationException("Cannot open a nested install scope after an inner scope aborted.");
+                current.Depth++;
+                return new NativeInstallScope(current, null, true);
+            }
+            return InstallScope();
+        }
+
+        internal static void NotifyAmbientFailure(MethodBase original, Exception error)
+        {
+            ScopeState current = activeScope;
+            if (current != null && current.IsolateFailures)
+                NotifyScopeFailure(current, original, error);
         }
 
         internal static NativeInstallScope InstallScope(bool isolateFailures = false, Action<MethodBase, Exception> scopeFailureHandler = null)
@@ -398,8 +423,8 @@ namespace LihuatLib.Mechanisms
                     try { NativeRuntime.RevertPending(item.Pending); }
                     catch (Exception error) { revertError = error; }
                 }
-                bool stillLiveInNative = (item.Pending?.AppliedInNative == true)
-                    || NativeRuntime.Status(original).State != NativeIlState.Missing;
+                bool stillLiveInNative = item.Pending?.AppliedInNative == true
+                    || (item.Pending?.Entry != null && NativeRuntime.Status(original).State != NativeIlState.Missing);
                 if (revertError == null && stillLiveInNative)
                     revertError = new InvalidOperationException("Native entry remained active after rollback: " + original);
                 if (revertError != null)
@@ -512,77 +537,99 @@ namespace LihuatLib.Mechanisms
                 return CombineRollbackFailure(cause, rollbackErrors);
             }
 
+            var compiledExisting = new List<(MethodBase Original, Entry Entry, PendingEntryState State, DynamicMethod Method, Delegate Root)>();
+
             try
             {
+                if (!NativeRuntime.TryInitialize()) throw new InvalidOperationException(NativeRuntime.Failure);
+
+                // Compose and JIT-compile DynamicMethod delegates outside ExecutableWriteProtection.Run and ProtocolLock
+                // so any third-party [ModuleInitializer] triggered during compilation cannot inherit write-gateway authority.
+                for (int i = 0; i < order.Length; i++)
+                {
+                    MethodBase original = order[i];
+                    if (!pendingMap.TryGetValue(original, out PendingEntryState state)) continue;
+                    if (!entries.TryGetValue(original, out Entry entry) || !ReferenceEquals(entry, state.Entry)) continue;
+
+                    if (state.IsControl)
+                    {
+                        brandNew.Add(new BatchItem { Entry = entry, State = state, Composed = state.ControlReplacement, Root = null });
+                        continue;
+                    }
+
+                    if (!state.IsNew)
+                    {
+                        if (state.NeedsRefreshSource && Integrations.HarmonyRegistrations.ReadPatches(original) != null)
+                        {
+                            harmonyRefreshes.Add((original, entry, state));
+                            continue;
+                        }
+                        try
+                        {
+                            if (state.NeedsRefreshSource)
+                                entry.Pipeline.Source = entry.Shared?.Continuation ?? Dispatching.NativeDispatcher.Source(original);
+                            DynamicMethod method = entry.Compose();
+                            Delegate root = ReferenceEquals(entry.Current, method) ? null : IndependentIl.Compile(method);
+                            compiledExisting.Add((original, entry, state, method, root));
+                        }
+                        catch (Exception error)
+                        {
+                            RunEntryRollbacks(scope, original, error);
+                            RevertPendingPipeline(entry, state);
+                            if (scope.IsolateFailures) { NotifyScopeFailure(scope, original, error); continue; }
+                            Exception finalError = RollbackAllNonIsolated(error);
+                            if (!ReferenceEquals(finalError, error)) throw finalError;
+                            throw;
+                        }
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (entry.Pipeline.Source == null)
+                            entry.Pipeline.Source = entry.Shared?.Continuation ?? Dispatching.NativeDispatcher.Source(original);
+                        DynamicMethod method = entry.Compose();
+                        Delegate root = IndependentIl.Compile(method);
+                        brandNew.Add(new BatchItem { Entry = entry, State = state, Composed = method, Root = root });
+                    }
+                    catch (Exception error)
+                    {
+                        entries.Remove(original);
+                        RunEntryRollbacks(scope, original, error);
+                        entry.Publisher.MarkBatchFailed(error);
+                        if (scope.IsolateFailures) { NotifyScopeFailure(scope, original, error); continue; }
+                        Exception finalError = RollbackAllNonIsolated(error);
+                        if (!ReferenceEquals(finalError, error)) throw finalError;
+                        throw;
+                    }
+                }
+
                 ExecutableWriteProtection.Run(() =>
                 {
                     lock (HarmonyBodyPublication.ProtocolLock)
                     {
                         try
                         {
-                        if (!NativeRuntime.TryInitialize()) throw new InvalidOperationException(NativeRuntime.Failure);
-
-                        for (int i = 0; i < order.Length; i++)
+                        for (int i = 0; i < compiledExisting.Count; i++)
                         {
-                            MethodBase original = order[i];
-                            if (!pendingMap.TryGetValue(original, out PendingEntryState state)) continue;
-                            if (!entries.TryGetValue(original, out Entry entry) || !ReferenceEquals(entry, state.Entry)) continue;
-
-                            if (state.IsControl)
-                            {
-                                brandNew.Add(new BatchItem { Entry = entry, State = state, Composed = state.ControlReplacement, Root = null });
-                                continue;
-                            }
-
-                            if (!state.IsNew)
-                            {
-                                if (state.NeedsRefreshSource && Integrations.HarmonyRegistrations.ReadPatches(original) != null)
-                                {
-                                    harmonyRefreshes.Add((original, entry, state));
-                                    continue;
-                                }
-                                try
-                                {
-                                    if (state.NeedsRefreshSource)
-                                        entry.Pipeline.Source = entry.Shared?.Continuation ?? Dispatching.NativeDispatcher.Source(original);
-                                    DynamicMethod method = entry.Compose();
-                                    Delegate root = ReferenceEquals(entry.Current, method) ? null : IndependentIl.Compile(method);
-                                    entry.Publisher.Publish(method);
-                                    if (root != null) entry.Roots.Add(root);
-                                    entry.Current = method;
-                                    trackedAddresses.Add(RuntimeMethodAddress.Get(original));
-                                    trackedAddresses.Add(RuntimeMethodAddress.Get(method));
-                                    existingModified.Add((entry, state));
-                                }
-                                catch (Exception error)
-                                {
-                                    RunEntryRollbacks(scope, original, error);
-                                    var itemRollbackErrors = new List<Exception>();
-                                    RollbackExistingEntry(entry, state, itemRollbackErrors);
-                                    if (itemRollbackErrors.Count > 0)
-                                        throw CombineRollbackFailure(error, itemRollbackErrors);
-                                    if (scope.IsolateFailures) { NotifyScopeFailure(scope, original, error); continue; }
-                                    Exception finalError = RollbackAllNonIsolated(error);
-                                    if (!ReferenceEquals(finalError, error)) throw finalError;
-                                    throw;
-                                }
-                                continue;
-                            }
-
+                            var item = compiledExisting[i];
                             try
                             {
-                                if (entry.Pipeline.Source == null)
-                                    entry.Pipeline.Source = entry.Shared?.Continuation ?? Dispatching.NativeDispatcher.Source(original);
-                                DynamicMethod method = entry.Compose();
-                                Delegate root = IndependentIl.Compile(method);
-                                brandNew.Add(new BatchItem { Entry = entry, State = state, Composed = method, Root = root });
+                                item.Entry.Publisher.Publish(item.Method);
+                                if (item.Root != null) item.Entry.Roots.Add(item.Root);
+                                item.Entry.Current = item.Method;
+                                trackedAddresses.Add(RuntimeMethodAddress.Get(item.Original));
+                                trackedAddresses.Add(RuntimeMethodAddress.Get(item.Method));
+                                existingModified.Add((item.Entry, item.State));
                             }
                             catch (Exception error)
                             {
-                                entries.Remove(original);
-                                RunEntryRollbacks(scope, original, error);
-                                entry.Publisher.MarkBatchFailed(error);
-                                if (scope.IsolateFailures) { NotifyScopeFailure(scope, original, error); continue; }
+                                RunEntryRollbacks(scope, item.Original, error);
+                                var itemRollbackErrors = new List<Exception>();
+                                RollbackExistingEntry(item.Entry, item.State, itemRollbackErrors);
+                                if (itemRollbackErrors.Count > 0)
+                                    throw CombineRollbackFailure(error, itemRollbackErrors);
+                                if (scope.IsolateFailures) { NotifyScopeFailure(scope, item.Original, error); continue; }
                                 Exception finalError = RollbackAllNonIsolated(error);
                                 if (!ReferenceEquals(finalError, error)) throw finalError;
                                 throw;
@@ -596,14 +643,17 @@ namespace LihuatLib.Mechanisms
                                 BatchItem item = brandNew[i];
                                 try
                                 {
-                                    item.Pending = NativeRuntime.PrepareBatchEntry(item.Entry.Original, item.Entry.Publisher.Native.Canonical, item.Composed);
+                                    // The scope must withdraw its provisional entry before Harmony rebuilds the old wrapper.
+                                    item.Pending = new NativeRuntime.PendingRegistration(item.Entry.Original);
+                                    NativeRuntime.PrepareBatchEntry(item.Pending, item.Entry.Publisher.Native.Canonical, item.Composed);
                                     prepared.Add(item);
                                 }
                                 catch (Exception error)
                                 {
-                                    entries.Remove(item.Entry.Original);
-                                    RunEntryRollbacks(scope, item.Entry.Original, error);
-                                    item.Entry.Publisher.MarkBatchFailed(error);
+                                    var itemRollbackErrors = new List<Exception>();
+                                    RevertBatchItem(item, error, itemRollbackErrors);
+                                    if (itemRollbackErrors.Count > 0)
+                                        throw CombineRollbackFailure(error, itemRollbackErrors);
                                     if (scope.IsolateFailures) { NotifyScopeFailure(scope, item.Entry.Original, error); continue; }
                                     Exception finalError = RollbackAllNonIsolated(error);
                                     if (!ReferenceEquals(finalError, error)) throw finalError;
@@ -874,6 +924,8 @@ namespace LihuatLib.Mechanisms
             ? (ProtectionRoute?)entry.Publisher.Route : null;
         internal static MethodInfo Control(MethodBase method) => Dispatching.NativeDispatcher.GenericControl(method) ?? (method != null && entries.TryGetValue(Key(method), out Entry entry)
             && entry.Pipeline == null ? entry.Current : null);
+        internal static MethodInfo CurrentEntry(MethodBase method) => Dispatching.NativeDispatcher.GenericControl(method)
+            ?? (method != null && entries.TryGetValue(Key(method), out Entry entry) ? entry.Current : null);
 
         internal static MethodInfo WrapCopy(MethodInfo replacement, MethodBase original)
         {

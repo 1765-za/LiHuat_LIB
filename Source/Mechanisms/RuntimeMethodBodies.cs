@@ -64,8 +64,16 @@ namespace LihuatLib.Mechanisms
         private static readonly Func<Module, Type, int> typeToken = updater.GetMethod("GetTokenFor", new[] { typeof(Module), typeof(Type) }).CreateDelegate<Func<Module, Type, int>>();
         private static readonly Func<MethodBase, int, object> resolveToken = updater.GetMethod("ResolveToken", new[] { typeof(MethodBase), typeof(int) })?.CreateDelegate<Func<MethodBase, int, object>>();
         internal static bool Supported => (bool)updater.GetProperty("IsSupported").GetValue(null);
-        internal static byte[] Read(MethodBase method) => read(method);
-        internal static byte[] ReadCurrent(MethodBase method) => readCurrent(method);
+        internal static byte[] Read(MethodBase method)
+        {
+            using var _ = ScannerSuppressionRegistry.EnterInternalRead();
+            return read(method);
+        }
+        internal static byte[] ReadCurrent(MethodBase method)
+        {
+            using var _ = ScannerSuppressionRegistry.EnterInternalRead();
+            return readCurrent(method);
+        }
         internal static bool BatchReplaceSupported => replaceBatch != null;
         internal static void Replace(MethodBase method, byte[] body)
         {

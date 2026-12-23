@@ -102,10 +102,49 @@ namespace LihuatLib.Loading
                 LoadingJournal.Strings(json, "loadedPackages", packs.Select(pack => pack.PackageId));
             });
         }
-        internal static void Ready() => journal?.Write("library.ready", json =>
+        internal static void BootstrapReady() => journal?.Write("library.bootstrap-ready", json =>
         {
+            json.WriteBoolean("bootstrapReady", true);
+            json.WriteBoolean("ready", false);
+            json.WriteBoolean("preparationPending", true);
+            json.WriteNumber("pendingInstallFailures", Core.LibraryPreparation.InstallFailureCount);
+            json.WriteNumber("isolatedFailures", 0);
+            json.WriteNumber("optionalFailures", LibraryBootstrap.OptionalFailureCount);
+            json.WriteBoolean("earlyRecovered", ModLoadingBootstrap.EarlyRecovered);
             json.WriteNumber("registeredMethods", Mechanisms.NativeIlGuards.Count);
             json.WriteString("nativeLibrary", Mechanisms.NativeEntryBackend.Path);
+            json.WriteString("earlyStage", ModLoadingBootstrap.EarlyStage);
+            json.WriteNumber("preProtectedConsumers", ModLoadingBootstrap.PreProtectedConsumers);
+            json.WriteNumber("reclaimedHubs", Mechanisms.StartupHubReclaim.ReclaimedCount);
+        });
+        internal static void Ready() => journal?.Write("library.ready", json =>
+        {
+            json.WriteBoolean("bootstrapReady", true);
+            json.WriteBoolean("preparationComplete", true);
+            json.WriteBoolean("ready", true);
+            json.WriteNumber("isolatedFailures", 0);
+            json.WriteNumber("optionalFailures", LibraryBootstrap.OptionalFailureCount);
+            json.WriteBoolean("earlyRecovered", ModLoadingBootstrap.EarlyRecovered);
+            json.WriteNumber("registeredMethods", Mechanisms.NativeIlGuards.Count);
+            json.WriteString("nativeLibrary", Mechanisms.NativeEntryBackend.Path);
+            json.WriteString("earlyStage", ModLoadingBootstrap.EarlyStage);
+            json.WriteNumber("preProtectedConsumers", ModLoadingBootstrap.PreProtectedConsumers);
+            json.WriteNumber("reclaimedHubs", Mechanisms.StartupHubReclaim.ReclaimedCount);
+        });
+        internal static void Degraded(bool scopeCompleted, IReadOnlyList<string> failures) => journal?.Write("library.degraded", json =>
+        {
+            json.WriteBoolean("bootstrapReady", LibraryBootstrap.BootstrapReady);
+            json.WriteBoolean("ready", false);
+            json.WriteBoolean("scopeCompleted", scopeCompleted);
+            json.WriteNumber("isolatedFailures", failures?.Count ?? 0);
+            json.WriteNumber("optionalFailures", LibraryBootstrap.OptionalFailureCount);
+            json.WriteBoolean("earlyRecovered", ModLoadingBootstrap.EarlyRecovered);
+            json.WriteNumber("registeredMethods", Mechanisms.NativeIlGuards.Count);
+            json.WriteString("nativeLibrary", Mechanisms.NativeEntryBackend.Path);
+            json.WriteString("earlyStage", ModLoadingBootstrap.EarlyStage);
+            json.WriteNumber("preProtectedConsumers", ModLoadingBootstrap.PreProtectedConsumers);
+            json.WriteNumber("reclaimedHubs", Mechanisms.StartupHubReclaim.ReclaimedCount);
+            if (failures != null && failures.Count > 0) LoadingJournal.Strings(json, "failures", failures.Take(32));
         });
     }
 }

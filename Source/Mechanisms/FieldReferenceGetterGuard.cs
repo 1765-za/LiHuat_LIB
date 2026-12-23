@@ -67,7 +67,7 @@ namespace LihuatLib.Mechanisms
         }
 
         internal static bool DiscoverWithReader(MethodInfo method, LifeIlReader reader, string policyKey,
-            Action<Exception> onFailure = null, NativePeModule peModule = null,
+            NativePeModule peModule = null,
             Dictionary<int, CallTokenInfo> callTokenCache = null,
             HashSet<MethodBase> harmonyPatched = null,
             Dictionary<int, FieldTokenInfo> fieldTokenCache = null,
@@ -104,6 +104,7 @@ namespace LihuatLib.Mechanisms
             bool retained = NativeIlGuards.Contains(method);
             try
             {
+                Action recovered = Core.LibraryPreparation.BeginInstallRetry(nameof(FieldReferenceGetterGuard), method);
                 if (registered) NativeDispatcher.Refresh(method);
                 else
                 {
@@ -126,9 +127,10 @@ namespace LihuatLib.Mechanisms
                     {
                         if (registered) installed[method] = previousPolicy;
                         else installed.Remove(method);
-                        onFailure?.Invoke(error);
+                        LifeRetirementGuard.FieldInstallFailed(nameof(FieldReferenceGetterGuard), method, error);
                     });
                 }
+                if (complete) NativeIlGuards.OnScopeCommitted(recovered);
             }
             catch (Exception failure)
             {
@@ -136,8 +138,14 @@ namespace LihuatLib.Mechanisms
                 {
                     if (!retained && !GenericMethodIdentity.Applies(method)) NativeIlGuards.ReleaseRetained(method);
                 }
-                catch (Exception rollback) { throw new AggregateException("Field reference protection and rollback failed.", failure, rollback); }
-                throw;
+                catch (Exception rollback)
+                {
+                    LifeRetirementGuard.FieldInstallFailed(nameof(FieldReferenceGetterGuard), method,
+                        new AggregateException("Field reference protection and rollback failed.", failure, rollback));
+                    return false;
+                }
+                LifeRetirementGuard.FieldInstallFailed(nameof(FieldReferenceGetterGuard), method, failure);
+                return false;
             }
             return complete;
         }

@@ -1,0 +1,49 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputPath>..\1.7\Assemblies\</OutputPath>
+    <AssemblyName>lihuat_lib</AssemblyName>
+    <RootNamespace>LihuatLib</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>embedded</DebugType>
+    <Optimize>true</Optimize>
+    <Deterministic>true</Deterministic>
+    <DefineConstants Condition="'$(ExperimentalMaintenance)' == 'true'">$(DefineConstants);MAINTENANCE_LAB</DefineConstants>
+    <RimWorldManaged>D:\SteamLibrary\steamapps\common\RimWorld</RimWorldManaged>
+    <HarmonyDir>D:\SteamLibrary\steamapps\workshop\content\294100\2009463077\1.7\Assemblies</HarmonyDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp"><HintPath>$(RimWorldManaged)\Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityStubs"><HintPath>$(RimWorldManaged)\UnityStubs.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Waylith"><HintPath>$(RimWorldManaged)\Waylith.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="0LihuatLoading"><HintPath>..\1.7\Assemblies\0LihuatLoading.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(MSBuildProjectDirectory)\obj\LoadingReference\0Harmony.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="RimWorldWaylith.PrepatcherCompat"><HintPath>$(RimWorldManaged)\RimWorldWaylith.PrepatcherCompat.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+  <Target Name="BuildLoadingEntry" BeforeTargets="ResolveAssemblyReferences" Inputs="@(LoadingEntrySource)" Outputs="..\1.7\Assemblies\0LihuatLoading.dll;..\1.7\Assemblies\LihuatClrHost.bin;..\1.7\Assemblies\LihuatVcRuntime.bin">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\Tools\Build-Loading17.ps1&quot;" />
+  </Target>
+  <ItemGroup>
+    <LoadingEntrySource Include="..\Source.Native\Loading\*.cpp;..\Source.Native\Loading\*.def;..\Tools\Build-Loading17.ps1" />
+  </ItemGroup>
+  <Target Name="PrepareLoadingReference" BeforeTargets="ResolveAssemblyReferences"
+          Inputs="$(HarmonyDir)\0Harmony.dll;..\Tools\LoadingReference\Program.cs;..\Tools\LoadingReference\LoadingReference.csproj"
+          Outputs="$(MSBuildProjectDirectory)\obj\LoadingReference\0Harmony.dll">
+    <Exec WorkingDirectory="$(MSBuildStartupDirectory)" Command="&quot;$(DOTNET_HOST_PATH)&quot; run --project &quot;$(MSBuildProjectDirectory)\..\Tools\LoadingReference\LoadingReference.csproj&quot; -c Release -- &quot;$(HarmonyDir)\0Harmony.dll&quot; &quot;$(MSBuildProjectDirectory)\obj\LoadingReference\0Harmony.dll&quot;" />
+  </Target>
+  <Target Name="BuildNativeEntries" BeforeTargets="Build" Inputs="@(NativeEntrySource)" Outputs="..\1.7\Native\LihuatNative.dll">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\Tools\Build-Native17.ps1&quot;" />
+  </Target>
+  <ItemGroup>
+    <NativeEntrySource Include="..\Source.Native\Waylith\*.cpp;..\Source.Native\Waylith\*.h;..\Source.Native\ThirdParty\MinHook\**\*.c;..\Source.Native\ThirdParty\MinHook\**\*.h;..\Tools\Build-Native17.ps1" />
+  </ItemGroup>
+  <Target Name="BuildVmExperiment" BeforeTargets="Build" Condition="'$(BuildVmExperiment)' == 'true'" Inputs="@(VmExperimentSource)" Outputs="..\1.7\Native\LihuatVmExperimental.dll">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\Tools\Build-VmExperiment.ps1&quot;" />
+  </Target>
+  <ItemGroup>
+    <VmExperimentSource Include="..\Source.Native\Experimental\VmMemory.cpp;..\Tools\Build-VmExperiment.ps1" />
+  </ItemGroup>
+  <Import Project="AnalysisPolicy.targets" />
+</Project>

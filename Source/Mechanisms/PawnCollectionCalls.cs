@@ -30,8 +30,10 @@ namespace LihuatLib.Mechanisms
             result.Add(AccessTools.PropertySetter(typeof(IList<ThingComp>), "Item"), AccessTools.Method(typeof(PawnComponentMutation), "ListReplace"));
             return result;
         }
-        internal static bool Known(MethodInfo method) => method != null && targets.ContainsKey(method);
-        internal static MethodInfo Replacement(MethodInfo method) => method != null ? targets.GetValueOrDefault(method) : null;
+        internal static bool Known(MethodInfo method)
+            => method != null && method.DeclaringType?.IsGenericType == true && targets.ContainsKey(method);
+        internal static MethodInfo Replacement(MethodInfo method)
+            => method != null && method.DeclaringType?.IsGenericType == true ? targets.GetValueOrDefault(method) : null;
         internal static DynamicMethod Body(MethodInfo method)
         {
             MethodInfo target = Replacement(method);

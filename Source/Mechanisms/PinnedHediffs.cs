@@ -28,9 +28,7 @@ namespace LihuatLib.Mechanisms
             public int Slot = -1;
             public int Until = -1;
         }
-        // Field-reference emission can enter BlocksWrite before the remaining static fields are initialized.
         private static Core.RetainedState<Registry> registry = new(new Registry(null));
-        private static readonly AccessTools.FieldRef<Hediff, float> severity = AccessTools.FieldRefAccess<Hediff, float>("severityInt");
         private static readonly FieldInfo hediffList = AccessTools.Field(typeof(HediffSet), "hediffs");
         private static readonly Dictionary<Type, FieldInfo[]> identityFields = new Dictionary<Type, FieldInfo[]>();
         [ThreadStatic] private static bool writing;
@@ -62,7 +60,7 @@ namespace LihuatLib.Mechanisms
             var identity = new Dictionary<FieldInfo, object>();
             foreach (FieldInfo field in IdentityFields(hediff.GetType())) identity.Add(field, field.GetValue(hediff));
             var entry = new Entry { Owner = owner, Hediff = hediff, Def = hediff.def, Part = hediff.Part,
-                Severity = Math.Max(.001f, severity(hediff)), Identity = identity, Until = until };
+                Severity = Math.Max(.001f, Core.HediffSeverityAccess.Read(hediff)), Identity = identity, Until = until };
             owner.Entries.Add(entry); entries.Add(hediff, entry);
             Reconcile(pawn, true);
         }
@@ -126,7 +124,7 @@ namespace LihuatLib.Mechanisms
             {
                 Entry entry = owner.Entries[i];
                 if (!owner.Set.hediffs.Contains(entry.Hediff)) Unpin(entry.Hediff);
-                else entry.Severity = Math.Max(.001f, severity(entry.Hediff));
+                else entry.Severity = Math.Max(.001f, Core.HediffSeverityAccess.Read(entry.Hediff));
             }
         }
 
@@ -152,8 +150,13 @@ namespace LihuatLib.Mechanisms
                 foreach (Entry entry in owner.Entries)
                 {
                     Hediff hediff = entry.Hediff;
-                    if (hediff.pawn != pawn || hediff.def != entry.Def || hediff.Part != entry.Part || severity(hediff) != entry.Severity)
-                    { hediff.pawn = pawn; hediff.def = entry.Def; hediff.Part = entry.Part; severity(hediff) = entry.Severity; changed = true; }
+                    if (hediff.pawn != pawn || hediff.def != entry.Def || hediff.Part != entry.Part
+                        || Core.HediffSeverityAccess.Read(hediff) != entry.Severity)
+                    {
+                        hediff.pawn = pawn; hediff.def = entry.Def; hediff.Part = entry.Part;
+                        Core.HediffSeverityAccess.Write(hediff, entry.Severity);
+                        changed = true;
+                    }
                     foreach (KeyValuePair<FieldInfo, object> field in entry.Identity)
                         if (!Equals(field.Key.GetValue(hediff), field.Value)) { field.Key.SetValue(hediff, field.Value); changed = true; }
                     if ((uint)entry.Slot >= (uint)list.Count || !ReferenceEquals(list[entry.Slot], hediff))

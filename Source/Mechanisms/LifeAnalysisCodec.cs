@@ -36,15 +36,15 @@ namespace LihuatLib.Mechanisms
         private const int MinimumFileBodyBytes = 96;
         private sealed record BodyProof(MethodInfo Method, byte[] Digest);
         private static readonly ConditionalWeakTable<LifeMethodSnapshot, BodyProof> bodyProofs = new();
-        private readonly LifeIlReader fileBodies = new();
+        private LifeIlReader fileBodies;
         private readonly Func<Guid, Module> module;
         private readonly Func<string, Assembly> assembly;
         private readonly LifeAnalysisSnapshots snapshots;
         private readonly LifeCodecCache sharedCache;
-        private readonly Dictionary<Type, int> writtenTypes = new();
-        private readonly List<Type> readTypes = new();
-        private readonly Dictionary<Module, int> writtenModules = new();
-        private readonly List<Module> readModules = new();
+        private Dictionary<Type, int> writtenTypes;
+        private List<Type> readTypes;
+        private Dictionary<Module, int> writtenModules;
+        private List<Module> readModules;
         private readonly Dictionary<Type, Dictionary<int, MemberInfo>> members;
         internal readonly HashSet<Module> Modules = new HashSet<Module>();
         private const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -110,51 +110,61 @@ namespace LihuatLib.Mechanisms
         {
             var result = new LifeAnalysisResult { Unreadable = reader.ReadInt32(), Limited = reader.ReadInt32(), Retirement = reader.ReadInt32(), Regeneration = reader.ReadInt32(),
                 FromCache = true };
-            result.Supplies = new RegenerationSupplySite[Count(reader, 1024)];
+            result.Supplies = ReadArray<RegenerationSupplySite>(reader, 1024);
             for (int i = 0; i < result.Supplies.Length; i++)
                 result.Supplies[i] = new RegenerationSupplySite { Caller = (MethodInfo)Member(reader), Factory = (MethodInfo)Member(reader),
                     Occurrence = reader.ReadInt32(), SourceIndex = reader.ReadInt32(), SourceLocal = reader.ReadBoolean() };
-            var inputs = new Dictionary<MethodInfo, LifeMethodSnapshot>();
             int count = Count(reader, 65536);
+            var inputs = new Dictionary<MethodInfo, LifeMethodSnapshot>(count);
             for (int i = 0; i < count; i++)
             {
                 MethodInfo method = (MethodInfo)Member(reader);
                 byte[] body = ReadBody(reader, method);
-                var locals = new Type[Count(reader, 65536)];
+                var locals = ReadArray<Type>(reader, 65536);
                 for (int n = 0; n < locals.Length; n++) locals[n] = Type(reader, method, n);
                 inputs.Add(method, snapshots?.ReuseOrCreate(method, body, locals) ?? new LifeMethodSnapshot(body, locals));
             }
-            result.Methods = new MethodInfo[Count(reader, 65536)];
+            result.Methods = ReadArray<MethodInfo>(reader, 65536);
             for (int i = 0; i < result.Methods.Length; i++) result.Methods[i] = (MethodInfo)Member(reader);
-            result.Dependencies = new LifeDependency[Count(reader, 262144)];
+            result.Dependencies = ReadArray<LifeDependency>(reader, 262144);
             for (int i = 0; i < result.Dependencies.Length; i++) result.Dependencies[i] = new LifeDependency(Fields(reader), Paths(reader));
-            var il = new LifeIlReader(method => inputs.TryGetValue(method, out LifeMethodSnapshot input) ? input.Body : null,
-                method => inputs.TryGetValue(method, out LifeMethodSnapshot input) ? input.Locals : System.Type.EmptyTypes,
-                method => inputs.TryGetValue(method, out LifeMethodSnapshot input) ? input.Code(method) : null);
-            result.Sites = new LifeExecutionSite[Count(reader, 8192)];
+            LifeIlReader il = null;
+            result.Sites = ReadArray<LifeExecutionSite>(reader, 8192);
             for (int i = 0; i < result.Sites.Length; i++)
             {
                 var site = new LifeExecutionSite { Method = (MethodInfo)Member(reader), Operation = Member(reader),
                     Occurrence = reader.ReadInt32(), ReceiverArgument = reader.ReadInt32(), ReceiverFields = Fields(reader),
                     Receivers = Paths(reader), Indexed = reader.ReadBoolean(), StateOwned = reader.ReadBoolean() };
-                site.OriginalCode = il.Read(site.Method) ?? throw new InvalidDataException();
+                site.OriginalCode = (il ??= SiteReader(inputs)).Read(site.Method) ?? throw new InvalidDataException();
                 result.Sites[i] = site;
             }
-            result.Deferred = new LifeDeferredSite[Count(reader, 8192)];
+            result.Deferred = ReadArray<LifeDeferredSite>(reader, 8192);
             for (int i = 0; i < result.Deferred.Length; i++)
             {
                 var site = new LifeDeferredSite { Method = (MethodInfo)Member(reader), Operation = Member(reader),
                     Occurrence = reader.ReadInt32(), DelegateArgument = reader.ReadInt32(),
                     Owner = new LifeValueSource { Index = reader.ReadInt32(), Local = reader.ReadBoolean(), Type = Type(reader), Fields = Fields(reader) } };
-                site.OriginalCode = il.Read(site.Method) ?? throw new InvalidDataException();
+                site.OriginalCode = (il ??= SiteReader(inputs)).Read(site.Method) ?? throw new InvalidDataException();
                 result.Deferred[i] = site;
             }
             result.Reconstruction = reader.ReadBoolean();
-            result.Availability = new KeyValuePair<MethodInfo, bool>[Count(reader, 8192)];
+            result.Availability = ReadArray<KeyValuePair<MethodInfo, bool>>(reader, 8192);
             for (int i = 0; i < result.Availability.Length; i++)
                 result.Availability[i] = new KeyValuePair<MethodInfo, bool>((MethodInfo)Member(reader), reader.ReadBoolean());
             return new LifeAnalysisArtifact(result, inputs);
         }
+
+        private static LifeIlReader SiteReader(Dictionary<MethodInfo, LifeMethodSnapshot> inputs) =>
+            new LifeIlReader(method => inputs.TryGetValue(method, out var input) ? input.Body : null,
+                method => inputs.TryGetValue(method, out var input) ? input.Locals : System.Type.EmptyTypes,
+                method => inputs.TryGetValue(method, out var input) ? input.Code(method) : null);
+
+        private static T[] ReadArray<T>(BinaryReader reader, int maximum)
+        {
+            int length = Count(reader, maximum);
+            return length == 0 ? Array.Empty<T>() : new T[length];
+        }
+
         private void WriteBody(BinaryWriter writer, MethodInfo method, LifeMethodSnapshot snapshot)
         {
             byte[] body = snapshot.Body;
@@ -177,6 +187,7 @@ namespace LihuatLib.Mechanisms
         {
             if (sharedCache != null && sharedCache.FileBodies.TryGetValue(method, out LifeCodecCache.FileBodyEntry cached))
                 return cached;
+            fileBodies ??= new LifeIlReader();
             byte[] original = fileBodies.ReadFileBody(method);
             byte[] digest = original != null ? SHA256.HashData(original) : null;
             var entry = new LifeCodecCache.FileBodyEntry(original, digest);
@@ -231,6 +242,7 @@ namespace LihuatLib.Mechanisms
         private void Type(BinaryWriter writer, Type type)
         {
             if (type == null) throw new InvalidDataException();
+            writtenTypes ??= new();
             if (writtenTypes.TryGetValue(type, out int index))
             {
                 writer.Write((byte)0);
@@ -291,7 +303,7 @@ namespace LihuatLib.Mechanisms
             if (kind == 2)
             {
                 Type definition = Type(reader);
-                var arguments = new Type[Count(reader, 32)];
+                var arguments = ReadArray<Type>(reader, 32);
                 for (int i = 0; i < arguments.Length; i++) arguments[i] = Type(reader);
                 return definition.MakeGenericType(arguments);
             }
@@ -306,6 +318,7 @@ namespace LihuatLib.Mechanisms
             }
             if (kind != 0) throw new InvalidDataException();
             int index = reader.Read7BitEncodedInt();
+            readTypes ??= new();
             if ((uint)index > (uint)readTypes.Count) throw new InvalidDataException();
             if (index < readTypes.Count) return readTypes[index];
             string typeName = reader.ReadString();
@@ -327,6 +340,7 @@ namespace LihuatLib.Mechanisms
         }
         private void WriteModule(BinaryWriter writer, Module value)
         {
+            writtenModules ??= new();
             if (writtenModules.TryGetValue(value, out int index))
             {
                 writer.Write7BitEncodedInt(index);
@@ -342,6 +356,7 @@ namespace LihuatLib.Mechanisms
         private Module ReadModule(BinaryReader reader)
         {
             int index = reader.Read7BitEncodedInt();
+            readModules ??= new();
             if ((uint)index > (uint)readModules.Count) throw new InvalidDataException();
             if (index < readModules.Count) return readModules[index];
             Span<byte> id = stackalloc byte[16];
@@ -401,7 +416,7 @@ namespace LihuatLib.Mechanisms
         { writer.Write(fields.Length); foreach (FieldInfo field in fields) Member(writer, field); }
         private FieldInfo[] Fields(BinaryReader reader)
         {
-            var fields = new FieldInfo[Count(reader, 64)];
+            var fields = ReadArray<FieldInfo>(reader, 64);
             for (int i = 0; i < fields.Length; i++) fields[i] = (FieldInfo)Member(reader);
             return fields;
         }
@@ -409,7 +424,7 @@ namespace LihuatLib.Mechanisms
         { writer.Write(paths.Length); foreach (LifeObjectPath path in paths) Path(writer, path); }
         private LifeObjectPath[] Paths(BinaryReader reader)
         {
-            var paths = new LifeObjectPath[Count(reader, 4096)];
+            var paths = ReadArray<LifeObjectPath>(reader, 4096);
             for (int i = 0; i < paths.Length; i++) paths[i] = Path(reader, 0);
             return paths;
         }

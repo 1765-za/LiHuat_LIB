@@ -18,7 +18,11 @@ namespace LihuatLib.Mechanisms
 
         internal static void Remove(Thing thing)
         {
-            if (thing is Pawn pawn && pawn.pather != null) stopPath(pawn.pather);
+            if (thing is Pawn pawn)
+            {
+                if (pawn.pather != null) stopPath(pawn.pather);
+                pawn.ClearAllReservations(releaseDestinationsOnlyIfObsolete: false);
+            }
             int index = mapIndex(thing);
             if (index >= 0 && index < Find.Maps.Count) despawn(thing, DestroyMode.Vanish);
         }

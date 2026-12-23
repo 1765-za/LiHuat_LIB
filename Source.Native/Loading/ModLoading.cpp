@@ -53,8 +53,10 @@ static void CaptureManaged()
         String^ folder = Path::GetDirectoryName(Assembly::GetExecutingAssembly()->Location);
         Assembly^ library = Assembly::LoadFrom(Path::Combine(folder, "lihuat_lib.dll"));
         Type^ capture = library->GetType("LihuatLib.Loading.ModLoadingCapture", true);
-        MethodInfo^ create = capture->GetMethod("Create", BindingFlags::Static | BindingFlags::NonPublic);
-        LihuatLoading::CaptureResult::value = create->Invoke(nullptr, nullptr);
+        MethodInfo^ entry = capture->GetMethod("StartEarly", BindingFlags::Static | BindingFlags::NonPublic);
+        if (entry == nullptr)
+            entry = capture->GetMethod("Create", BindingFlags::Static | BindingFlags::NonPublic);
+        LihuatLoading::CaptureResult::value = entry->Invoke(nullptr, nullptr);
     }
     catch (Exception^ error) { LihuatLoading::CaptureResult::failure = error; }
 }

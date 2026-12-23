@@ -35,7 +35,7 @@ namespace LihuatLib.Presentation
         public WeaponRingBatch()
         {
             material = new Material(WeaponRingAssets.Shader) { name = "LihuatWeaponRing", enableInstancing = true,
-                mainTexture = WeaponRingAssets.Mask, hideFlags = HideFlags.HideAndDontSave };
+                mainTexture = WeaponRingAssets.Mask };
             BeginFrame();
         }
         public void BeginFrame()

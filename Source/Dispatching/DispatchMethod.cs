@@ -17,10 +17,34 @@ namespace LihuatLib.Dispatching
 
     internal sealed class DispatchHandler
     {
-        internal MethodInfo Method;
-        internal DispatchPhase Phase;
-        internal int Priority, Order;
+        private ParameterInfo[] parameters;
+        internal MethodInfo Method { get; init; }
+        internal DispatchPhase Phase { get; init; }
+        internal int Priority { get; init; }
+        internal int Order { get; init; }
         internal Type StateOwner => Method.DeclaringType;
-        internal string Identity => Method.Module.ModuleVersionId + ":" + Method.MetadataToken + ":" + Phase;
+        internal ReadOnlySpan<ParameterInfo> Parameters => parameters ??= Method.GetParameters();
+
+        internal bool SameIdentity(DispatchHandler other) => Phase == other.Phase
+            && Method.MetadataToken == other.Method.MetadataToken && Method.Module.ModuleVersionId == other.Method.Module.ModuleVersionId;
+
+        internal bool UsesArray
+        {
+            get
+            {
+                foreach (var parameter in Parameters) if (parameter.Name == "__args") return true;
+                return false;
+            }
+        }
+
+        internal bool AffectsOriginal
+        {
+            get
+            {
+                if (Method.ReturnType != typeof(void)) return true;
+                foreach (var parameter in Parameters) if (parameter.ParameterType.IsByRef) return true;
+                return false;
+            }
+        }
     }
 }

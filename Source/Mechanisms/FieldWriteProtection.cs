@@ -27,7 +27,9 @@ namespace LihuatLib.Mechanisms
             if (installed || !LihuatLib.Configuration.HighMechanismPolicy.NativeProtection) return;
             Type field = typeof(FieldInfo).Assembly.GetType("System.Reflection.RtFieldInfo", true);
             MethodInfo gate = typeof(FieldWriteProtection).GetMethod(nameof(Allows), BindingFlags.NonPublic | BindingFlags.Static);
-            NativeIlGuards.Guard(field.GetMethod("SetValue", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly), gate, 0, 1, 2);
+            MethodInfo setValue = field.GetMethod("SetValue", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            PatchIntegrity.RegisterProtectedHub(setValue);
+            NativeIlGuards.Guard(setValue, gate, 0, 1, 2);
             installed = true;
         }
 
@@ -71,7 +73,11 @@ namespace LihuatLib.Mechanisms
             if (GeneratedIntegrity.Owns(field))
             {
                 if (protectInfrastructureFields
-                    || field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false)) return false;
+                    || field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false))
+                {
+                    ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.FieldWriteTamper, field);
+                    return false;
+                }
             }
             for (int i = 0; i < handlers.Count; i++) if (!handlers[i](field, target, value)) return false;
             return true;

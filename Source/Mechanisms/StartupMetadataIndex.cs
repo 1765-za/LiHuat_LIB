@@ -2,101 +2,83 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 
 namespace LihuatLib.Mechanisms
 {
     internal static class StartupMetadataIndex
     {
-        private sealed class AssemblyEntry
+        private abstract class Entry
         {
-            internal readonly Type[] Types;
-            internal readonly bool TypesUnavailable;
-            internal readonly ConcurrentDictionary<Type, MethodEntry> DeclaredMethods = new();
-            internal AssemblyEntry(Type[] types, bool typesUnavailable)
-            { Types = types; TypesUnavailable = typesUnavailable; }
+            // A dependency can load while reflection is still resolving the signature.
+            private readonly long version = Volatile.Read(ref loadVersion);
+            internal bool Unavailable { get; private set; }
+            internal bool Stale => Unavailable && version != Volatile.Read(ref loadVersion);
+            protected void Missing() => Unavailable = true;
         }
 
-        private sealed class MethodEntry
+        private sealed class AssemblyEntry : Entry
+        {
+            internal readonly Type[] Types;
+            internal readonly ConcurrentDictionary<Type, MethodEntry> DeclaredMethods = new();
+            internal AssemblyEntry(Assembly assembly) => Types = LifeDiscoveryMetadata.Types(assembly, Missing);
+        }
+
+        private sealed class MethodEntry : Entry
         {
             internal readonly MethodInfo[] Methods;
-            internal readonly bool Unavailable;
-            internal MethodEntry(MethodInfo[] methods, bool unavailable)
-            { Methods = methods; Unavailable = unavailable; }
+            internal MethodEntry(Type type) => Methods = LifeDiscoveryMetadata.ResolvedMethods(type, DeclaredFlags, Missing);
         }
 
         internal const BindingFlags DeclaredFlags = BindingFlags.Public | BindingFlags.NonPublic
             | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
-        private static readonly ConcurrentDictionary<Assembly, AssemblyEntry> cache = new();
-        private static volatile bool active = true;
+        private static ConcurrentDictionary<Assembly, AssemblyEntry> cache = new();
+        private static long loadVersion;
 
-        static StartupMetadataIndex()
+        static StartupMetadataIndex() => AppDomain.CurrentDomain.AssemblyLoad += Loaded;
+        private static void Loaded(object sender, AssemblyLoadEventArgs args) => Interlocked.Increment(ref loadVersion);
+
+        private static TEntry Read<TKey, TEntry>(ConcurrentDictionary<TKey, TEntry> entries, TKey key,
+            Func<TKey, TEntry> create) where TEntry : Entry
         {
-            AppDomain.CurrentDomain.AssemblyLoad += (_, __) => InvalidateIncomplete();
+            if (entries.TryGetValue(key, out TEntry entry))
+            {
+                if (!entry.Stale) return entry;
+                // Remove only the incomplete result we read. A concurrent retry may have succeeded.
+                entries.TryRemove(new KeyValuePair<TKey, TEntry>(key, entry));
+            }
+            return entries.GetOrAdd(key, create);
+        }
+
+        private static AssemblyEntry Lookup(Assembly assembly)
+        {
+            var index = Volatile.Read(ref cache);
+            return index == null || assembly.IsDynamic ? null : Read(index, assembly, static a => new AssemblyEntry(a));
         }
 
         internal static Type[] Types(Assembly assembly, Action unavailable = null)
         {
             if (assembly == null) return Type.EmptyTypes;
-            if (!active || assembly.IsDynamic) return LifeDiscoveryMetadata.Types(assembly, unavailable);
-            AssemblyEntry entry = cache.GetOrAdd(assembly, static asm =>
-            {
-                bool failed = false;
-                Type[] types = LifeDiscoveryMetadata.Types(asm, () => failed = true);
-                return new AssemblyEntry(types, failed);
-            });
-            if (entry.TypesUnavailable) unavailable?.Invoke();
+            AssemblyEntry entry = Lookup(assembly);
+            if (entry == null) return LifeDiscoveryMetadata.Types(assembly, unavailable);
+            if (entry.Unavailable) unavailable?.Invoke();
             return entry.Types;
         }
 
-        internal static IReadOnlyList<MethodInfo> DeclaredMethods(Type type, Action unavailable = null)
+        internal static MethodInfo[] DeclaredMethods(Type type, Action unavailable = null)
         {
             if (type == null) return Array.Empty<MethodInfo>();
-            Assembly assembly = type.Assembly;
-            if (!active || assembly.IsDynamic)
-            {
-                var list = new List<MethodInfo>();
-                foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(type, DeclaredFlags, unavailable))
-                    list.Add(method);
-                return list;
-            }
-            AssemblyEntry asmEntry = cache.GetOrAdd(assembly, static asm =>
-            {
-                bool failed = false;
-                Type[] types = LifeDiscoveryMetadata.Types(asm, () => failed = true);
-                return new AssemblyEntry(types, failed);
-            });
-            MethodEntry entry = asmEntry.DeclaredMethods.GetOrAdd(type, static t =>
-            {
-                bool failed = false;
-                var list = new List<MethodInfo>();
-                foreach (MethodInfo method in LifeDiscoveryMetadata.Methods(t, DeclaredFlags, () => failed = true))
-                    list.Add(method);
-                return new MethodEntry(list.Count == 0 ? Array.Empty<MethodInfo>() : list.ToArray(), failed);
-            });
+            AssemblyEntry owner = Lookup(type.Assembly);
+            if (owner == null) return LifeDiscoveryMetadata.ResolvedMethods(type, DeclaredFlags, unavailable);
+            MethodEntry entry = Read(owner.DeclaredMethods, type, static t => new MethodEntry(t));
             if (entry.Unavailable) unavailable?.Invoke();
             return entry.Methods;
         }
 
-        private static void InvalidateIncomplete()
-        {
-            if (!active || cache.IsEmpty) return;
-            foreach (var pair in cache)
-            {
-                if (pair.Value.TypesUnavailable)
-                {
-                    cache.TryRemove(pair.Key, out _);
-                    continue;
-                }
-                foreach (var methodPair in pair.Value.DeclaredMethods)
-                    if (methodPair.Value.Unavailable) pair.Value.DeclaredMethods.TryRemove(methodPair.Key, out _);
-            }
-        }
-
         internal static void Clear()
         {
-            active = false;
-            cache.Clear();
+            if (Interlocked.Exchange(ref cache, null) != null) AppDomain.CurrentDomain.AssemblyLoad -= Loaded;
         }
     }
 }

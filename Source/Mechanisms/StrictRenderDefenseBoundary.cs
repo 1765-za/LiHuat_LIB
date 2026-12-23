@@ -31,7 +31,6 @@ namespace LihuatLib.Mechanisms
                 AccessTools.DeclaredMethod(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings)),
                 AccessTools.DeclaredMethod(typeof(DynamicDrawManager), "DrawSilhouettes"),
                 AccessTools.DeclaredMethod(typeof(MapInterface), nameof(MapInterface.MapInterfaceUpdate)),
-                AccessTools.DeclaredMethod(typeof(OverlayDrawer), nameof(OverlayDrawer.DrawAllOverlays)),
                 AccessTools.DeclaredMethod(typeof(TemporaryThingDrawer), nameof(TemporaryThingDrawer.Draw)),
                 AccessTools.DeclaredMethod(typeof(DesignationManager), nameof(DesignationManager.DrawDesignations)),
                 AccessTools.DeclaredMethod(typeof(MapEdgeClipDrawer), nameof(MapEdgeClipDrawer.DrawClippers)),
@@ -63,6 +62,13 @@ namespace LihuatLib.Mechanisms
             };
             for (int i = 0; i < vanillaRenderMethods.Length; i++)
                 guards += TryUseOriginal(vanillaRenderMethods[i], alwaysStrict);
+
+            // Keep the library's handle retirement in the strict body without importing external render patches.
+            MethodInfo overlays = AccessTools.DeclaredMethod(typeof(OverlayDrawer), nameof(OverlayDrawer.DrawAllOverlays));
+            DynamicMethod draw = NativeDispatcher.Source(overlays);
+            NativeIlGuards.RegisterLayer(overlays, typeof(StrictRenderDefenseBoundary).FullName + ".Overlays",
+                NativeIlGuards.BodyOrder, body => IlBoundaryEmitter.Conditional(overlays, body, draw, alwaysStrict, Array.Empty<int>()));
+            guards++;
 
             // 2. Track vanilla 3D render pipeline scopes so legitimate vanilla draws pass in O(1) with zero stack walks.
             MethodInfo[] vanillaPipelineEntries =

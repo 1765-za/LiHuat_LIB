@@ -30,8 +30,9 @@ namespace LihuatLib.Mechanisms
 
         internal LifeCachePackage Package(LifeAnalysisKey key)
         {
-            LifeCacheOwner owner = owners.GetOrAdd(key.Root.Module, module => LifeCacheOwner.FromAssembly(module.Assembly));
-            return packages.GetOrAdd(owner.FileName, _ => new LifeCachePackage(directory, owner, context));
+            LifeCacheOwner owner = owners.GetOrAdd(key.Root.Module, static module => LifeCacheOwner.FromAssembly(module.Assembly));
+            return packages.GetOrAdd(owner.FileName, static (_, state) =>
+                new LifeCachePackage(state.Storage.directory, state.Owner, state.Storage.context), (Storage: this, Owner: owner));
         }
 
         internal Task MaintainAsync() => Task.Run(Maintain);

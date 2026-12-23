@@ -19,6 +19,21 @@ namespace LihuatLib.Patches
         }
     }
     [DispatchTarget]
+    [DispatchOrder(509)]
+    internal static class ProtectedPossessionsPatch
+    {
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.DeclaredMethod(typeof(Pawn_EquipmentTracker), nameof(Pawn_EquipmentTracker.DestroyAllEquipment));
+            yield return AccessTools.DeclaredMethod(typeof(Pawn_ApparelTracker), nameof(Pawn_ApparelTracker.DestroyAll));
+            yield return AccessTools.DeclaredMethod(typeof(Pawn_InventoryTracker), nameof(Pawn_InventoryTracker.DestroyAll));
+        }
+
+        // ClearAndDestroyContents removes each item even if its Destroy call is rejected.
+        static bool Prefix(Pawn ___pawn) => !StarBlood.PawnContinuity.Protects(___pawn);
+    }
+
+    [DispatchTarget]
     [DispatchOrder(510)]
     internal static class RuntimeComponentRemovalPatch
     {

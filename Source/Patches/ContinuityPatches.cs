@@ -30,6 +30,50 @@ namespace LihuatLib.Patches
         }
     }
 
+    [DispatchTarget]
+    [DispatchOrder(186)]
+    internal static class LivingFreeColonistsPatch
+    {
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            var finder = typeof(RimWorld.PawnsFinder);
+            yield return AccessTools.PropertyGetter(finder, nameof(RimWorld.PawnsFinder.AllMapsCaravansAndTravellingTransporters_Alive_FreeColonists));
+            yield return AccessTools.PropertyGetter(finder, nameof(RimWorld.PawnsFinder.AllMapsCaravansAndTravellingTransporters_AliveSpawned_FreeColonists));
+            yield return AccessTools.PropertyGetter(finder, nameof(RimWorld.PawnsFinder.AllMapsCaravansAndTravellingTransporters_AliveSpawned_FreeColonists_NoSuspended));
+        }
+
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            MethodInfo free = AccessTools.PropertyGetter(typeof(Pawn), nameof(Pawn.IsFreeColonist));
+            MethodInfo living = AccessTools.DeclaredMethod(typeof(LivingFreeColonistsPatch), nameof(IsLivingFreeColonist));
+            foreach (CodeInstruction instruction in instructions)
+                yield return instruction.Calls(free)
+                    ? new CodeInstruction(instruction) { opcode = OpCodes.Call, operand = living }
+                    : instruction;
+        }
+
+        // The upstream list can alias MapPawns.pawnsSpawned while a dead pawn is still registered.
+        private static bool IsLivingFreeColonist(Pawn pawn) =>
+            pawn?.health != null && pawn.def != null && !PawnLife.Dead(pawn) && pawn.IsFreeColonist;
+    }
+
+    [DispatchTarget]
+    [DispatchOrder(187)]
+    internal static class StalePawnHolderPatch
+    {
+        static MethodBase TargetMethod() => AccessTools.DeclaredMethod(typeof(ThingOwner<>),
+            nameof(ThingOwner.Remove), new[] { typeof(Thing) });
+
+        static void Postfix(ThingOwner __instance, Thing __0, bool __result)
+        {
+            if (__result || __instance is not ThingOwner<Pawn> || __0 is not Pawn pawn
+                || ReferenceEquals(pawn.holdingOwner, __instance)) return;
+
+            // Remove checks the backlink, not the list. Retire only stale references, never detach a new owner.
+            Mechanisms.ThingOwnerStorage.Process(__instance, pawn, true);
+        }
+    }
+
     [DispatchTarget(typeof(Corpse), nameof(Corpse.ExposeData))]
     [DispatchOrder(185)]
     internal static class CorpseSaveOwnershipPatch

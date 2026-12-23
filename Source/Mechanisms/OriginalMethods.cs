@@ -121,6 +121,10 @@ namespace LihuatLib.Mechanisms
                     if (graph == 1 && original.DeclaringType == typeof(Pawn) && original.Name == nameof(Pawn.DeSpawn)
                         && called.DeclaringType == typeof(MapPawns) && called.Name == nameof(MapPawns.DeRegisterPawn))
                         return AccessTools.Method(typeof(LifecycleComponentRelease), nameof(LifecycleComponentRelease.Deregister));
+                    if (graph == 1 && original.DeclaringType == typeof(Verse.AI.AttackTargetsCache)
+                        && original.Name == nameof(Verse.AI.AttackTargetsCache.Notify_ThingDespawned)
+                        && called.DeclaringType == original.DeclaringType && called.Name == "DeregisterTarget")
+                        return AccessTools.Method(typeof(MapTargetRegistration), nameof(MapTargetRegistration.DeregisterOnDeath));
                     bool targetRegistration = (graph == 1 || graph == 3 || graph == 4) && called.DeclaringType == typeof(Verse.AI.AttackTargetsCache)
                         && (called.Name == "Notify_ThingSpawned" || called.Name == "Notify_ThingDespawned" || called.Name == "RegisterTarget" || called.Name == "DeregisterTarget");
                     bool selected = OriginalGraphSelection.PrivateHelper(original, called)

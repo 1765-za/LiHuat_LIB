@@ -192,6 +192,7 @@ namespace LihuatLib.Mechanisms
 
         private LifeAnalysisArtifact Analyze(LifeAnalysisKey key, LifeAnalysisSnapshots snapshots)
         {
+            using var internalRead = ScannerSuppressionRegistry.EnterInternalRead();
             var work = new LifeAnalysisWork(key, 0, false, snapshots);
             while (!ShouldStop())
             {

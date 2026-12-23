@@ -147,7 +147,7 @@ namespace LihuatLib.StarBlood
         internal int DrainReady()
         {
             if (pendingSet.Count == 0) return 0;
-            if (LifeAnalysisPreparation.Ready)
+            if (LifeAnalysisPreparation.AnalysisFinished)
             {
                 int before = Analyzed;
                 DrainRuntime();

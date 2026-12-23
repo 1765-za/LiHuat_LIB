@@ -18,6 +18,20 @@ namespace LihuatLib.Mechanisms
         private static readonly MethodInfo factory = AccessTools.Method(typeof(PawnGenerator), nameof(PawnGenerator.GeneratePawn),
             new[] { typeof(PawnKindDef), typeof(Faction), typeof(PlanetTile?) });
         private static readonly MethodInfo generate = AccessTools.Method(typeof(RegenerationFactoryGuard), nameof(Generate));
+        private static readonly List<string> installFailures = new();
+        internal static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
+
+        private static void RecordInstallFailure(MethodInfo method, Exception error)
+        {
+            InstallFailureCount++;
+            string reason = (error?.GetType().Name ?? "Error") + ": " + (error?.Message ?? "");
+            string detail = "RegenerationFactoryGuard: " + (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?")
+                + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            LibraryPreparation.RecordInstallFailure("RegenerationFactoryGuard", method, reason);
+            Log.Warning("[LihuatLib.Regeneration] Replacement generation was not guarded for " + method + ": " + (error?.Message ?? error?.GetType().Name));
+        }
 
         internal static void Discover()
         {
@@ -29,17 +43,36 @@ namespace LihuatLib.Mechanisms
             {
                 if (!LifeResourceEvidence.IsCustom(method.DeclaringType) || method.ContainsGenericParameters
                     || method.DeclaringType.IsValueType || PatchProvenance.IsReplacement(method)) continue;
+                bool proven;
                 try
                 {
                     List<CodeInstruction> code = reader.Read(method);
                     if (!RegenerationFactorySites.Find(code, factory).Any()) continue;
                     RegenerationEvidence evidence = new RegenerationAnalysis(reader).Inspect(method);
-                    if (!RegenerationAnalysis.Proven(evidence, false)) continue;
-                    NativeDispatcher.Register(method, transpiler: transform);
+                    proven = RegenerationAnalysis.Proven(evidence, false);
+                }
+                catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error))
+                {
+                    LifeDiscoveryMetadata.Report(method, error);
+                    continue;
                 }
                 catch (Exception error)
                 {
-                    Log.Warning("[LihuatLib.Regeneration] Replacement generation was not guarded for " + method + ": " + error.Message);
+                    RecordInstallFailure(method, error);
+                    continue;
+                }
+                if (!proven) continue;
+                try
+                {
+                    Action recovered = LibraryPreparation.BeginInstallRetry(nameof(RegenerationFactoryGuard), method);
+                    NativeDispatcher.Register(method, transpiler: transform);
+                    if (NativeIlGuards.InInstallScope)
+                        NativeIlGuards.OnDeferredFailure(method, error => RecordInstallFailure(method, error));
+                    NativeIlGuards.OnScopeCommitted(recovered);
+                }
+                catch (Exception error)
+                {
+                    RecordInstallFailure(method, error);
                 }
             }
         }

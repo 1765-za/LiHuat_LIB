@@ -13,6 +13,8 @@ namespace LihuatLib.Mechanisms
                 ExecutableWriteProtection.Install();
                 FieldWriteProtection.Prepare();
                 DynamicWriteBoundary.Install();
+                ScannerSuppressionBoundary.Install();
+                StartupLifecycleBoundary.Install();
                 scope.Commit();
             }
             RuntimeBodyBoundary.MarkCommitted();

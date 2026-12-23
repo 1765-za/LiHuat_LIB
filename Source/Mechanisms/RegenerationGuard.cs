@@ -15,7 +15,7 @@ namespace LihuatLib.Mechanisms
             internal RegenerationSource Source;
             internal MapSpawnSource Factory;
             internal RegenerationKind Kind;
-            internal bool Active, TrackSource, CheckMap, CreatesPawn;
+            internal bool Active, TrackSource, CheckMap, CreatesPawn, InPlaceRecovery;
         }
         private static readonly HashSet<Assembly> examined = new HashSet<Assembly>();
         private static readonly Queue<Entry> unrequested = new Queue<Entry>();
@@ -25,14 +25,29 @@ namespace LihuatLib.Mechanisms
         private static readonly Dictionary<MethodInfo, Entry> candidates = new Dictionary<MethodInfo, Entry>();
         private static readonly Dictionary<MethodInfo, int> installed = new Dictionary<MethodInfo, int>();
         private static readonly List<Entry> entries = new List<Entry>();
+        private static readonly List<string> installFailures = new();
         private static int lastPublication = -1;
         private static bool pendingChanged;
         public static int Installed => installed.Count;
         public static int Pending => queued.Count;
         public static int Rejected { get; private set; }
+        public static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
         public static int Unreadable { get; private set; }
         public static long AmbiguousSources { get; private set; }
         public static long DeniedFactories { get; private set; }
+
+        private static void RecordInstallFailure(MethodInfo method, Exception error)
+        {
+            Rejected++;
+            InstallFailureCount++;
+            string reason = (error?.GetType().Name ?? "Error") + ": " + (error?.Message ?? "");
+            string detail = "RegenerationGuard: " + (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?")
+                + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            LibraryPreparation.RecordInstallFailure("RegenerationGuard", method, reason);
+            Log.Warning("[LihuatLib.Regeneration] Admission was not installed for " + method + ": " + (error?.GetType().Name ?? "Error"));
+        }
         internal static bool Active(MethodInfo method) => candidates.TryGetValue(method, out Entry entry) && entry.Active;
         internal static void Discover()
         {
@@ -179,7 +194,8 @@ namespace LihuatLib.Mechanisms
             entry.CreatesPawn = ((RegenerationEvidence)result.Regeneration & RegenerationEvidence.Generation) != 0;
             entry.CheckMap = checkMap;
             entry.TrackSource = trackSource;
-            entry.Active = entry.CheckMap || entry.TrackSource;
+            entry.InPlaceRecovery = entry.Source != null && ((RegenerationEvidence)result.Regeneration & RegenerationEvidence.InPlaceRecovery) != 0;
+            entry.Active = entry.CheckMap || entry.TrackSource || entry.InPlaceRecovery;
             if (entry.TrackSource && entry.Source.Snapshot)
             {
                 if (!entry.Source.RecordedIdentity && !entry.Source.ControllerSlot) RegenerationSupplyGuard.Register(entry.Method, result.Supplies);
@@ -188,6 +204,7 @@ namespace LihuatLib.Mechanisms
             if (!entry.Active || installed.ContainsKey(entry.Method)) return;
             try
             {
+                Action recovered = LibraryPreparation.BeginInstallRetry(nameof(RegenerationGuard), entry.Method);
                 int id = entries.Count; entries.Add(entry);
                 NativeIlGuards.RegisterTransform(entry.Method, "lihuat.lib.regeneration", 1500,
                     body => RegenerationEmitter.Wrap(entry.Method, body, id, entry.Source?.Argument ?? -1, entry.Factory?.Argument ?? -1));
@@ -198,12 +215,12 @@ namespace LihuatLib.Mechanisms
                     {
                         entry.Active = false;
                         installed.Remove(entry.Method);
-                        Rejected++;
-                        Log.Warning("[LihuatLib.Regeneration] Admission was not installed for " + entry.Method + ": " + e.GetType().Name);
+                        RecordInstallFailure(entry.Method, e);
                     });
                 }
+                NativeIlGuards.OnScopeCommitted(recovered);
             }
-            catch (Exception e) { entry.Active = false; Rejected++; Log.Warning("[LihuatLib.Regeneration] Admission was not installed for " + entry.Method + ": " + e.GetType().Name); }
+            catch (Exception e) { entry.Active = false; RecordInstallFailure(entry.Method, e); }
         }
         internal static void QueueRefresh(MethodInfo root)
         {
@@ -238,6 +255,8 @@ namespace LihuatLib.Mechanisms
                 DeniedFactories++;
                 return false;
             }
+            if (entry.InPlaceRecovery && value is Pawn pawn && PawnLife.Dead(pawn)
+                && LihuatGame.Current.Lifecycle.DeniesDirectRegistration(pawn)) return false;
             if (!entry.TrackSource) return true;
             Pawn source = entry.Source.Resolve(value);
             if (entry.Source.Snapshot)

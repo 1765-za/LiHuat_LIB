@@ -47,6 +47,7 @@ namespace LihuatLib.Mechanisms
             lock (sync)
             {
                 if (accessors.TryGetValue((field, address), out DynamicMethod existing)) return existing;
+                using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
                 int slot = fieldCount;
                 Type receiverType = field.DeclaringType.IsValueType ? field.DeclaringType.MakeByRefType() : field.DeclaringType;
                 Type[] receiver = field.IsStatic ? Type.EmptyTypes : new[] { receiverType };

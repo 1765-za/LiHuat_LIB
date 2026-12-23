@@ -24,8 +24,18 @@ namespace LihuatLib
             Loading.LoadingDiagnostics.Open(LoadedModManager.RunningModsListForReading, Mechanics.MilitaryMode);
             if (Mechanics.MilitaryMode) Mechanics.Apply(GameplayMechanic.All);
             HighMechanismPolicy.Initialize(Mechanics.DisabledHighMechanisms);
+            Core.ConsumerAssemblyRegistration.Initialize(LoadedModManager.RunningModsListForReading);
             Mechanisms.NativeEntryBackend.Initialize();
-            Mechanisms.PatchIntegrity.Install();
+            if (HighMechanismPolicy.NativeProtection)
+            {
+                Mechanisms.StartupHubReclaim.ReclaimCriticalHubs();
+                Mechanisms.RuntimeProtectionBootstrap.Install();
+                Mechanisms.StartupHubReclaim.PinProtectedHubs();
+            }
+            else
+            {
+                Mechanisms.PatchIntegrity.Install();
+            }
             Patches.AnalysisLoadingPatch.Install();
         }
         internal static void ConfigureStartup(MechanismSettings settings)

@@ -23,7 +23,7 @@ namespace LihuatLib.Mechanisms
             lock (entries)
             {
                 if (!entries.TryGetValue(method, out var node)) return null;
-                recent.Remove(node); recent.AddLast(node); Hits++;
+                Touch(node);
                 return node.Value.Snapshot;
             }
         }
@@ -34,7 +34,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (entries.TryGetValue(method, out var node) && node.Value.Snapshot.Matches(body, locals))
                 {
-                    recent.Remove(node); recent.AddLast(node); Hits++;
+                    Touch(node);
                     return node.Value.Snapshot;
                 }
             }
@@ -49,7 +49,7 @@ namespace LihuatLib.Mechanisms
                 {
                     if (node.Value.Snapshot.Matches(body, locals))
                     {
-                        recent.Remove(node); recent.AddLast(node); Hits++;
+                        Touch(node);
                         return node.Value.Snapshot;
                     }
                     Remove(node);
@@ -74,6 +74,13 @@ namespace LihuatLib.Mechanisms
         }
         // Include decoded instructions and their labels in the retention allowance.
         private static long Size(LifeMethodSnapshot value) => 256L + (value.Body?.LongLength ?? 0) * 128 + value.Locals.LongLength * 16;
+        private void Touch(LinkedListNode<(MethodInfo Method, LifeMethodSnapshot Snapshot)> node)
+        {
+            Hits++;
+            if (node == recent.Last) return;
+            recent.Remove(node);
+            recent.AddLast(node);
+        }
         private void Remove(LinkedListNode<(MethodInfo Method, LifeMethodSnapshot Snapshot)> node)
         { entries.Remove(node.Value.Method); recent.Remove(node); bytes -= Size(node.Value.Snapshot); }
     }

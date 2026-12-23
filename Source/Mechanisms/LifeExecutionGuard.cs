@@ -24,11 +24,25 @@ namespace LihuatLib.Mechanisms
         private static readonly Dictionary<MethodBase, List<LifeExecutionSite>> byMethod = new Dictionary<MethodBase, List<LifeExecutionSite>>();
         private static readonly HashSet<MethodBase> patched = new HashSet<MethodBase>();
         private static readonly HashSet<MethodBase> deferredRefresh = new HashSet<MethodBase>();
+        private static readonly List<string> installFailures = new();
         private static bool startupBatchActive;
         private static readonly MethodInfo gate = AccessTools.Method(typeof(LifeExecutionGuard), nameof(Block));
         private static readonly AccessTools.FieldRef<Pawn_HealthTracker, Pawn> healthPawn = AccessTools.FieldRefAccess<Pawn_HealthTracker, Pawn>("pawn");
         public static int InstalledSites => sites.Count(s => s.Installed);
         public static int RejectedMethods { get; private set; }
+        public static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
+
+        private static void RecordInstallFailure(MethodBase method, string reason)
+        {
+            RejectedMethods++;
+            InstallFailureCount++;
+            string name = (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?");
+            string detail = "LifeExecutionGuard: " + name + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            LibraryPreparation.RecordInstallFailure("LifeExecutionGuard", method, reason);
+            Log.Warning("[LihuatLib.StarBlood] Counter guard unavailable for " + name + ": " + reason);
+        }
 
         internal static void Invalidate(MethodInfo method)
         {
@@ -125,6 +139,7 @@ namespace LihuatLib.Mechanisms
                     MethodBase method = methods[i];
                     try
                     {
+                        Action recovered = LibraryPreparation.BeginInstallRetry(nameof(LifeExecutionGuard), method);
                         bool wasPatched = patched.Contains(method);
                         if (wasPatched) NativeDispatcher.Refresh(method);
                         else NativeDispatcher.Register(method, transpiler: new DispatchMethod(AccessTools.Method(typeof(LifeExecutionGuard), nameof(Transpile))) { priority = int.MaxValue, order = 300 });
@@ -134,21 +149,20 @@ namespace LihuatLib.Mechanisms
                             NativeIlGuards.OnDeferredFailure(method, e =>
                             {
                                 if (!wasPatched) patched.Remove(method);
-                                RejectedMethods++;
+                                RecordInstallFailure(method, e.GetType().Name + ": " + e.Message);
                                 if (byMethod.TryGetValue(method, out List<LifeExecutionSite> direct)) foreach (LifeExecutionSite site in direct) site.Installed = false;
                                 List<LifeDeferredSite> deferred = LifeDeferredGuard.For(method);
                                 if (deferred != null) foreach (LifeDeferredSite site in deferred) site.Installed = false;
-                                Log.Warning("[LihuatLib.StarBlood] Counter guard unavailable for " + method.DeclaringType.FullName + "." + method.Name + ": " + e.GetType().Name);
                             });
                         }
+                        NativeIlGuards.OnScopeCommitted(recovered);
                     }
                     catch (Exception e)
                     {
-                        RejectedMethods++;
+                        RecordInstallFailure(method, e.GetType().Name + ": " + e.Message);
                         if (byMethod.TryGetValue(method, out List<LifeExecutionSite> direct)) foreach (LifeExecutionSite site in direct) site.Installed = false;
                         List<LifeDeferredSite> deferred = LifeDeferredGuard.For(method);
                         if (deferred != null) foreach (LifeDeferredSite site in deferred) site.Installed = false;
-                        Log.Warning("[LihuatLib.StarBlood] Counter guard unavailable for " + method.DeclaringType.FullName + "." + method.Name + ": " + e.GetType().Name);
                     }
                 }
                 scope.Commit();
@@ -209,8 +223,7 @@ namespace LihuatLib.Mechanisms
             List<CodeInstruction> original = candidates.Count > 0 ? candidates[0].OriginalCode : deferred[0].OriginalCode;
             if (!LifeInstructionMatch.Equivalent(original, code))
             {
-                RejectedMethods++;
-                Log.Warning("[LihuatLib.StarBlood] Counter callsite changed before installation: " + __originalMethod.DeclaringType.FullName + "." + __originalMethod.Name);
+                RecordInstallFailure(__originalMethod, "Counter callsite changed before installation");
                 foreach (CodeInstruction line in code) yield return line;
                 yield break;
             }

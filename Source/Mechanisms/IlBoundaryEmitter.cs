@@ -40,6 +40,7 @@ namespace LihuatLib.Mechanisms
             ParameterInfo[] parameters = Validate(filter, original.ReturnType, signature, arguments, 1);
             if (original.ReturnType == typeof(void) || parameters.Last().ParameterType != original.ReturnType)
                 throw new ArgumentException("A result filter must end with the original result type.");
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             DynamicMethod wrapper = IndependentIl.New(original);
             ILGenerator il = wrapper.GetILGenerator();
             LocalBuilder result = il.DeclareLocal(original.ReturnType);
@@ -58,6 +59,7 @@ namespace LihuatLib.Mechanisms
         {
             Type[] signature = IndependentIl.Parameters(original);
             ParameterInfo[] parameters = Validate(applies, typeof(bool), signature, arguments, 0);
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             DynamicMethod wrapper = IndependentIl.New(original);
             ILGenerator il = wrapper.GetILGenerator();
             Label specialized = il.DefineLabel();
@@ -87,6 +89,7 @@ namespace LihuatLib.Mechanisms
             ParameterInfo[] after = Validate(end, typeof(void), signature, afterArguments, 1);
             if (after.Last().ParameterType != stateType) throw new ArgumentException("Scope cleanup state differs.");
 
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             DynamicMethod wrapper = IndependentIl.New(original);
             wrapper.InitLocals = true;
             ILGenerator il = wrapper.GetILGenerator();

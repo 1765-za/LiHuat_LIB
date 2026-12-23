@@ -35,7 +35,9 @@ namespace LihuatLib.Mechanisms
         private static readonly Dictionary<Assembly, HashSet<MethodInfo>> candidates = new();
         private static readonly ConcurrentDictionary<MethodBase, int> guarded = new();
         private static readonly Dictionary<MethodBase, int> installed = new Dictionary<MethodBase, int>();
+        private const int RetirementGateOrder = NativeIlGuards.GateOrder + 80;
         private static readonly List<Entry> entries = new List<Entry>();
+        private static readonly List<string> installFailures = new();
         private static readonly MethodInfo gate = typeof(LifeRetirementGuard).GetMethod(nameof(Allows), BindingFlags.Static | BindingFlags.NonPublic);
         private static readonly MethodInfo deniedBoolean = typeof(LifeRetirementGuard).GetMethod(nameof(DeniedBoolean), BindingFlags.Static | BindingFlags.NonPublic);
         private static int lastFrame = -1;
@@ -49,7 +51,21 @@ namespace LihuatLib.Mechanisms
         public static int Pending => queued.Count;
         public static int Unreadable { get; private set; }
         public static int Rejected { get; private set; }
+        public static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
         public static long Prevented { get; private set; }
+
+        private static void RecordInstallFailure(MethodInfo method, Exception error)
+        {
+            Rejected++;
+            InstallFailureCount++;
+            string reason = (error?.GetType().Name ?? "Error") + ": " + (error?.Message ?? "");
+            string detail = "LifeRetirementGuard: " + (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?")
+                + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            LibraryPreparation.RecordInstallFailure("LifeRetirementGuard", method, reason);
+            Log.Warning("[LihuatLib.StarBlood] Retirement guard unavailable: " + detail);
+        }
         public static MethodInfo LastPreventedMethod { get; private set; }
         private static long reflectedCalls;
         public static long ReflectedCalls => System.Threading.Interlocked.Read(ref reflectedCalls);
@@ -261,6 +277,18 @@ namespace LihuatLib.Mechanisms
             return results;
         }
 
+        internal static void FieldInstallFailed(string guard, MethodInfo method, Exception error)
+        {
+            Assembly assembly = method.Module.Assembly;
+            fieldGuards.GetOrCreateValue(assembly).ReadyPolicy = null;
+            incompleteFieldGuards.Add(assembly);
+            GeneratedMethodCatalogue.Invalidate();
+            string reason = error.GetType().Name + ": " + error.Message;
+            LibraryPreparation.RecordInstallFailure(guard, method, reason);
+            Log.Warning("[LihuatLib.Protection] Field guard installation failed: " + guard + " "
+                + method.DeclaringType?.FullName + "." + method.Name + " (" + reason + ")");
+        }
+
         private static void ApplyPreScannedFieldGuards(Assembly assembly, string policyKey, AssemblyFieldPreScan preScan, HashSet<MethodBase> harmonyPatched)
         {
             FieldGuardScan scan = fieldGuards.GetOrCreateValue(assembly);
@@ -274,7 +302,7 @@ namespace LihuatLib.Mechanisms
                 for (int i = 0; i < preScan.WriterCandidates.Count; i++)
                 {
                     MethodInfo method = preScan.WriterCandidates[i];
-                    try { FieldReferenceWriterGuard.Discover(method, preScan.Types); }
+                    try { if (!FieldReferenceWriterGuard.Discover(method, preScan.Types)) complete = false; }
                     catch (Exception error)
                     {
                         complete = false;
@@ -291,13 +319,9 @@ namespace LihuatLib.Mechanisms
                     MethodInfo method = preScan.GetterCandidates[i];
                     try
                     {
-                        MethodInfo capturedMethod = method;
-                        if (!FieldReferenceGetterGuard.DiscoverWithReader(method, references, policyKey, error =>
-                        {
-                            scan.ReadyPolicy = null;
-                            incompleteFieldGuards.Add(assembly);
-                            LifeDiscoveryMetadata.Report(capturedMethod, error);
-                        }, preScan.PeModule, preScan.CallTokenCache, harmonyPatched, preScan.FieldTokenCache, skipPreScan: true, memberCache: memberCache)) complete = false;
+                        if (!FieldReferenceGetterGuard.DiscoverWithReader(method, references, policyKey,
+                            preScan.PeModule, preScan.CallTokenCache, harmonyPatched, preScan.FieldTokenCache,
+                            skipPreScan: true, memberCache: memberCache)) complete = false;
                     }
                     catch (Exception error)
                     {
@@ -340,14 +364,9 @@ namespace LihuatLib.Mechanisms
                 {
                     try
                     {
-                        FieldReferenceWriterGuard.Discover(method, types);
-                        MethodInfo capturedMethod = method;
-                        if (!FieldReferenceGetterGuard.DiscoverWithReader(method, references, policyKey, error =>
-                        {
-                            scan.ReadyPolicy = null;
-                            incompleteFieldGuards.Add(assembly);
-                            LifeDiscoveryMetadata.Report(capturedMethod, error);
-                        }, peModule, callTokenCache, harmonyPatched, fieldTokenCache)) complete = false;
+                        if (!FieldReferenceWriterGuard.Discover(method, types)) complete = false;
+                        if (!FieldReferenceGetterGuard.DiscoverWithReader(method, references, policyKey,
+                            peModule, callTokenCache, harmonyPatched, fieldTokenCache)) complete = false;
                     }
                     catch (Exception error)
                     {
@@ -540,7 +559,8 @@ namespace LihuatLib.Mechanisms
                     int argument = recipient + (method.IsStatic ? 0 : 1);
                     int tag = id;
                     int? deniedResult = LifeRetirementRecipient.ExceptionArgument(method);
-                    NativeIlGuards.RegisterTransform(method, typeof(LifeRetirementGuard).FullName, NativeIlGuards.GateOrder,
+                    Action recovered = LibraryPreparation.BeginInstallRetry(nameof(LifeRetirementGuard), method);
+                    NativeIlGuards.RegisterTransform(method, typeof(LifeRetirementGuard).FullName, RetirementGateOrder,
                         body => IndependentIl.Guard(method, body, gate, new[] { argument }, tag, deniedResult,
                             method.ReturnType == typeof(bool) ? deniedBoolean : null));
                     installed[method] = id;
@@ -548,7 +568,7 @@ namespace LihuatLib.Mechanisms
                     {
                         int capturedId = id;
                         bool capturedKnown = known;
-                        NativeIlGuards.OnDeferredFailure(method, _error =>
+                        NativeIlGuards.OnDeferredFailure(method, error =>
                         {
                             guarded.TryRemove(method, out _);
                             if (!capturedKnown)
@@ -562,19 +582,20 @@ namespace LihuatLib.Mechanisms
                                 entries[capturedId].Target = prevTarget;
                                 entries[capturedId].Active = prevActive;
                             }
-                            Rejected++;
+                            RecordInstallFailure(method, error);
                         });
                     }
+                    NativeIlGuards.OnScopeCommitted(recovered);
                 }
                 entries[id].Recipient = recipient; entries[id].Target = target;
                 entries[id].Active = true;
                 guarded[method] = id;
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 guarded.TryRemove(method, out _);
                 if (installed.TryGetValue(method, out int id)) entries[id].Active = false;
-                Rejected++;
+                RecordInstallFailure(method, error);
             }
         }
         internal static void QueueRefresh(MethodInfo root)

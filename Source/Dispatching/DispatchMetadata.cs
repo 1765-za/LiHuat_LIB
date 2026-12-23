@@ -19,20 +19,31 @@ namespace LihuatLib.Dispatching
             MethodInfo multiple = AccessTools.DeclaredMethod(type, "TargetMethods");
             MethodBase[] targets = single != null ? new[] { (MethodBase)Invoke(single) }
                 : multiple != null ? ((IEnumerable<MethodBase>)Invoke(multiple)).ToArray() : null;
+            MethodBase[] normalized = null;
             foreach (MethodInfo method in type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
             {
                 DispatchPhase? phase = Phase(method);
                 if (!phase.HasValue) continue;
                 var local = method.GetCustomAttribute<DispatchTargetAttribute>();
-                MethodBase[] selected = local != null || targets == null ? new[] { Resolve(target, local) } : targets;
-                foreach (MethodBase original in selected.Select(m => m is MethodInfo info ? NativeIlGuards.Definition(info) : m).Distinct())
+                var handler = new DispatchHandler { Method = method, Phase = phase.Value, Order = order,
+                    Priority = method.GetCustomAttribute<DispatchPriorityAttribute>()?.Value ?? 400 };
+                if (local != null || targets == null)
+                {
+                    MethodBase original = Normalize(Resolve(target, local));
+                    if (original == null) throw new MissingMethodException("Missing target for " + type.FullName);
+                    yield return (original, handler);
+                    continue;
+                }
+                normalized ??= targets.Select(Normalize).Distinct().ToArray();
+                foreach (MethodBase original in normalized)
                 {
                     if (original == null) throw new MissingMethodException("Missing target for " + type.FullName);
-                    yield return (original, new DispatchHandler { Method = method, Phase = phase.Value, Order = order,
-                        Priority = method.GetCustomAttribute<DispatchPriorityAttribute>()?.Value ?? 400 });
+                    yield return (original, handler);
                 }
             }
         }
+
+        private static MethodBase Normalize(MethodBase method) => method is MethodInfo info ? NativeIlGuards.Definition(info) : method;
 
         private static DispatchPhase? Phase(MethodInfo method)
         {

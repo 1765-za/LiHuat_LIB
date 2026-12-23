@@ -18,9 +18,24 @@ namespace LihuatLib.Mechanisms
         private static readonly List<Entry> entries = new List<Entry>();
         private static readonly HashSet<MethodInfo> installed = new HashSet<MethodInfo>();
         private static readonly HashSet<MethodInfo> preparations = new HashSet<MethodInfo>();
+        private static readonly List<string> installFailures = new();
         internal static int Installed => installed.Count;
         internal static int Rejected { get; private set; }
+        internal static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
         internal static long Denied { get; private set; }
+
+        private static void RecordInstallFailure(string phase, MethodInfo method, Exception error)
+        {
+            Rejected++;
+            InstallFailureCount++;
+            string reason = (error?.GetType().Name ?? "Error") + ": " + (error?.Message ?? "");
+            string detail = "RegenerationSupplyGuard." + phase + ": " + (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?")
+                + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            LibraryPreparation.RecordInstallFailure("RegenerationSupplyGuard." + phase, method, reason);
+            Log.Warning("[LihuatLib.Regeneration] " + phase + " guard was not installed for " + method + ": " + (error?.Message ?? error?.GetType().Name));
+        }
 
         internal static void Register(MethodInfo root, RegenerationSupplySite[] sites)
         {
@@ -32,11 +47,22 @@ namespace LihuatLib.Mechanisms
                     MethodInfo begin = AccessTools.Method(typeof(RegenerationSupplyGuard), factory.ReturnType == typeof(void)
                         ? nameof(BeginPreparation) : nameof(BeginPreparedPawn));
                     MethodInfo end = AccessTools.Method(typeof(RegenerationSupplyGuard), nameof(End));
+                    Action recovered = LibraryPreparation.BeginInstallRetry(nameof(RegenerationSupplyGuard) + ".Preparation", factory);
                     NativeIlGuards.RegisterTransform(factory, "lihuat.lib.regeneration.preparation", 1250,
                         body => IlBoundaryEmitter.Scope(factory, body, begin, Array.Empty<int>(), end, Array.Empty<int>()));
                     preparations.Add(factory);
+                    if (NativeIlGuards.InInstallScope)
+                    {
+                        MethodInfo capturedFactory = factory;
+                        NativeIlGuards.OnDeferredFailure(capturedFactory, e =>
+                        {
+                            preparations.Remove(capturedFactory);
+                            RecordInstallFailure("Preparation", capturedFactory, e);
+                        });
+                    }
+                    NativeIlGuards.OnScopeCommitted(recovered);
                 }
-                catch (Exception e) { Rejected++; Log.Warning("[LihuatLib.Regeneration] Preparation scope was not installed for " + factory + ": " + e.Message); }
+                catch (Exception e) { RecordInstallFailure("Preparation", factory, e); }
             }
             foreach (var group in sites.GroupBy(s => s.Caller))
             {
@@ -57,13 +83,23 @@ namespace LihuatLib.Mechanisms
                     var current = new RegenerationSupplyAnalysis(new LifeIlReader()).FindSites(group.Key, new HashSet<MethodInfo>(plans.Select(p => p.Factory))).ToArray();
                     if (plans.Any(p => !current.Any(p.Same))) throw new InvalidOperationException("Supply caller IL changed after analysis.");
                     var body = RegenerationSupplyEmitter.Rewrite(group.Key, plans, ids.ToArray());
+                    Action recovered = LibraryPreparation.BeginInstallRetry(nameof(RegenerationSupplyGuard) + ".Supply", group.Key);
                     NativeIlGuards.InstallControls(new[] { group.Key }, new[] { body });
                     installed.Add(group.Key);
+                    if (NativeIlGuards.InInstallScope)
+                    {
+                        MethodInfo capturedCaller = group.Key;
+                        NativeIlGuards.OnDeferredFailure(capturedCaller, e =>
+                        {
+                            installed.Remove(capturedCaller);
+                            RecordInstallFailure("Supply", capturedCaller, e);
+                        });
+                    }
+                    NativeIlGuards.OnScopeCommitted(recovered);
                 }
                 catch (Exception e)
                 {
-                    Rejected++;
-                    Log.Warning("[LihuatLib.Regeneration] Supply interception was not installed for " + group.Key + ": " + e.Message);
+                    RecordInstallFailure("Supply", group.Key, e);
                 }
             }
         }

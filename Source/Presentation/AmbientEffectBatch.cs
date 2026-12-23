@@ -32,8 +32,7 @@ namespace LihuatLib.Presentation
 
         public AmbientEffectBatch(Texture echoTexture = null)
         {
-            material = new Material(AmbientEffectAssets.Shader) { name = "LihuatAmbientEffects", enableInstancing = true,
-                hideFlags = HideFlags.HideAndDontSave };
+            material = new Material(AmbientEffectAssets.Shader) { name = "LihuatAmbientEffects", enableInstancing = true };
             AmbientEffectAssets.Bind(material);
             material.SetTexture("_EchoTexture", echoTexture);
             material.SetFloat("_HasEchoTexture", echoTexture == null ? 0f : 1f);

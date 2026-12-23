@@ -8,7 +8,7 @@ namespace LihuatLib.Loading
         [FreePatch]
         internal static bool Prepare(ModuleDefinition module)
         {
-            ModLoadingBootstrap.Initialize();
+            ModLoadingBootstrap.OnFreePatchEntry();
             return false;
         }
     }

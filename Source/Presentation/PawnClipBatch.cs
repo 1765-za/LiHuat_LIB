@@ -44,7 +44,7 @@ namespace LihuatLib.Presentation
         {
             if(!Enum.IsDefined(typeof(PawnClipKind),kind))throw new ArgumentOutOfRangeException(nameof(kind));
             Kind=kind;
-            material=new Material(Verse.DefDatabase<Verse.ShaderDef>.GetNamed("Lihuat_PawnClip").Shader){name="LihuatPawnClip",enableInstancing=true,hideFlags=HideFlags.HideAndDontSave};
+            material=new Material(Verse.DefDatabase<Verse.ShaderDef>.GetNamed("Lihuat_PawnClip").Shader){name="LihuatPawnClip",enableInstancing=true};
             needsShieldFrames = kind == PawnClipKind.FacetShield && !PawnClipAssets.Complete(ShieldName);
             if (!needsShieldFrames) material.SetTexture("_Frames", PawnClipAssets.Frames(kind.ToString()));
             BeginFrame();

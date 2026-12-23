@@ -37,7 +37,7 @@ namespace LihuatLib.Mechanisms
         }
         internal sealed class PendingRegistration
         {
-            internal MethodBase Method;
+            internal readonly MethodBase Method;
             internal Entry Entry;
             internal MethodBase HarmonyOwner;
             internal IntPtr Key;
@@ -50,8 +50,11 @@ namespace LihuatLib.Mechanisms
             internal bool HarmonyDetached;
             internal bool BodyReplaced;
             internal bool AppliedInNative;
+
+            internal PendingRegistration(MethodBase method) => Method = MethodIdentity.Declaration(method);
         }
         private static readonly ConcurrentDictionary<MethodBase, Entry> entries = new ConcurrentDictionary<MethodBase, Entry>();
+        [ThreadStatic] private static HashSet<MethodBase> restoringHarmony;
         private static volatile bool initialized;
         private static ModuleBuilder publications;
         private static int replaceBatchCalls, replaceBatchItems, replaceBatchFallbacks;
@@ -95,6 +98,23 @@ namespace LihuatLib.Mechanisms
                 || (method.GetMethodImplementationFlags() & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL)
                 throw new NotSupportedException("Method body updates require a non-generic metadata method: " + method);
         }
+        private static MethodBase DetachForRegistration(MethodBase method)
+        {
+            if (entries.ContainsKey(method)) throw new InvalidOperationException("Method body already registered: " + method);
+            if (restoringHarmony?.Contains(method) == true)
+                throw new InvalidOperationException("Cannot register a method during its Harmony rollback: " + method);
+            return Integrations.HarmonyPatchOwnership.DetachProvider(method);
+        }
+
+        private static void RestoreHarmony(MethodBase method, MethodBase provider)
+        {
+            // Rebuild calls back synchronously. Unrelated methods may roll back on the same thread.
+            var active = restoringHarmony ??= new HashSet<MethodBase>();
+            if (!active.Add(method)) throw new InvalidOperationException("Recursive Harmony rollback: " + method);
+            try { Integrations.HarmonyPatchOwnership.Restore(method, provider); }
+            finally { active.Remove(method); }
+        }
+
         internal static void Register(MethodBase method, byte[] expected, byte[] replacement, MethodInfo destination)
         {
             method = MethodIdentity.Declaration(method);
@@ -102,8 +122,7 @@ namespace LihuatLib.Mechanisms
             Validate(method);
             lock (Integrations.HarmonyBodyPublication.ProtocolLock)
             {
-                if (entries.ContainsKey(method)) throw new InvalidOperationException("Method body already registered: " + method);
-                MethodBase provider = Integrations.HarmonyPatchOwnership.DetachProvider(method);
+                MethodBase provider = DetachForRegistration(method);
                 bool attemptedPublish = false;
                 try
                 {
@@ -121,7 +140,7 @@ namespace LihuatLib.Mechanisms
                     try
                     {
                         if (entries.TryRemove(method, out _)) RuntimeBodyBoundary.Release(method);
-                        if (provider != null || attemptedPublish) Integrations.HarmonyPatchOwnership.Restore(method, provider);
+                        if (provider != null || attemptedPublish) RestoreHarmony(method, provider);
                     }
                     catch (Exception rollback) { throw new AggregateException("Native method registration and rollback failed.", failure, rollback); }
                     throw;
@@ -163,7 +182,10 @@ namespace LihuatLib.Mechanisms
             }
         }
         internal static MethodBody SourceBody(MethodBase method)
-            => CapturedSourceBody(method) ?? Integrations.HarmonyBodyPublication.ReadSource(MethodIdentity.Declaration(method));
+        {
+            using var _ = ScannerSuppressionRegistry.EnterInternalRead();
+            return CapturedSourceBody(method) ?? Integrations.HarmonyBodyPublication.ReadSource(MethodIdentity.Declaration(method));
+        }
 
         internal static MethodBody CapturedSourceBody(MethodBase method)
         {
@@ -238,42 +260,27 @@ namespace LihuatLib.Mechanisms
             });
             return errors;
         }
-        internal static PendingRegistration PrepareBatchEntry(MethodBase method, byte[] expected, MethodInfo destination)
+        internal static void PrepareBatchEntry(PendingRegistration pending, byte[] expected, MethodInfo destination)
         {
-            method = MethodIdentity.Declaration(method);
+            MethodBase method = pending.Method;
             if (!Available && !TryInitialize()) throw new InvalidOperationException(Failure);
             Validate(method);
-            if (entries.ContainsKey(method)) throw new InvalidOperationException("Method body already registered: " + method);
-            MethodBase provider = Integrations.HarmonyPatchOwnership.DetachProvider(method);
-            var pending = new PendingRegistration
+            pending.Key = method.MethodHandle.Value;
+            pending.HarmonyOwner = DetachForRegistration(method);
+            pending.HarmonyDetached = pending.HarmonyOwner != null;
+            if (!expected.SequenceEqual(RuntimeMethodBodies.Read(method)))
+                throw new InvalidOperationException("Method identity or metadata body changed: " + method);
+            using var internalRead = ScannerSuppressionRegistry.EnterInternalRead();
+            var entry = new Entry
             {
-                Method = method,
-                HarmonyOwner = provider,
-                HarmonyDetached = provider != null,
-                Key = method.MethodHandle.Value
+                Source = method.GetMethodBody(),
+                HarmonyOwner = pending.HarmonyOwner,
+                Target = new RuntimeDelegateBody(method, RuntimePublicationModules.For(method, publications))
             };
-            try
-            {
-                if (!expected.SequenceEqual(RuntimeMethodBodies.Read(method)))
-                    throw new InvalidOperationException("Method identity or metadata body changed: " + method);
-                var entry = new Entry
-                {
-                    Source = method.GetMethodBody(),
-                    HarmonyOwner = provider,
-                    Target = new RuntimeDelegateBody(method, RuntimePublicationModules.For(method, publications))
-                };
-                entry.Target.Publish(destination);
-                entries[method] = entry;
-                pending.Entry = entry;
-                pending.TrackedInEntries = true;
-                return pending;
-            }
-            catch (Exception failure)
-            {
-                try { RevertPending(pending); }
-                catch (Exception rollback) { throw new AggregateException("Native batch entry preparation and rollback failed.", failure, rollback); }
-                throw;
-            }
+            entry.Target.Publish(destination);
+            entries[method] = entry;
+            pending.Entry = entry;
+            pending.TrackedInEntries = true;
         }
         internal static void MarkBatchBoundaryTracked(IReadOnlyList<PendingRegistration> items)
         {
@@ -448,7 +455,7 @@ namespace LihuatLib.Mechanisms
                 MethodBase owner = pending.HarmonyOwner;
                 pending.HarmonyOwner = null;
                 pending.HarmonyDetached = false;
-                try { Integrations.HarmonyPatchOwnership.Restore(pending.Method, owner); }
+                try { RestoreHarmony(pending.Method, owner); }
                 catch (Exception error) { Record(error); }
             }
             if (errors != null)
@@ -502,7 +509,7 @@ namespace LihuatLib.Mechanisms
                 }
                 RuntimeBodyBoundary.Release(method);
                 entries.TryRemove(method, out _);
-                Integrations.HarmonyPatchOwnership.Restore(method, entry.HarmonyOwner);
+                RestoreHarmony(method, entry.HarmonyOwner);
                 return true;
             }
         }

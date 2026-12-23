@@ -71,6 +71,14 @@ namespace LihuatLib.StarBlood
                 return !(value is bool enabled) || !enabled;
             if (ReferenceEquals(target, Pawn))
             {
+                // Thing.DoTick reads all three values as a single cache after the first tick.
+                if (PawnRuntimeComponents.IsHolderCache(field))
+                    return field.Name switch
+                    {
+                        "cachedHolder" => !ReferenceEquals(value, Pawn),
+                        "cachedTickable" => !ReferenceEquals(value, Pawn as IThingHolderTickable),
+                        _ => value is not true
+                    };
                 if (PawnRuntimeComponents.IsComponentRoot(field)) return !ReferenceEquals(value, Pawn.AllComps);
                 if (field.Name == nameof(Thing.def)) return !ReferenceEquals(value, definition);
                 if (field.Name == nameof(Pawn.kindDef)) return !ReferenceEquals(value, kind);

@@ -22,6 +22,7 @@ namespace LihuatLib.Configuration
         private static bool initialized;
         private static bool prepared;
         public static HighMechanism Disabled { get; private set; }
+        internal static bool Configured => prepared || initialized;
         public static bool Scanning => (Disabled & HighMechanism.Scanning) == 0;
         public static bool AstralArts => (Disabled & HighMechanism.AstralArts) == 0;
         public static bool Maintenance => (Disabled & HighMechanism.Maintenance) == 0;
@@ -55,6 +56,7 @@ namespace LihuatLib.Configuration
             Mechanisms.NativeHighMechanisms.Configure(selected);
             Disabled = selected;
             prepared = true;
+            Mechanisms.ScannerSuppressionRegistry.RefreshActiveState();
         }
     }
 }

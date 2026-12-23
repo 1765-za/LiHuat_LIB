@@ -19,7 +19,8 @@ namespace LihuatLib.StarBlood
         private static bool ready;
         private static LifeLoadingAnalysis loading;
         private static double typesMs, countersMs, lifecycleMs, regenMs, publishMs, maintainMs;
-        public static bool Ready => !NativeIlGuards.RollbackCorrupted && (!LibraryCapabilities.NeedsAnalysis || ready);
+        internal static bool AnalysisFinished => !LibraryCapabilities.NeedsAnalysis || ready;
+        public static bool Ready => AnalysisFinished && !LibraryPreparation.Failed;
         public static double ElapsedMilliseconds { get; private set; }
         private static string CacheDirectory => Path.Combine(GenFilePaths.ConfigFolderPath, "LihuatLib",
             LibraryMod.ActiveScanner switch

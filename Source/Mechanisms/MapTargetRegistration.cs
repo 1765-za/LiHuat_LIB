@@ -40,6 +40,23 @@ namespace LihuatLib.Mechanisms
         private static bool ContainsReference<T>(HashSet<T> set, T target) where T : class
             => set != null && set.TryGetValue(target, out T actual) && ReferenceEquals(actual, target);
 
+        internal static void DeregisterOnDeath(AttackTargetsCache cache, IAttackTarget target)
+        {
+            // A death callback can remove the main entry before the pawn leaves its faction indexes.
+            RemoveExact(all(cache), target);
+            foreach (HashSet<IAttackTarget> set in hostile(cache).Values) RemoveExact(set, target);
+            if (target is Pawn pawn)
+            {
+                RemoveExact(aggressive(cache), pawn);
+                RemoveExact(factionless(cache), pawn);
+            }
+        }
+
+        private static void RemoveExact<T>(HashSet<T> set, T target) where T : class
+        {
+            if (ContainsReference(set, target)) set.Remove(target);
+        }
+
         public static void Remove(Map map, Thing thing)
         {
             if (!(thing is IAttackTarget target)) return;

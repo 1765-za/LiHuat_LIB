@@ -35,6 +35,26 @@ namespace LihuatLib.Integrations
                     AccessTools.Method(typeof(HarmonySourceBody), nameof(EnterOriginalRead)), new[] { 2 },
                     AccessTools.Method(typeof(HarmonySourceBody), nameof(ExitOriginalRead)), Array.Empty<int>());
             }
+            if (Configuration.HighMechanismPolicy.NativeProtection)
+            {
+                Type creator = harmony.GetType("HarmonyLib.MethodCreator", false);
+                MethodInfo createReplacement = creator == null ? null : AccessTools.DeclaredMethod(creator, "CreateReplacement", Type.EmptyTypes);
+                if (createReplacement != null && createReplacement.ReturnType == typeof((MethodInfo, Dictionary<int, CodeInstruction>)))
+                {
+                    NativeIlGuards.Scoped(createReplacement,
+                        AccessTools.Method(typeof(HarmonySourceBody), nameof(EnterHarmonyCompilation)), Array.Empty<int>(),
+                        AccessTools.Method(typeof(HarmonySourceBody), nameof(ExitHarmonyCompilation)), Array.Empty<int>());
+                }
+                Type codeTranspiler = harmony.GetType("HarmonyLib.CodeTranspiler", false);
+                MethodInfo getResult = codeTranspiler == null ? null : AccessTools.DeclaredMethod(codeTranspiler, "GetResult",
+                    new[] { typeof(ILGenerator), typeof(MethodBase) });
+                if (getResult != null && getResult.ReturnType == typeof(List<CodeInstruction>))
+                {
+                    NativeIlGuards.Scoped(getResult,
+                        AccessTools.Method(typeof(HarmonySourceBody), nameof(EnterHarmonyTranspiler)), Array.Empty<int>(),
+                        AccessTools.Method(typeof(HarmonySourceBody), nameof(ExitHarmonyTranspiler)), Array.Empty<int>());
+                }
+            }
             NativeIlGuards.OnScopeCommitted(() => installed = true);
         }
 
@@ -51,6 +71,32 @@ namespace LihuatLib.Integrations
             if (entered) originalReadDepth--;
         }
 
+        private static bool EnterHarmonyCompilation(out bool entered, out (MethodInfo, Dictionary<int, CodeInstruction>) result)
+        {
+            result = default;
+            entered = true;
+            ScannerSuppressionRegistry.EnterHarmonyCompilation();
+            return true;
+        }
+
+        private static void ExitHarmonyCompilation(bool entered)
+        {
+            if (entered) ScannerSuppressionRegistry.ExitHarmonyCompilation();
+        }
+
+        private static bool EnterHarmonyTranspiler(out bool entered, out List<CodeInstruction> result)
+        {
+            result = null;
+            entered = true;
+            ScannerSuppressionRegistry.EnterHarmonyTranspiler();
+            return true;
+        }
+
+        private static void ExitHarmonyTranspiler(bool entered)
+        {
+            if (entered) ScannerSuppressionRegistry.ExitHarmonyTranspiler();
+        }
+
         private static void IncludeTransforms(MethodBase ___method, ref List<MethodInfo> transpilers)
         {
             // PatchProcessor.GetOriginalInstructions requests zero transpilers; do not leak DynamicMethod rewrites into read-only IL inspection.
@@ -62,6 +108,11 @@ namespace LihuatLib.Integrations
 
         private static bool CapturedBody(MethodBase method, ref MethodBody __result)
         {
+            if (ScannerSuppressionRegistry.IsActive && !ScannerSuppressionBoundary.AllowMethodBodyRead(method))
+            {
+                __result = null;
+                return false;
+            }
             MethodBody body = NativeRuntime.CapturedSourceBody(method);
             if (body == null) return true;
             __result = body;

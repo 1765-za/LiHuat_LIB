@@ -55,7 +55,7 @@ namespace LihuatLib.Core
                 if (frozen && !Has(capabilities))
                     throw new InvalidOperationException("Declare library capabilities in the consuming Mod constructor, before startup initialization.");
                 enabled |= capabilities;
-                if (publicationThread == 0) publicationThread = Thread.CurrentThread.ManagedThreadId;
+                if (Volatile.Read(ref publicationThread) == 0) Volatile.Write(ref publicationThread, Thread.CurrentThread.ManagedThreadId);
             }
         }
 
@@ -65,12 +65,21 @@ namespace LihuatLib.Core
                 + ". Call LibraryCapabilities.Enable in the consuming Mod constructor.");
         }
 
-        internal static bool OnPublicationThread => Thread.CurrentThread.ManagedThreadId == publicationThread;
+        internal static int PublicationThreadId => Volatile.Read(ref publicationThread);
+        internal static bool OnPublicationThread => Thread.CurrentThread.ManagedThreadId == Volatile.Read(ref publicationThread);
         internal static void RequirePublicationThread()
         {
-            if (Thread.CurrentThread.ManagedThreadId != publicationThread)
+            if (Thread.CurrentThread.ManagedThreadId != Volatile.Read(ref publicationThread))
                 throw new InvalidOperationException("IL publication requires the library startup thread.");
         }
-        internal static void Freeze() { lock (sync) { publicationThread = Thread.CurrentThread.ManagedThreadId; frozen = true; } }
+        internal static void TransitionToMainStartupThread()
+        {
+            if (!Verse.UnityData.IsInMainThread) return;
+            lock (sync)
+            {
+                if (!frozen) Volatile.Write(ref publicationThread, Thread.CurrentThread.ManagedThreadId);
+            }
+        }
+        internal static void Freeze() { lock (sync) { Volatile.Write(ref publicationThread, Thread.CurrentThread.ManagedThreadId); frozen = true; } }
     }
 }

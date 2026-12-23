@@ -7,7 +7,10 @@ namespace LihuatLib.Core
         public static bool HasOwner(Pawn pawn)
         {
             if (pawn == null || pawn.Discarded) return false;
-            for (IThingHolder holder = pawn; holder != null; holder = holder.ParentHolder)
+            // A corpse deep-saves its pawn even though the pawn itself is marked destroyed.
+            IThingHolder owner = pawn.holdingOwner?.Owner is Corpse corpse && ReferenceEquals(corpse.InnerPawn, pawn)
+                ? corpse : pawn;
+            for (IThingHolder holder = owner; holder != null; holder = holder.ParentHolder)
             {
                 if (holder is Pawn member && Find.WorldPawns?.Contains(member) == true) return true;
                 if (holder is Thing thing)

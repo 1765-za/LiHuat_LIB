@@ -81,6 +81,7 @@ namespace LihuatLib.Mechanisms
             lock (sync)
             {
                 if (setters.TryGetValue(field, out DynamicMethod existing)) return existing;
+                using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
                 int slot = fields.Count;
                 fields.Add(field);
                 var method = new DynamicMethod(Guid.NewGuid().ToString("N"), typeof(void),

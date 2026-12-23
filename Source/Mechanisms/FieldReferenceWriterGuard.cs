@@ -10,13 +10,35 @@ namespace LihuatLib.Mechanisms
     {
         private static readonly HashSet<MethodInfo> installed = new();
         private static readonly MethodInfo admission = AccessTools.Method(typeof(FieldReferenceWriterGuard), nameof(Require));
-        internal static void Discover(MethodInfo method, Type[] types)
+        internal static bool Discover(MethodInfo method, Type[] types)
         {
-            if (installed.Contains(method) || PatchProvenance.IsReplacement(method)) return;
+            if (installed.Contains(method) || PatchProvenance.IsReplacement(method)) return true;
             int[] arguments = FieldReferenceWriterPlan.Arguments(method, types);
-            if (arguments == null) return;
-            NativeIlGuards.Guard(method, admission, arguments);
-            installed.Add(method);
+            return arguments == null || Install(method, arguments);
+        }
+
+        private static bool Install(MethodInfo method, int[] arguments)
+        {
+            Action recovered = Core.LibraryPreparation.BeginInstallRetry(nameof(FieldReferenceWriterGuard), method);
+            try
+            {
+                NativeIlGuards.Guard(method, admission, arguments);
+                installed.Add(method);
+                if (NativeIlGuards.InInstallScope)
+                    NativeIlGuards.OnDeferredFailure(method, error =>
+                    {
+                        installed.Remove(method);
+                        LifeRetirementGuard.FieldInstallFailed(nameof(FieldReferenceWriterGuard), method, error);
+                    });
+                NativeIlGuards.OnScopeCommitted(recovered);
+                return true;
+            }
+            catch (Exception error)
+            {
+                installed.Remove(method);
+                LifeRetirementGuard.FieldInstallFailed(nameof(FieldReferenceWriterGuard), method, error);
+                return false;
+            }
         }
 
         private static bool Require(FieldInfo field, object owner, object value)

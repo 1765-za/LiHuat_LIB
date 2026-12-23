@@ -48,6 +48,8 @@ namespace LihuatLib.Mechanisms
             NativeIlGuards.Guard(AccessTools.Method(typeof(ListerThings), nameof(ListerThings.Add)), gate, 1);
             NativeIlGuards.Guard(AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.RegisterDrawable)),
                 AccessTools.Method(typeof(MapRegistrationAdmission), nameof(MapRegistrationAdmission.Draw)), 0, 1);
+            NativeIlGuards.Guard(AccessTools.DeclaredMethod(typeof(TemporaryThingDrawer), nameof(TemporaryThingDrawer.AddThing)),
+                AccessTools.Method(typeof(NativeAdmissionGuards), nameof(AdmitTemporaryDrawing)), 1);
             NativeIlGuards.Guard(AccessTools.Method(typeof(TickManager), nameof(TickManager.RegisterAllTickabilityFor)), gate, 1);
             NativeIlGuards.Guard(AccessTools.Method(typeof(WorldPawns), nameof(WorldPawns.PassToWorld)),
                 AccessTools.Method(typeof(NativeAdmissionGuards), nameof(AdmitWorld)), 1);
@@ -66,6 +68,9 @@ namespace LihuatLib.Mechanisms
                     AccessTools.Method(typeof(NativeAdmissionGuards), nameof(BeginExpose)), new[] { 0 },
                     AccessTools.Method(typeof(NativeAdmissionGuards), nameof(EndExpose)), Array.Empty<int>()));
         }
+
+        private static bool AdmitTemporaryDrawing(Thing thing)
+            => thing is not Pawn pawn || LihuatGame.Current?.Lifecycle.DeniesDirectRegistration(pawn) != true;
 
         private static bool Admit(Thing thing) => !TransformationSpawnGuard.IsRejectedProduct(thing)
             && (!(thing is Pawn pawn)

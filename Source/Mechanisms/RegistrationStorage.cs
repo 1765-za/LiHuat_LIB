@@ -130,6 +130,7 @@ namespace LihuatLib.Mechanisms
             if (maps != null)
                 for (int i = 0; i < maps.Count; i++)
                     if (MapRegistrationStorage.HasResidue(maps[i], pawn, footprint)) return true;
+            if (RenderDefenseRules.ProcessTemporaryDrawing(pawn, false)) return true;
             if (HasTickResidue(pawn)) return true;
             if (WorldRegistrationStorage.HasResidue(Find.WorldPawns, pawn)) return true;
             if (Find.Selector is Selector selector && List(selected(selector), (object)pawn, false)) return true;

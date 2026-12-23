@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 using LihuatLib.StarBlood;
 using Verse;
@@ -24,8 +25,13 @@ namespace LihuatLib.Mechanisms
             { Fields = fields; Authority = authority; Indirect = indirect; Collections = collections; }
         }
 
+        private const int NonRequiredCacheSize = 1024;
+        private const int NonRequiredCacheMask = NonRequiredCacheSize - 1;
         private static readonly ConditionalWeakTable<MethodInfo, Policy> policies = new();
         private static readonly ConditionalWeakTable<Assembly, Eligibility> assemblies = new();
+        // Lock-free direct-mapped negative cache of non-generated MethodInfo entries confirmed to require
+        // no DynamicWritePolicy wrapper; atomically replaced on Invalidate().
+        private static MethodInfo[] nonRequiredMethods = new MethodInfo[NonRequiredCacheSize];
         private sealed class Eligibility
         {
             internal readonly bool Generated;
@@ -33,20 +39,50 @@ namespace LihuatLib.Mechanisms
                 || OriginalGameMetadata.IsReplica(assembly.ManifestModule);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool TryGet(MethodInfo method, out Policy policy, bool generated = false, bool definition = false)
         {
             policy = null;
             if (!DynamicWriteCatalogue.Ready || DynamicWriteCatalogue.Building || method == null || method is DynamicMethod) return false;
-            method = MethodIdentity.Declaration(method);
-            if (!generated && !(method.ReturnType.IsByRef && LifeResourceEvidence.IsCustom(method.DeclaringType))
-                && UnsafeFieldMetadata.Resolve(method) == null && !UnsafeFieldMetadata.SensitiveCall(method)
-                && !LifeRetirementGuard.RequiresFieldPolicy(method.Module.Assembly)
-                && !assemblies.GetValue(method.Module.Assembly, assembly => new Eligibility(assembly)).Generated) return false;
-            if (method.IsAbstract || method.ContainsGenericParameters && !definition || GeneratedIntegrity.Owns(method)
-                || PatchProvenance.ReplacesInfrastructure(method)) return false;
+            MethodInfo[] cache = null;
+            int slot = 0;
+            if (!generated && !definition)
+            {
+                cache = Volatile.Read(ref nonRequiredMethods);
+                slot = RuntimeHelpers.GetHashCode(method) & NonRequiredCacheMask;
+                if (ReferenceEquals(cache[slot], method)) return false;
+            }
+            return TryGetSlow(method, out policy, generated, definition, cache, slot);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryGetSlow(MethodInfo method, out Policy policy, bool generated, bool definition, MethodInfo[] cache, int slot)
+        {
+            policy = null;
+            MethodInfo declared = MethodIdentity.Declaration(method);
+            Assembly asm = declared.Module.Assembly;
+            if (!generated && !(declared.ReturnType.IsByRef && LifeResourceEvidence.IsCustom(declared.DeclaringType))
+                && UnsafeFieldMetadata.Resolve(declared) == null && !UnsafeFieldMetadata.SensitiveCall(declared)
+                && !LifeRetirementGuard.RequiresFieldPolicy(asm)
+                && !assemblies.GetValue(asm, static assembly => new Eligibility(assembly)).Generated)
+            {
+                if (cache != null) cache[slot] = method;
+                return false;
+            }
+            if (declared.IsAbstract || declared.ContainsGenericParameters && !definition || GeneratedIntegrity.Owns(declared)
+                || PatchProvenance.ReplacesInfrastructure(declared))
+            {
+                if (cache != null) cache[slot] = method;
+                return false;
+            }
             bool previous = DynamicWriteCatalogue.Building;
             DynamicWriteCatalogue.Building = true;
-            try { policy = policies.GetValue(method, Analyze); return policy.Required; }
+            try
+            {
+                policy = policies.GetValue(declared, Analyze);
+                if (!policy.Required && cache != null) cache[slot] = method;
+                return policy.Required;
+            }
             finally { DynamicWriteCatalogue.Building = previous; }
         }
 
@@ -63,7 +99,11 @@ namespace LihuatLib.Mechanisms
             return GuardedDirectWrite(field)
                 || Loading.DefinitionLoadBoundary.Registry != null && Loading.DefinitionStructure.Sensitive(field);
         }
-        internal static void Invalidate() => policies.Clear();
+        internal static void Invalidate()
+        {
+            policies.Clear();
+            Volatile.Write(ref nonRequiredMethods, new MethodInfo[NonRequiredCacheSize]);
+        }
 
         private static Policy Analyze(MethodInfo root)
         {

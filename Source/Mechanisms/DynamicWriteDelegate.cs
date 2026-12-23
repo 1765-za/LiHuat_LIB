@@ -33,6 +33,19 @@ namespace LihuatLib.Mechanisms
             try
             {
                 Type delegateType = original.GetType();
+                if (!authority && fields.Length == 1 && !fields[0].IsStatic && original.HasSingleTarget
+                    && delegateType.IsGenericType && delegateType.GetGenericTypeDefinition() == typeof(AccessTools.FieldRef<,>))
+                {
+                    Type[] args = delegateType.GetGenericArguments();
+                    Type value = args[1];
+                    if (args[0].IsClass && args[0] == fields[0].DeclaringType && value == fields[0].FieldType
+                        && (value.IsEnum || value.IsPrimitive && value != typeof(nint) && value != typeof(nuint)))
+                    {
+                        var policy = new DynamicWritePolicy(original, fields, false);
+                        return AccessTools.Method(typeof(DynamicWritePolicy), nameof(DynamicWritePolicy.ScalarReference))
+                            .MakeGenericMethod(args).CreateDelegate(delegateType, policy);
+                    }
+                }
                 MethodInfo invoke = delegateType.GetMethod("Invoke");
                 ParameterInfo[] parameters = invoke.GetParameters();
                 var signature = new[] { typeof(DynamicWritePolicy) }.Concat(parameters.Select(p => p.ParameterType)).ToArray();

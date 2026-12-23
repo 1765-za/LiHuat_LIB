@@ -15,6 +15,8 @@ namespace LihuatLib.Loading
     {
         private static readonly Dictionary<string, Type> names = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, Type> shortNames = new(StringComparer.Ordinal);
+        private static readonly AccessTools.FieldRef<Dictionary<Type, List<Type>>> cachedTypesWithAttribute =
+            AccessTools.StaticFieldRefAccess<Dictionary<Type, List<Type>>>(AccessTools.Field(typeof(GenTypes), "cachedTypesWithAttribute"));
         private static List<Type> knownTypes;
         private static Type[] defTypes;
         private static string[] namespaces;
@@ -63,7 +65,21 @@ namespace LihuatLib.Loading
             Redirect(AccessTools.PropertyGetter(typeof(GenTypes), nameof(GenTypes.AllTypes)), nameof(AllTypes));
             Redirect(AccessTools.Method(typeof(GenTypes), nameof(GenTypes.GetTypeInAnyAssembly)), nameof(Resolve));
             Redirect(AccessTools.Method(typeof(GenDefDatabase), nameof(GenDefDatabase.AllDefTypesWithDatabases)), nameof(DefTypes));
+            MethodInfo allWithAttribute = typeof(GenTypes).GetMethod(nameof(GenTypes.AllTypesWithAttribute), BindingFlags.Public | BindingFlags.Static);
+            if (allWithAttribute != null)
+                NativeDispatcher.Register(allWithAttribute,
+                    postfix: new DispatchMethod(typeof(LoadingQueryBoundary), nameof(AfterAllTypesWithAttribute)) { order = 42401 });
             Preserve(AccessTools.Method(typeof(DirectXmlToObjectNew), nameof(DirectXmlToObjectNew.DefFromNodeNew)));
+        }
+        private static void AfterAllTypesWithAttribute(List<Type> __result)
+        {
+            if (__result == null) return;
+            Dictionary<Type, List<Type>> cache = cachedTypesWithAttribute();
+            if (cache != null && cache.TryGetValue(typeof(StaticConstructorOnStartup), out List<Type> startupList)
+                && ReferenceEquals(__result, startupList))
+            {
+                DefinitionLoadBoundary.EnsureStartupTypesOrdered(__result);
+            }
         }
         private static bool HasConcreteDefParent(Type type)
         {

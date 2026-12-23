@@ -35,7 +35,7 @@ namespace LihuatLib.Mechanisms
             sources.Add(type, new Entry { Source = source, MethodId = methodId });
             try
             {
-                NativeIlGuards.RegisterTransform(method, "lihuat.lib.regeneration.record", 1500, body =>
+                NativeIlGuards.RegisterTransform(method, "lihuat.lib.regeneration.record", 1510, body =>
                 {
                     DynamicMethod wrapper = IndependentIl.New(method);
                     ILGenerator il = wrapper.GetILGenerator();

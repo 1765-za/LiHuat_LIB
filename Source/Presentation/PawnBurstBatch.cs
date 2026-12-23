@@ -32,8 +32,7 @@ namespace LihuatLib.Presentation
 
         public PawnBurstBatch()
         {
-            material = new Material(PawnBurstAssets.Shader) { name = "LihuatPawnBursts", enableInstancing = true,
-                hideFlags = HideFlags.HideAndDontSave };
+            material = new Material(PawnBurstAssets.Shader) { name = "LihuatPawnBursts", enableInstancing = true };
             PawnBurstAssets.Bind(material);
             BeginFrame();
         }

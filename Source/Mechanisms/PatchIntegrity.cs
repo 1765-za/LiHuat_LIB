@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -19,6 +20,8 @@ namespace LihuatLib.Mechanisms
         private static readonly MethodInfo detour = HarmonyBodyPublication.DefaultDetour;
         private static readonly HashSet<MethodBase> integrityEntries = new HashSet<MethodBase>
         { update, reverse, detour, HarmonyBodyPublication.Rebuilder, HarmonyPatchAuthority.ProcessorEntry, HarmonyPatchAuthority.ClassEntry };
+        private static readonly ConcurrentDictionary<MethodBase, byte> protectedHubs = new ConcurrentDictionary<MethodBase, byte>();
+        private static readonly ConcurrentDictionary<MethodBase, byte> anchoredTranspilers = new ConcurrentDictionary<MethodBase, byte>();
         public static long Rejected { get; private set; }
         public static long Restored { get; private set; }
         public static long RejectedCopies { get; private set; }
@@ -60,6 +63,11 @@ namespace LihuatLib.Mechanisms
                 InfrastructureMethodProtection.InstallEntryBoundary();
                 scope.Commit();
             }
+            if (Configuration.HighMechanismPolicy.NativeProtection)
+            {
+                foreach (MethodBase entry in integrityEntries)
+                    Integrations.HarmonyNativeDetourBoundary.TrackNativeBody(entry);
+            }
             installed = true;
             foreach (MethodBase original in Harmony.GetAllPatchedMethods().ToArray())
             {
@@ -86,17 +94,75 @@ namespace LihuatLib.Mechanisms
                 RefreshExisting(method);
         }
 
+        internal static void RegisterProtectedHub(MethodBase method)
+        {
+            if (method == null || !Configuration.HighMechanismPolicy.NativeProtection) return;
+            MethodBase key = MethodIdentity.Declaration(method);
+            if (key != null) protectedHubs.TryAdd(key, 0);
+        }
+
+        internal static bool IsProtectedHub(MethodBase method)
+            => method != null && protectedHubs.ContainsKey(MethodIdentity.Declaration(method));
+
+        internal static bool IsAnchoredTranspiler(MethodBase method)
+            => method != null && anchoredTranspilers.ContainsKey(method);
+
+        internal static bool IsDetourBlocked(MethodBase source, MethodBase target)
+        {
+            if (source == null || !Configuration.HighMechanismPolicy.NativeProtection) return false;
+            if (!ProtectedDestination(source) && !InfrastructureMethodProtection.Contains(source)) return false;
+            return !HarmonyBodyPublication.AuthorizedDefault(source, target);
+        }
+
+        internal static void RecordRejectedDetour() => RejectedDetours++;
+
         private static bool ProtectedDestination(MethodBase method) => method != null
             && (GeneratedIntegrity.Owns(method) || integrityEntries.Contains(MethodIdentity.Declaration(method))
+                || protectedHubs.ContainsKey(MethodIdentity.Declaration(method))
                 || anchors.ContainsKey(MethodIdentity.Declaration(method)) || NativeIlGuards.Contains(method));
+
+        // Strictly infrastructure & runtime/patching targets (excludes anchored/guarded RimWorld gameplay methods).
+        private static bool IsProtectedInfrastructureDestination(MethodBase declared) => declared != null
+            && (GeneratedIntegrity.Owns(declared)
+                || integrityEntries.Contains(declared)
+                || protectedHubs.ContainsKey(declared)
+                || ScannerSuppressionPolicy.IsProtectedInternalTarget(declared)
+                || ScannerSuppressionPolicy.IsRuntimeOrPatchingInfrastructure(declared));
 
         private static bool BeforeReverse(MethodInfo standin, MethodBase original, ref MethodInfo __result)
         {
             if (!Configuration.HighMechanismPolicy.NativeProtection) return true;
-            if (!ProtectedDestination(standin)) return true;
-            RejectedCopies++;
-            __result = standin;
-            return false;
+            if (ProtectedDestination(standin))
+            {
+                RejectedCopies++;
+                ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.InfrastructureDetour, standin);
+                __result = standin;
+                return false;
+            }
+            if (ScannerSuppressionRegistry.IsActive && ScannerSuppressionPolicy.IsProtectedInternalTarget(original))
+            {
+                Assembly caller = ScannerSuppressionRegistry.FindExternalCaller(out _);
+                if (caller != null)
+                {
+                    RejectedCopies++;
+                    ScannerSuppressionRegistry.RecordViolation(caller, TamperKind.InfrastructureDetour, original, "ReversePatchSource");
+                    __result = standin;
+                    return false;
+                }
+            }
+            if (ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies
+                && IsProtectedInfrastructureDestination(MethodIdentity.Declaration(original)))
+            {
+                Assembly caller = ScannerSuppressionRegistry.FindExternalCaller(out _);
+                if (caller != null && ScannerSuppressionRegistry.IsSuppressed(caller))
+                {
+                    RejectedCopies++;
+                    ScannerSuppressionRegistry.RecordSuppressedOperation(caller, "ReversePatchSource", original);
+                    __result = standin;
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool AllowDetour(MethodBase method, MethodBase replacement)
@@ -104,6 +170,7 @@ namespace LihuatLib.Mechanisms
             if (!Configuration.HighMechanismPolicy.NativeProtection) return true;
             if (!ProtectedDestination(method) || HarmonyBodyPublication.AuthorizedDefault(method, replacement)) return true;
             RejectedDetours++;
+            ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.InfrastructureDetour, method);
             return false;
         }
 
@@ -126,14 +193,14 @@ namespace LihuatLib.Mechanisms
                 return null;
             }
             if (NativeIlGuards.PublishHarmony(method, source, body, out replacement)) keepPin = true;
-            else HarmonyBodyPublication.Install(method, replacement, body, ref keepPin, ProtectedDestination(method));
+            else HarmonyBodyPublication.InstallRegistered(method, replacement, body, ref keepPin, ProtectedDestination(method));
             return replacement;
         }
 
         private static void CommitReverse(MethodBase method, MethodInfo replacement, object body, ref bool keepPin, MethodInfo source)
         {
             if (!ReferenceEquals(replacement, source)) HarmonyBodyPublication.InstallGuardedReverse(method, replacement, ref keepPin);
-            else HarmonyBodyPublication.Install(method, replacement, body, ref keepPin, ProtectedDestination(method));
+            else HarmonyBodyPublication.InstallRegistered(method, replacement, body, ref keepPin, ProtectedDestination(method));
             TrackPublication(method, replacement);
         }
 
@@ -158,19 +225,139 @@ namespace LihuatLib.Mechanisms
         {
             if (!Configuration.HighMechanismPolicy.NativeProtection)
             { WrapperPreparing?.Invoke(MethodIdentity.Declaration(original), patchInfo); return true; }
+            MethodBase declared = MethodIdentity.Declaration(original);
             MethodInfo control = NativeIlGuards.Control(original);
             if (control != null)
             {
-                Rejected += patchInfo.prefixes.Length + patchInfo.postfixes.Length + patchInfo.transpilers.Length
-                    + patchInfo.finalizers.Length + patchInfo.innerprefixes.Length + patchInfo.innerpostfixes.Length + patchInfo.innerfinalizers.Length;
-                patchInfo.prefixes = patchInfo.postfixes = patchInfo.transpilers = patchInfo.finalizers
-                    = patchInfo.innerprefixes = patchInfo.innerpostfixes = patchInfo.innerfinalizers = Array.Empty<Patch>();
+                TamperKind kind = IsProtectedInfrastructureDestination(declared)
+                    ? TamperKind.ProtectedHubTamper
+                    : TamperKind.PatchRejected;
+                RecordRejectedPatchOffenders(declared ?? original, patchInfo, kind);
+                Rejected += CountPatches(patchInfo);
+                ClearPatches(patchInfo);
                 result = control;
                 return false;
             }
+            if (protectedHubs.ContainsKey(declared) && !HasAnyAnchor(patchInfo))
+            {
+                int rejectedCount = CountPatches(patchInfo);
+                if (rejectedCount > 0)
+                {
+                    RecordRejectedPatchOffenders(declared, patchInfo, TamperKind.ProtectedHubTamper);
+                    Rejected += rejectedCount;
+                    NoteHubRejection(declared, patchInfo);
+                }
+                ClearPatches(patchInfo);
+                MethodInfo hubEntry = NativeIlGuards.CurrentEntry(declared);
+                if (hubEntry != null)
+                {
+                    result = hubEntry;
+                    return false;
+                }
+                if (original is MethodInfo originalInfo)
+                {
+                    result = originalInfo;
+                    return false;
+                }
+            }
+            ScannerSuppressionRegistry.HarmonyRequester(declared);
+            if (ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies
+                && StripSuppressedPatches(declared, patchInfo)
+                && CountPatches(patchInfo) == 0
+                && Harmony.GetPatchInfo(original) == null)
+            {
+                MethodInfo hubEntry = NativeIlGuards.CurrentEntry(declared);
+                if (hubEntry != null)
+                {
+                    result = hubEntry;
+                    return false;
+                }
+                if (original is MethodInfo originalInfo)
+                {
+                    result = originalInfo;
+                    return false;
+                }
+            }
             BeforeRebuild(original, patchInfo);
-            WrapperPreparing?.Invoke(MethodIdentity.Declaration(original), patchInfo);
+            WrapperPreparing?.Invoke(declared, patchInfo);
             return true;
+        }
+
+        private static int CountPatches(PatchInfo info) => info.prefixes.Length + info.postfixes.Length + info.transpilers.Length
+            + info.finalizers.Length + info.innerprefixes.Length + info.innerpostfixes.Length + info.innerfinalizers.Length;
+
+        private static void ClearPatches(PatchInfo info) => info.prefixes = info.postfixes = info.transpilers = info.finalizers
+            = info.innerprefixes = info.innerpostfixes = info.innerfinalizers = Array.Empty<Patch>();
+
+        private static bool HasAnyAnchor(PatchInfo info)
+            => info.prefixes.Any(Anchor) || info.postfixes.Any(Anchor) || info.transpilers.Any(Anchor) || info.finalizers.Any(Anchor)
+                || info.innerprefixes.Any(Anchor) || info.innerpostfixes.Any(Anchor) || info.innerfinalizers.Any(Anchor);
+
+        private static void NoteHubRejection(MethodBase original, PatchInfo info)
+        {
+            Patch first = info.prefixes.FirstOrDefault() ?? info.postfixes.FirstOrDefault() ?? info.transpilers.FirstOrDefault()
+                ?? info.finalizers.FirstOrDefault() ?? info.innerprefixes.FirstOrDefault()
+                ?? info.innerpostfixes.FirstOrDefault() ?? info.innerfinalizers.FirstOrDefault();
+            if (first != null) Note(original, first, "reject-hub");
+        }
+
+        private static void RecordRejectedPatchOffenders(MethodBase original, PatchInfo info, TamperKind kind)
+        {
+            foreach (Patch[] group in new[] { info.prefixes, info.postfixes, info.transpilers, info.finalizers,
+                info.innerprefixes, info.innerpostfixes, info.innerfinalizers })
+            {
+                for (int i = 0; i < group.Length; i++)
+                {
+                    Assembly offender = group[i]?.PatchMethod?.Module?.Assembly;
+                    if (offender != null) ScannerSuppressionRegistry.RecordViolation(offender, kind, original);
+                }
+            }
+        }
+
+        private static bool StripSuppressedPatches(MethodBase declared, PatchInfo info)
+        {
+            // Scope suppression strictly to protected infrastructure and runtime/patching hubs;
+            // never strip ordinary RimWorld gameplay patches even when LihuatLib/Traveler also guards that method.
+            if (!IsProtectedInfrastructureDestination(declared)) return false;
+            bool stripped = false;
+            info.prefixes = FilterSuppressed(declared, info.prefixes, ref stripped);
+            info.postfixes = FilterSuppressed(declared, info.postfixes, ref stripped);
+            info.transpilers = FilterSuppressed(declared, info.transpilers, ref stripped);
+            info.finalizers = FilterSuppressed(declared, info.finalizers, ref stripped);
+            info.innerprefixes = FilterSuppressed(declared, info.innerprefixes, ref stripped);
+            info.innerpostfixes = FilterSuppressed(declared, info.innerpostfixes, ref stripped);
+            info.innerfinalizers = FilterSuppressed(declared, info.innerfinalizers, ref stripped);
+            return stripped;
+        }
+
+        private static Patch[] FilterSuppressed(MethodBase original, Patch[] incoming, ref bool stripped)
+        {
+            if (incoming == null || incoming.Length == 0) return incoming;
+            List<Patch> kept = null;
+            for (int i = 0; i < incoming.Length; i++)
+            {
+                Patch patch = incoming[i];
+                Assembly ownerAsm = patch?.PatchMethod?.Module?.Assembly;
+                bool block = ownerAsm != null && ScannerSuppressionRegistry.IsSuppressed(ownerAsm)
+                    && (original?.Module.Assembly != ownerAsm || IsProtectedInfrastructureDestination(MethodIdentity.Declaration(original)));
+                if (block)
+                {
+                    if (kept == null)
+                    {
+                        kept = new List<Patch>(incoming.Length - 1);
+                        for (int k = 0; k < i; k++) kept.Add(incoming[k]);
+                    }
+                    stripped = true;
+                    Rejected++;
+                    ScannerSuppressionRegistry.RecordSuppressedOperation(ownerAsm, "HarmonyPatch", original);
+                    Note(original, patch, "suppress");
+                }
+                else if (kept != null)
+                {
+                    kept.Add(patch);
+                }
+            }
+            return kept == null ? incoming : kept.ToArray();
         }
 
         private static Patch Clone(Patch patch) => new Patch(new HarmonyMethod(patch.PatchMethod)
@@ -183,6 +370,13 @@ namespace LihuatLib.Mechanisms
             original = MethodIdentity.Declaration(original);
             if (snapshot == null) anchors.Remove(original);
             else anchors[original] = snapshot;
+            anchoredTranspilers.Clear();
+            foreach (Patch[][] groups in anchors.Values)
+            {
+                if (groups == null || groups.Length <= 2 || groups[2] == null) continue;
+                for (int i = 0; i < groups[2].Length; i++)
+                    if (groups[2][i]?.PatchMethod != null) anchoredTranspilers.TryAdd(groups[2][i].PatchMethod, 0);
+            }
         }
         private static Patch[][] Groups(HarmonyLib.Patches info) => new[]
         { info.Prefixes.ToArray(), info.Postfixes.ToArray(), info.Transpilers.ToArray(), info.Finalizers.ToArray(),
@@ -198,7 +392,11 @@ namespace LihuatLib.Mechanisms
                 var merged = new List<Patch>(saved[i] ?? Array.Empty<Patch>());
                 foreach (Patch patch in groups[i])
                     if (Anchor(patch) && (bootstrap || HarmonyPatchAuthority.Allows(method, patch.PatchMethod))
-                        && !merged.Any(p => p.PatchMethod == patch.PatchMethod && p.owner == patch.owner)) merged.Add(Clone(patch));
+                        && !merged.Any(p => p.PatchMethod == patch.PatchMethod && p.owner == patch.owner))
+                    {
+                        merged.Add(Clone(patch));
+                        if (i == 2 && patch.PatchMethod != null) anchoredTranspilers.TryAdd(patch.PatchMethod, 0);
+                    }
                 saved[i] = merged.ToArray();
             }
         }
@@ -216,7 +414,13 @@ namespace LihuatLib.Mechanisms
             {
                 bool anchored = saved?.Any(p => p.PatchMethod == patch.PatchMethod && p.owner == patch.owner) ?? false;
                 if (owned && !anchored)
-                { Rejected++; Note(original, patch, "reject"); continue; }
+                {
+                    Rejected++;
+                    Note(original, patch, "reject");
+                    Assembly offender = patch?.PatchMethod?.Module?.Assembly;
+                    if (offender != null) ScannerSuppressionRegistry.RecordViolation(offender, TamperKind.PatchRejected, original);
+                    continue;
+                }
                 if (anchored && result.Any(p => p.PatchMethod == patch.PatchMethod && p.owner == patch.owner))
                 { Rejected++; Note(original, patch, "reject-duplicate"); continue; }
                 result.Add(patch);
@@ -239,7 +443,7 @@ namespace LihuatLib.Mechanisms
         private static void BeforeRebuild(MethodBase original, PatchInfo patchInfo)
         {
             original = MethodIdentity.Declaration(original);
-            bool owned = GeneratedIntegrity.Owns(original) || integrityEntries.Contains(original);
+            bool owned = GeneratedIntegrity.Owns(original) || integrityEntries.Contains(original) || protectedHubs.ContainsKey(original);
             Patch[][] groups = { patchInfo.prefixes, patchInfo.postfixes, patchInfo.transpilers, patchInfo.finalizers, patchInfo.innerprefixes, patchInfo.innerpostfixes, patchInfo.innerfinalizers };
             if (!owned && !anchors.ContainsKey(original) && !groups.Any(g => g.Any(Anchor))) return;
             Capture(original, groups);

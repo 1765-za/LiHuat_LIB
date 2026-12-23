@@ -402,6 +402,10 @@ namespace LihuatLib.Mechanisms
 
         internal static void OnPawnErased(Pawn pawn, Corpse corpse, Map map, CellRect footprint, CellRect corpseFootprint)
         {
+            ProcessTemporaryDrawing(pawn, true, corpse);
+            DirtyMapMesh(map, footprint);
+            DirtyMapMesh(map, corpseFootprint);
+            if (pawn != null) PortraitsCache.SetDirty(pawn);
             if (!LibraryMod.RenderDefenseActive) return;
             if (pawn != null)
             {
@@ -409,18 +413,15 @@ namespace LihuatLib.Mechanisms
                 SuppressUnspawnedHeldItems(pawn);
             }
             if (corpse != null) RenderDefenseRegistry.SuppressThingInternal(corpse);
-            DirtyMapMesh(map, footprint);
-            DirtyMapMesh(map, corpseFootprint);
-            PurgeTemporaryDrawer(map, pawn, corpse);
             if (pawn != null) SuppressOwnedHosts(pawn, map);
         }
 
         internal static void OnThingSuppressed(Thing thing, Map map, CellRect footprint)
         {
-            if (!LibraryMod.RenderDefenseActive || thing == null) return;
-            RenderDefenseRegistry.SuppressThingInternal(thing);
+            if (thing == null) return;
+            ProcessTemporaryDrawing(thing, true);
             DirtyMapMesh(map, footprint);
-            PurgeTemporaryDrawer(map, thing, null);
+            if (LibraryMod.RenderDefenseActive) RenderDefenseRegistry.SuppressThingInternal(thing);
         }
 
         private static void SuppressUnspawnedHeldItems(Pawn pawn)
@@ -457,31 +458,27 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        private static void PurgeTemporaryDrawer(Map map, Thing first, Thing second)
+        internal static bool ProcessTemporaryDrawing(Thing target, bool remove, Thing companion = null)
         {
-            if (temporaryDrawables == null || (first == null && second == null)) return;
-            if (map != null)
-            {
-                PurgeTemporaryDrawerOnMap(map, first, second);
-                return;
-            }
             List<Map> maps = Find.Maps;
-            if (maps == null) return;
-            for (int i = 0; i < maps.Count; i++) PurgeTemporaryDrawerOnMap(maps[i], first, second);
-        }
-
-        private static void PurgeTemporaryDrawerOnMap(Map map, Thing first, Thing second)
-        {
-            TemporaryThingDrawer drawer = map?.temporaryThingDrawer;
-            if (drawer == null) return;
-            List<TemporaryThingDrawable> list = temporaryDrawables(drawer);
-            if (list == null || list.Count == 0) return;
-            for (int i = list.Count - 1; i >= 0; i--)
+            if (maps == null || temporaryDrawables == null) return false;
+            bool found = false;
+            for (int m = 0; m < maps.Count; m++)
             {
-                Thing item = list[i]?.thing;
-                if (item != null && (ReferenceEquals(item, first) || ReferenceEquals(item, second)))
+                Map map = maps[m];
+                if (map == null || map.Disposed || map.temporaryThingDrawer == null) continue;
+                List<TemporaryThingDrawable> list = temporaryDrawables(map.temporaryThingDrawer);
+                if (list == null) continue;
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    Thing item = list[i]?.thing;
+                    if (item == null || !ReferenceEquals(item, target) && !ReferenceEquals(item, companion)) continue;
+                    if (!remove) return true;
                     list.RemoveAt(i);
+                    found = true;
+                }
             }
+            return found;
         }
 
         private static void SuppressOwnedHosts(Pawn pawn, Map preferredMap)

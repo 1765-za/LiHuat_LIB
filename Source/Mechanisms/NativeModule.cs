@@ -52,6 +52,8 @@ namespace LihuatLib.Mechanisms
                 if (loaded != IntPtr.Zero) FreeLibrary(loaded);
                 failure = ExceptionDispatchInfo.Capture(new InvalidOperationException("Native startup failed during " + stage + ".", error));
             }
+            // Lock-free delegate CAS: safe under CLR module-init lock and backs up 0LihuatLoading's early hook.
+            Loading.ModLoadingHookBridge.Prepend(Loading.ModLoadingBootstrap.OnAfterAssembliesLoaded);
         }
 
         internal static void Require()

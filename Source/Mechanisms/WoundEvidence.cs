@@ -10,7 +10,6 @@ namespace LihuatLib.Mechanisms
     {
         [ThreadStatic] private static bool settling;
         [ThreadStatic] private static HashSet<Pawn> evaluating;
-        private static readonly AccessTools.FieldRef<Hediff, float> severity = AccessTools.FieldRefAccess<Hediff, float>("severityInt");
         private static readonly Func<BodyPartDef, Pawn, float> maximum = OriginalMethods.Create<Func<BodyPartDef, Pawn, float>>(
             AccessTools.Method(typeof(BodyPartDef), nameof(BodyPartDef.GetMaxHealth)));
 
@@ -64,7 +63,7 @@ namespace LihuatLib.Mechanisms
                     }
                     else if (hediff is Hediff_Injury injury)
                     {
-                        float amount = severity(hediff);
+                        float amount = Core.HediffSeverityAccess.Read(hediff);
                         if (amount > 0f && !float.IsNaN(amount) && !float.IsInfinity(amount))
                         {
                             if (!thresholdRead)
@@ -92,7 +91,8 @@ namespace LihuatLib.Mechanisms
                     for (int index = first; index >= 0; index = scratch.FollowingInjury(part, index))
                     {
                         Hediff_Injury injury = injuries[index];
-                        health = injury.destroysBodyParts ? health - severity(injury) : Mathf.Max(health - severity(injury), 1f);
+                        float damage = Core.HediffSeverityAccess.Read(injury);
+                        health = injury.destroysBodyParts ? health - damage : Mathf.Max(health - damage, 1f);
                     }
                     if (part.def.destroyableByDamage && Mathf.RoundToInt(Mathf.Max(health, 0f)) == 0)
                     {

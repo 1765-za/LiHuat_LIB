@@ -11,7 +11,7 @@ namespace LihuatLib.Presentation
         public const float DefaultDuration=.42f;
         public MonochromeImpact()
         {
-            material=new Material(Verse.DefDatabase<Verse.ShaderDef>.GetNamed("Lihuat_MonochromeImpact").Shader){name="LihuatMonochromeImpact",hideFlags=HideFlags.HideAndDontSave};
+            material=new Material(Verse.DefDatabase<Verse.ShaderDef>.GetNamed("Lihuat_MonochromeImpact").Shader){name="LihuatMonochromeImpact"};
         }
         // Input must be the world camera image before UI composition; the caller owns both targets.
         public bool Render(RenderTexture source,RenderTexture destination,float elapsedSeconds,

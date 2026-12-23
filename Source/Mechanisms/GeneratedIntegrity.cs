@@ -23,13 +23,20 @@ namespace LihuatLib.Mechanisms
             random = new Random(BitConverter.ToInt32(seed, 0));
         }
         private int Mask() { int mask = random.Next(1, int.MaxValue); masks.Add(mask); return mask; }
-        private DynamicMethod Method(Type result, Type[] parameters) => new DynamicMethod(Guid.NewGuid().ToString("N"), result, parameters, typeof(GeneratedIntegrity).Module, true);
+        private DynamicMethod Method(Type result, Type[] parameters)
+        {
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+            var dynamicMethod = new DynamicMethod(Guid.NewGuid().ToString("N"), result, parameters, typeof(GeneratedIntegrity).Module, true);
+            DynamicWriteCatalogue.Register(dynamicMethod);
+            return dynamicMethod;
+        }
         private void EncodeBoolean(ILGenerator il)
         {
             int mask = Mask(); il.Emit(OpCodes.Ldc_I4, mask); il.Emit(OpCodes.Xor); il.Emit(OpCodes.Ldc_I4, mask); il.Emit(OpCodes.Xor);
         }
         public Func<float, bool> Finite()
         {
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             DynamicMethod method = Method(typeof(bool), new[] { typeof(float) }); ILGenerator il = method.GetILGenerator();
             int variant = random.Next(3); masks.Add(variant);
             if (variant == 0)
@@ -48,6 +55,7 @@ namespace LihuatLib.Mechanisms
         }
         public Func<MemberInfo, bool> Ownership()
         {
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             DynamicMethod method = Method(typeof(bool), new[] { typeof(MemberInfo) });
             ILGenerator il = method.GetILGenerator(); Label empty = il.DefineLabel();
             Label declared = il.DefineLabel(), assembly = il.DefineLabel();
@@ -73,6 +81,7 @@ namespace LihuatLib.Mechanisms
         {
             CodePublicationAuthority.RequireCaller();
             CodePublicationAuthority.RequireBlueprint(source);
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             source = MethodIdentity.Declaration(source);
             if (methods.TryGetValue(source, out DynamicMethod existing)) return existing;
             ParameterInfo[] parameters = source.GetParameters();

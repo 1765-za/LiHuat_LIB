@@ -14,7 +14,9 @@ namespace LihuatLib.StarBlood
         private readonly object[] originals = new object[fields.Length];
         private readonly PawnOwnedStructures owned;
         internal IEnumerable<object> Owners => owned.Nodes;
-        internal static bool IsRoot(FieldInfo field) => roots.Contains(field) || IsComponentRoot(field);
+        internal static bool IsRoot(FieldInfo field) => roots.Contains(field) || IsComponentRoot(field) || IsHolderCache(field);
+        internal static bool IsHolderCache(FieldInfo field) => field.DeclaringType == typeof(Thing)
+            && field.Name is "cachedHolder" or "cachedIsHolder" or "cachedTickable";
         internal static bool IsComponentRoot(FieldInfo field) => field.DeclaringType == typeof(ThingWithComps) && field.Name == "comps";
 
         internal PawnRuntimeComponents(Pawn pawn)

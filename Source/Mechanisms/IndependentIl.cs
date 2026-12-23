@@ -9,16 +9,36 @@ namespace LihuatLib.Mechanisms
     internal static class IndependentIl
     {
         internal static Type ResultType(MethodBase method) => method is MethodInfo info ? info.ReturnType : typeof(void);
-        internal static Type[] Parameters(MethodBase method) => (method.IsStatic ? Type.EmptyTypes
-            : new[] { method.DeclaringType.IsValueType ? method.DeclaringType.MakeByRefType() : method.DeclaringType })
-            .Concat(method.GetParameters().Select(p => p.ParameterType)).ToArray();
+        internal static Type InstanceType(MethodBase method) => method.DeclaringType.IsValueType
+            ? method.DeclaringType.MakeByRefType() : method.DeclaringType;
 
-        internal static DynamicMethod New(MethodBase method) => new DynamicMethod(Guid.NewGuid().ToString("N"),
-            ResultType(method), Parameters(method), method.Module, true);
+        internal static Type[] Parameters(MethodBase method) => Signature(method, method.GetParameters());
+
+        internal static Type[] Signature(MethodBase method, ParameterInfo[] parameters, Type result = null)
+        {
+            int offset = method.IsStatic ? 0 : 1;
+            int count = parameters.Length + offset + (result == null ? 0 : 1);
+            if (count == 0) return Type.EmptyTypes;
+            var types = new Type[count];
+            if (offset != 0) types[0] = InstanceType(method);
+            for (int i = 0; i < parameters.Length; i++) types[i + offset] = parameters[i].ParameterType;
+            if (result != null) types[^1] = result;
+            return types;
+        }
+
+        internal static DynamicMethod New(MethodBase method) => New(method, Parameters(method));
+        internal static DynamicMethod New(MethodBase method, Type[] signature)
+        {
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+            var dynamicMethod = new DynamicMethod(Guid.NewGuid().ToString("N"), ResultType(method), signature, method.Module, true);
+            DynamicWriteCatalogue.Register(dynamicMethod);
+            return dynamicMethod;
+        }
 
         internal static DynamicMethod Clone(MethodBase method, Func<MethodInfo, bool, MethodInfo> remap = null,
             Func<ILGenerator, OpCode, object, bool> rewrite = null)
         {
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             MethodBody body = NativeRuntime.SourceBody(method) ?? throw new InvalidOperationException("Missing metadata IL: " + method);
             DynamicMethod result = New(method);
             result.InitLocals = body.InitLocals;
@@ -49,7 +69,8 @@ namespace LihuatLib.Mechanisms
                     || !inputs[i + offset].ParameterType.IsAssignableFrom(signature[arguments[i]])
                         && !Dereferences(signature[arguments[i]], inputs[i + offset].ParameterType))
                     throw new ArgumentException("Gate argument type differs at " + i);
-            DynamicMethod wrapper = New(original);
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+            DynamicMethod wrapper = New(original, signature);
             ILGenerator il = wrapper.GetILGenerator();
             if (tag.HasValue) il.Emit(OpCodes.Ldc_I4, tag.Value);
             for (int i = 0; i < arguments.Length; i++)
@@ -105,7 +126,7 @@ namespace LihuatLib.Mechanisms
             && !source.GetElementType().IsValueType && destination.IsAssignableFrom(source.GetElementType());
 
         internal static Delegate Compile(DynamicMethod method) => method.CreateDelegate(
-            Expression.GetDelegateType(Parameters(method).Concat(new[] { method.ReturnType }).ToArray()));
+            Expression.GetDelegateType(Signature(method, method.GetParameters(), method.ReturnType)));
 
         internal static DynamicMethod Filter(MethodInfo original, MethodInfo continuation, MethodInfo filter)
         {
@@ -113,7 +134,8 @@ namespace LihuatLib.Mechanisms
             if (!filter.IsStatic || original.ReturnType == typeof(void) || filter.ReturnType != original.ReturnType
                 || !filter.GetParameters().Select(p => p.ParameterType).SequenceEqual(signature.Concat(new[] { original.ReturnType })))
                 throw new ArgumentException("A result filter must accept the full entry signature followed by its result.", nameof(filter));
-            DynamicMethod wrapper = New(original);
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+            DynamicMethod wrapper = New(original, signature);
             ILGenerator il = wrapper.GetILGenerator();
             LocalBuilder result = il.DeclareLocal(original.ReturnType);
             for (int i = 0; i < signature.Length; i++) il.Emit(OpCodes.Ldarg, (short)i);

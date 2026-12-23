@@ -81,7 +81,7 @@ namespace LihuatLib.Mechanisms
         {
             if (key.Root is not MethodInfo root) return;
             readyByKind[(int)key.Kind]?.Enqueue(root);
-            if (key.Kind == LifeAnalysisKind.Counter && !LifeAnalysisPreparation.Ready)
+            if (key.Kind == LifeAnalysisKind.Counter && !LifeAnalysisPreparation.AnalysisFinished)
                 publishedCounters.Add(root);
         }
         internal void FinishLoading()
@@ -257,7 +257,7 @@ namespace LihuatLib.Mechanisms
                     for (int i = 0; i < remove.Count; i++) startupValidated.Remove(remove[i]);
             }
         }
-        private static bool CanReuseStartupValidation(bool startup) => startup && LibraryMod.UseDualNative && !LifeAnalysisPreparation.Ready
+        private static bool CanReuseStartupValidation(bool startup) => startup && LibraryMod.UseDualNative && !LifeAnalysisPreparation.AnalysisFinished
             && RuntimeBodyBoundary.Installed && PatchIntegrity.Installed;
         internal static void Initialize(string directory, IEnumerable<LifeCacheOwner> owners, LifeLoadingAnalysis loading = null)
         {
@@ -299,7 +299,7 @@ namespace LihuatLib.Mechanisms
             Entry entry = entries[key];
             if (entry.Result != null) return entry.Result;
             if (!TryReadStableValidationVersion(out _)) return new LifeAnalysisResult { Limited = 1 };
-            bool runtime = LifeAnalysisPreparation.Ready;
+            bool runtime = LifeAnalysisPreparation.AnalysisFinished;
             long started = runtime ? Stopwatch.GetTimestamp() : 0;
             if (runtime) RuntimeDemandAnalyses++;
             if (entry.Work.Running)
@@ -570,7 +570,7 @@ namespace LihuatLib.Mechanisms
                             work.Inputs[method] = Capture(method, false, startup);
                         work.Missing.Clear();
                     }
-                    bool runtime = LifeAnalysisPreparation.Ready;
+                    bool runtime = LifeAnalysisPreparation.AnalysisFinished;
                     if (startup && !runtime && !work.CacheChecked && waiting.Count > 1) ScheduleStartupBatch();
                     else
                     {
@@ -586,7 +586,7 @@ namespace LihuatLib.Mechanisms
             }
             MaximumPumpMilliseconds = Math.Max(MaximumPumpMilliseconds, Elapsed(started));
             if (!startup) ReleaseSnapshots();
-            if (LifeAnalysisPreparation.Ready) MaximumRuntimePumpMilliseconds = Math.Max(MaximumRuntimePumpMilliseconds, Elapsed(started));
+            if (LifeAnalysisPreparation.AnalysisFinished) MaximumRuntimePumpMilliseconds = Math.Max(MaximumRuntimePumpMilliseconds, Elapsed(started));
             if (startup && Pending > 0 && Stopwatch.GetTimestamp() >= nextProgress)
             {
                 nextProgress = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 15;
@@ -778,7 +778,8 @@ namespace LihuatLib.Mechanisms
                 var methods = unresolved.Values.SelectMany(value => value).Distinct().ToArray(); unresolved.Clear();
                 foreach (MethodInfo method in methods) Invalidate(method);
             }
-            if (StarBlood.LifeAnalysisPreparation.Ready && LibraryCapabilities.Has(LibraryCapability.Regeneration)) RegenerationGuard.Discover();
+            if (LifeAnalysisPreparation.AnalysisFinished && !LibraryPreparation.Aborted
+                && LibraryCapabilities.Has(LibraryCapability.Regeneration)) RegenerationGuard.Discover();
         }
     }
 

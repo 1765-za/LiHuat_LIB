@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
 using HarmonyLib;
 using LihuatLib.Core;
 using LihuatLib.Dispatching;
@@ -13,12 +17,42 @@ namespace LihuatLib.Loading
 {
     internal static class DefinitionMutationBoundary
     {
+        private const int ParallelTypeThreshold = 64;
+        private const int MaxChunkTypes = 256;
+
+        private readonly struct TypeChunk
+        {
+            internal readonly Module Module;
+            internal readonly List<Type> Types;
+            internal readonly int Start;
+            internal readonly int Count;
+
+            internal TypeChunk(Module module, List<Type> types, int start, int count)
+            {
+                Module = module;
+                Types = types;
+                Start = start;
+                Count = count;
+            }
+        }
+
+        private struct ChunkResult
+        {
+            internal List<MethodBase> Matches;
+            internal int Unavailable;
+        }
+
         private static readonly MethodInfo setReferenceMethod = AccessTools.Method(typeof(DefinitionArrayWrites), nameof(DefinitionArrayWrites.SetReference));
+        private static readonly DispatchMethod rewriteDispatch = new(typeof(DefinitionMutationBoundary), nameof(Rewrite)) { order = 42300 };
         private static readonly sbyte[] singleOperandSize = BuildOperandSizes(false);
         private static readonly sbyte[] extendedOperandSize = BuildOperandSizes(true);
 
         internal static int ProtectedMethods { get; private set; }
         internal static int UnavailableMethods { get; private set; }
+        internal static double TotalScanMs { get; private set; }
+        internal static double TotalRegisterMs { get; private set; }
+        internal static int LastWorkers { get; private set; }
+        internal static int LastChunks { get; private set; }
 
         private static sbyte[] BuildOperandSizes(bool extended)
         {
@@ -49,44 +83,220 @@ namespace LihuatLib.Loading
 
         internal static void Install(IEnumerable<Type> types)
         {
-            Assembly gameAssembly = typeof(Pawn).Assembly;
-            Assembly harmonyAssembly = typeof(Harmony).Assembly;
-            var moduleCaches = new Dictionary<Module, (Dictionary<int, bool> Fields, Dictionary<int, bool> Calls)>();
+            var scanWatch = Stopwatch.StartNew();
+            (List<MethodBase> matches, int unavailable, int workers, int chunkCount) = ScanTypes(types);
+            scanWatch.Stop();
+            TotalScanMs += scanWatch.Elapsed.TotalMilliseconds;
+            LastWorkers = workers;
+            LastChunks = chunkCount;
+            UnavailableMethods += unavailable;
+            if (matches.Count == 0) return;
 
-            foreach (Type type in types)
+            var registerWatch = Stopwatch.StartNew();
+            for (int i = 0; i < matches.Count; i++)
             {
-                Assembly asm = type.Assembly;
-                if (asm == gameAssembly || asm == harmonyAssembly
-                    || InfrastructureAssemblies.Contains(asm) || type.ContainsGenericParameters) continue;
-
-                Module module = type.Module;
-                if (!moduleCaches.TryGetValue(module, out var cache))
-                {
-                    cache = (new Dictionary<int, bool>(), new Dictionary<int, bool>());
-                    moduleCaches[module] = cache;
-                }
-
-                bool? typeHasArrayFields = null;
-                MethodInfo[] declaredMethods = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
-                ConstructorInfo[] declaredCtors = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                ConstructorInfo cctor = type.TypeInitializer;
-
-                for (int i = 0; i < declaredMethods.Length; i++)
-                    InspectAndRegister(declaredMethods[i], type, module, cache.Fields, cache.Calls, ref typeHasArrayFields);
-                for (int i = 0; i < declaredCtors.Length; i++)
-                    InspectAndRegister(declaredCtors[i], type, module, cache.Fields, cache.Calls, ref typeHasArrayFields);
-                if (cctor != null)
-                    InspectAndRegister(cctor, type, module, cache.Fields, cache.Calls, ref typeHasArrayFields);
+                MethodBase method = matches[i];
+                try { NativeDispatcher.Register(method, transpiler: rewriteDispatch); }
+                catch (Exception error) { throw new InvalidOperationException("Definition writer installation failed: " + method.DeclaringType.FullName + "." + method.Name, error); }
+                ProtectedMethods++;
             }
+            registerWatch.Stop();
+            TotalRegisterMs += registerWatch.Elapsed.TotalMilliseconds;
         }
 
-        private static void InspectAndRegister(MethodBase method, Type declaringType, Module module,
-            Dictionary<int, bool> fieldCache, Dictionary<int, bool> callCache, ref bool? typeHasArrayFields)
+        internal static (List<MethodBase> Matches, int Unavailable, int Workers, int Chunks) ScanTypes(
+            IEnumerable<Type> types, int maxWorkersOverride = 0)
+        {
+            var matches = new List<MethodBase>();
+            if (types == null) return (matches, 0, 1, 0);
+
+            Assembly gameAssembly = typeof(Pawn).Assembly;
+            Assembly harmonyAssembly = typeof(Harmony).Assembly;
+            var assemblyAllowed = new Dictionary<Assembly, bool>();
+            var moduleOrder = new List<Module>();
+            var typesByModule = new Dictionary<Module, List<Type>>();
+            int totalTypes = 0;
+
+            // Filter and group on the calling thread so InfrastructureAssemblies trust observations
+            // and module ordering stay deterministic.
+            foreach (Type type in types)
+            {
+                if (type == null || type.ContainsGenericParameters) continue;
+                Assembly asm = type.Assembly;
+                if (!assemblyAllowed.TryGetValue(asm, out bool allowed))
+                {
+                    allowed = asm != gameAssembly && asm != harmonyAssembly && !InfrastructureAssemblies.Contains(asm);
+                    assemblyAllowed[asm] = allowed;
+                }
+                if (!allowed) continue;
+
+                Module module = type.Module;
+                if (!typesByModule.TryGetValue(module, out List<Type> list))
+                {
+                    list = new List<Type>();
+                    typesByModule[module] = list;
+                    moduleOrder.Add(module);
+                }
+                list.Add(type);
+                totalTypes++;
+            }
+
+            if (totalTypes == 0) return (matches, 0, 1, 0);
+
+            int configuredMaxWorkers = maxWorkersOverride > 0
+                ? maxWorkersOverride
+                : Math.Clamp(Environment.ProcessorCount / 2, 2, 12);
+            int chunkLimit = moduleOrder.Count == 1 && totalTypes >= ParallelTypeThreshold && configuredMaxWorkers > 1
+                ? Math.Max(32, (totalTypes + configuredMaxWorkers - 1) / configuredMaxWorkers)
+                : MaxChunkTypes;
+
+            var chunks = new List<TypeChunk>(moduleOrder.Count);
+            for (int i = 0; i < moduleOrder.Count; i++)
+            {
+                Module module = moduleOrder[i];
+                List<Type> list = typesByModule[module];
+                for (int offset = 0; offset < list.Count; offset += chunkLimit)
+                {
+                    int count = Math.Min(chunkLimit, list.Count - offset);
+                    chunks.Add(new TypeChunk(module, list, offset, count));
+                }
+            }
+
+            HashSet<MethodBase> providerTargets = SnapshotProviderTargetsSafe();
+            var results = new ChunkResult[chunks.Count];
+            int workers = totalTypes >= ParallelTypeThreshold && chunks.Count > 1 && configuredMaxWorkers > 1
+                ? Math.Min(chunks.Count, configuredMaxWorkers)
+                : 1;
+
+            if (workers == 1)
+            {
+                for (int i = 0; i < chunks.Count; i++)
+                    results[i] = ScanChunk(chunks[i], providerTargets);
+            }
+            else
+            {
+                // Longest-processing-time-first dynamic work stealing prevents large assemblies
+                // from leaving a single-thread tail while keeping final merge order exact.
+                var schedule = new int[chunks.Count];
+                for (int i = 0; i < schedule.Length; i++) schedule[i] = i;
+                Array.Sort(schedule, (a, b) => chunks[b].Count.CompareTo(chunks[a].Count));
+
+                int nextWork = -1;
+                ExceptionDispatchInfo firstError = null;
+                Parallel.For(0, workers, new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = workers,
+                    TaskScheduler = TaskScheduler.Default
+                }, _ =>
+                {
+                    while (true)
+                    {
+                        if (Volatile.Read(ref firstError) != null) return;
+                        int pos = Interlocked.Increment(ref nextWork);
+                        if (pos >= schedule.Length) return;
+                        int slot = schedule[pos];
+                        try
+                        {
+                            results[slot] = ScanChunk(chunks[slot], providerTargets);
+                        }
+                        catch (Exception error)
+                        {
+                            Interlocked.CompareExchange(ref firstError, ExceptionDispatchInfo.Capture(error), null);
+                            return;
+                        }
+                    }
+                });
+                firstError?.Throw();
+            }
+
+            int unavailable = 0;
+            for (int i = 0; i < results.Length; i++)
+            {
+                unavailable += results[i].Unavailable;
+                List<MethodBase> chunkMatches = results[i].Matches;
+                if (chunkMatches != null) matches.AddRange(chunkMatches);
+            }
+            return (matches, unavailable, workers, chunks.Count);
+        }
+
+        private static HashSet<MethodBase> SnapshotProviderTargetsSafe()
+        {
+            try { return Integrations.HarmonyBodyPublication.SnapshotProviderTargets(); }
+            catch { return null; }
+        }
+
+        private static MethodBody ReadSourceBody(MethodBase method, HashSet<MethodBase> providerTargets)
+        {
+            MethodBody captured = NativeRuntime.CapturedSourceBody(method);
+            if (captured != null) return captured;
+            if (providerTargets == null)
+                return Integrations.HarmonyBodyPublication.ReadSource(MethodIdentity.Declaration(method));
+            if (providerTargets.Count > 0)
+            {
+                MethodBase declared = MethodIdentity.Declaration(method);
+                if (providerTargets.Contains(declared))
+                    return Integrations.HarmonyBodyPublication.ReadSource(declared);
+                if ((declared.IsGenericMethod || declared.DeclaringType?.IsGenericType == true)
+                    && !declared.Module.Assembly.IsDynamic)
+                {
+                    MethodBase def = declared.Module.ResolveMethod(declared.MetadataToken);
+                    if (def != null && providerTargets.Contains(def))
+                        return Integrations.HarmonyBodyPublication.ReadSource(declared);
+                }
+            }
+            return method.GetMethodBody();
+        }
+
+        private static ChunkResult ScanChunk(in TypeChunk chunk, HashSet<MethodBase> providerTargets)
+        {
+            using var _ = ScannerSuppressionRegistry.EnterInternalRead();
+            var fieldCache = new Dictionary<int, bool>();
+            var callCache = new Dictionary<int, bool>();
+            List<MethodBase> matches = null;
+            int unavailable = 0;
+            int end = chunk.Start + chunk.Count;
+            Module module = chunk.Module;
+
+            for (int t = chunk.Start; t < end; t++)
+            {
+                Type type = chunk.Types[t];
+                bool? typeHasArrayFields = null;
+                MethodInfo[] declaredMethods;
+                ConstructorInfo[] declaredCtors;
+                ConstructorInfo cctor;
+                try
+                {
+                    declaredMethods = type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
+                    declaredCtors = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    cctor = type.TypeInitializer;
+                }
+                catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error)
+                    || (type.Assembly.IsDynamic && (error is NotSupportedException || error is InvalidOperationException)))
+                {
+                    unavailable++;
+                    continue;
+                }
+
+                for (int i = 0; i < declaredMethods.Length; i++)
+                    InspectMethod(declaredMethods[i], type, module, fieldCache, callCache, providerTargets, ref typeHasArrayFields, ref matches, ref unavailable);
+                for (int i = 0; i < declaredCtors.Length; i++)
+                    InspectMethod(declaredCtors[i], type, module, fieldCache, callCache, providerTargets, ref typeHasArrayFields, ref matches, ref unavailable);
+                if (cctor != null)
+                    InspectMethod(cctor, type, module, fieldCache, callCache, providerTargets, ref typeHasArrayFields, ref matches, ref unavailable);
+            }
+
+            return new ChunkResult { Matches = matches, Unavailable = unavailable };
+        }
+
+        private static void InspectMethod(MethodBase method, Type declaringType, Module module,
+            Dictionary<int, bool> fieldCache, Dictionary<int, bool> callCache,
+            HashSet<MethodBase> providerTargets, ref bool? typeHasArrayFields,
+            ref List<MethodBase> matches, ref int unavailable)
         {
             if (method.IsAbstract || method.ContainsGenericParameters) return;
             try
             {
-                MethodBody body = NativeRuntime.SourceBody(method);
+                MethodBody body = ReadSourceBody(method, providerTargets);
                 if (body == null) return;
                 byte[] il = CilRewrite.ReadSource(method, body);
                 int scan = ScanRawIl(il, module, method, fieldCache, callCache);
@@ -100,11 +310,10 @@ namespace LihuatLib.Loading
                     && !(lines.Any(line => line.opcode == OpCodes.Stelem_Ref) && TargetsArray(method, declaringType, ref typeHasArrayFields)))
                     return;
             }
-            catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error))
-            { UnavailableMethods++; return; }
-            try { NativeDispatcher.Register(method, transpiler: new DispatchMethod(typeof(DefinitionMutationBoundary), nameof(Rewrite)) { order = 42300 }); }
-            catch (Exception error) { throw new InvalidOperationException("Definition writer installation failed: " + method.DeclaringType.FullName + "." + method.Name, error); }
-            ProtectedMethods++;
+            catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error)
+                || (declaringType.Assembly.IsDynamic && (error is NotSupportedException || error is InvalidOperationException)))
+            { unavailable++; return; }
+            (matches ??= new List<MethodBase>()).Add(method);
         }
 
         private static int ScanRawIl(byte[] body, Module module, MethodBase method,

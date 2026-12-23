@@ -195,6 +195,7 @@ namespace LihuatLib.Mechanisms
         }
         internal byte[] ReadEffectiveBody(MethodInfo method)
         {
+            using var internalRead = ScannerSuppressionRegistry.EnterInternalRead();
             method = MethodIdentity.Declaration(method);
             if (!HasMetadataBody(method)) return null;
             try

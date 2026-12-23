@@ -14,6 +14,19 @@ namespace LihuatLib.Mechanisms
 {
     internal static class DynamicWriteCatalogue
     {
+        internal readonly struct OwnedEmissionScope : IDisposable
+        {
+            private readonly bool active;
+            internal OwnedEmissionScope(bool enter)
+            {
+                active = enter;
+                if (active) ownedEmissionDepth++;
+            }
+            public void Dispose()
+            {
+                if (active) ownedEmissionDepth--;
+            }
+        }
         internal sealed class Entry
         {
             internal readonly bool Trusted;
@@ -30,13 +43,22 @@ namespace LihuatLib.Mechanisms
                 OwnedEmission = InfrastructureAssemblies.Contains(creator);
                 Trusted = OwnedEmission || creator == typeof(Pawn).Assembly;
             }
+            internal Entry(bool owned)
+            {
+                OwnedEmission = owned;
+                Trusted = owned;
+            }
         }
         private static readonly ConditionalWeakTable<DynamicMethod, Entry> methods = new ConditionalWeakTable<DynamicMethod, Entry>();
         private static readonly ConditionalWeakTable<ILGenerator, Entry> generators = new();
         internal static readonly Type GeneratorType = typeof(ILGenerator).Assembly.GetType("System.Reflection.Emit.DynamicILGenerator", true);
+        internal static readonly Type RuntimeGeneratorType = typeof(ILGenerator).Assembly.GetType("System.Reflection.Emit.RuntimeILGenerator", false);
         private static readonly FieldInfo owner = AccessTools.Field(GeneratorType, "m_methodBuilder");
         internal static bool Ready;
         [ThreadStatic] internal static bool Building;
+        [ThreadStatic] private static int ownedEmissionDepth;
+        internal static bool InOwnedEmission => ownedEmissionDepth > 0;
+        internal static OwnedEmissionScope EnterOwnedEmission() => new(true);
 
         internal static void Observe(ILGenerator generator, OpCode opcode, FieldInfo field)
         {
@@ -119,11 +141,14 @@ namespace LihuatLib.Mechanisms
             entry.Generator = generator;
             return entry;
         }
-        internal static bool OwnsEmission(ILGenerator generator) => GeneratorType.IsInstanceOfType(generator) && For(generator).OwnedEmission;
-        internal static bool OwnsMethod(DynamicMethod method) => Register(method).OwnedEmission;
+        internal static bool OwnsEmission(ILGenerator generator)
+            => InOwnedEmission || (generator != null && GeneratorType.IsInstanceOfType(generator) && For(generator).OwnedEmission);
+        internal static bool OwnsMethod(DynamicMethod method) => InOwnedEmission || (method != null && Register(method).OwnedEmission);
+        internal static bool OwnsIlInfo(DynamicILInfo info) => InOwnedEmission || (info?.DynamicMethod != null && Register(info.DynamicMethod).OwnedEmission);
         internal static Entry Register(DynamicMethod method)
         {
             if (methods.TryGetValue(method, out Entry entry)) return entry;
+            if (InOwnedEmission) return methods.GetValue(method, static _ => new Entry(true));
             Assembly creator = Creator();
             return methods.GetValue(method, _ => new Entry(creator));
         }

@@ -344,6 +344,7 @@ namespace LihuatLib.Mechanisms
 
         private static byte[] ReadLiveIl(MethodInfo method)
         {
+            using var internalRead = ScannerSuppressionRegistry.EnterInternalRead();
             try
             {
                 byte[] captured = NativeRuntime.CapturedSourceBody(method)?.GetILAsByteArray();

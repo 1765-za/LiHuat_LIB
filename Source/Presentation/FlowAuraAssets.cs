@@ -19,7 +19,7 @@ namespace LihuatLib.Presentation
             Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_FlowAura", false)?.Shader;
             Noise = bundle.LoadAsset<Texture2D>("FlowNoise");
             if (Shader == null || Noise == null) throw new InvalidDataException("Incomplete Lihuat flow aura assets");
-            Quad = new Mesh { name = "LihuatFlowAuraQuad", hideFlags = HideFlags.HideAndDontSave };
+            Quad = new Mesh { name = "LihuatFlowAuraQuad" };
             Quad.vertices = new[] { new Vector3(-.5f, 0f, -.5f), new Vector3(-.5f, 0f, .5f),
                 new Vector3(.5f, 0f, .5f), new Vector3(.5f, 0f, -.5f) };
             Quad.uv = new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.right };

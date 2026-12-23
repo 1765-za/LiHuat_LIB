@@ -20,6 +20,7 @@ namespace LihuatLib.Dispatching
             internal DynamicMethod Build(MethodInfo body) => DispatchCompiler.Build(Target, body, Handlers);
         }
         private static readonly Dictionary<MethodBase, Entry> entries = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<MethodBase, int> registeredTranspilerCounts = new();
         private const string LayerId = "LihuatLib.Dispatching.Gameplay";
         private const int LayerOrder = 500;
         public static int Count => entries.Count;
@@ -32,7 +33,33 @@ namespace LihuatLib.Dispatching
         public static void InstallAssembly(Assembly assembly)
         {
             CodePublicationAuthority.RequireCaller();
-            InstallTypes(assembly.GetTypes().Where(t => t.IsDefined(typeof(DispatchTargetAttribute))).ToArray());
+            if (assembly == null) throw new ArgumentNullException(nameof(assembly));
+            bool isolate = NativeIlGuards.CurrentScopeIsolated;
+            Type[] allTypes;
+            try { allTypes = assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException error)
+            {
+                if (!isolate) throw;
+                NativeIlGuards.NotifyAmbientFailure(null, new InvalidOperationException(
+                    "Partial type load while scanning dispatch assembly " + assembly.GetName().Name + ": " + error.Message, error));
+                allTypes = error.Types?.Where(t => t != null).ToArray() ?? Array.Empty<Type>();
+            }
+            var adapters = new List<Type>();
+            for (int i = 0; i < allTypes.Length; i++)
+            {
+                Type type = allTypes[i];
+                if (type == null) continue;
+                try
+                {
+                    if (type.IsDefined(typeof(DispatchTargetAttribute))) adapters.Add(type);
+                }
+                catch (Exception error) when (isolate)
+                {
+                    NativeIlGuards.NotifyAmbientFailure(null, new InvalidOperationException(
+                        "Dispatch attribute read failed for " + type.FullName + ": " + error.Message, error));
+                }
+            }
+            InstallTypes(adapters.ToArray());
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -44,11 +71,63 @@ namespace LihuatLib.Dispatching
 
         private static void InstallTypes(Type[] types)
         {
-            using (var scope = NativeIlGuards.InstallScope())
+            using (var scope = NativeIlGuards.JoinOrOpenInstallScope())
             {
-                foreach (var group in types.SelectMany(DispatchMetadata.Read).GroupBy(item => item.Target))
-                    Add(group.Key, group.Select(item => item.Handler).ToArray());
+                bool isolate = NativeIlGuards.CurrentScopeIsolated;
+                var grouped = new Dictionary<MethodBase, List<DispatchHandler>>();
+                var targetOrder = new List<MethodBase>();
+                if (types != null)
+                {
+                    for (int i = 0; i < types.Length; i++)
+                    {
+                        Type type = types[i];
+                        if (type == null) continue;
+                        if (!isolate)
+                        {
+                            CollectMetadata(type, grouped, targetOrder);
+                            continue;
+                        }
+                        try { CollectMetadata(type, grouped, targetOrder); }
+                        catch (Exception error)
+                        {
+                            NativeIlGuards.NotifyAmbientFailure(null, new InvalidOperationException(
+                                "Dispatch metadata read failed for " + type.FullName + ": " + error.Message, error));
+                        }
+                    }
+                }
+                for (int i = 0; i < targetOrder.Count; i++)
+                {
+                    MethodBase target = targetOrder[i];
+                    DispatchHandler[] handlers = grouped[target].ToArray();
+                    if (!isolate)
+                    {
+                        Add(target, handlers);
+                        continue;
+                    }
+                    try { Add(target, handlers); }
+                    catch (Exception error)
+                    {
+                        NativeIlGuards.NotifyAmbientFailure(target, error);
+                    }
+                }
                 scope.Commit();
+            }
+        }
+
+        private static void CollectMetadata(Type type, Dictionary<MethodBase, List<DispatchHandler>> grouped, List<MethodBase> targetOrder)
+        {
+            var buffered = new List<(MethodBase Target, DispatchHandler Handler)>();
+            foreach (var item in DispatchMetadata.Read(type)) buffered.Add(item);
+            for (int i = 0; i < buffered.Count; i++)
+            {
+                var item = buffered[i];
+                if (!grouped.TryGetValue(item.Target, out List<DispatchHandler> list))
+                {
+                    list = new List<DispatchHandler>();
+                    grouped.Add(item.Target, list);
+                    targetOrder.Add(item.Target);
+                }
+                list.Add(item.Handler);
             }
         }
 
@@ -80,14 +159,20 @@ namespace LihuatLib.Dispatching
             {
                 if (!handler.Method.IsStatic || handler.Method.ContainsGenericParameters || !CodePublicationAuthority.Metadata(handler.Method))
                     throw new ArgumentException("Dispatcher callback must be registered static metadata: " + handler.Method);
-                if (next.Any(h => h.Identity == handler.Identity)) throw new InvalidOperationException("Duplicate dispatcher callback: " + handler.Method);
-                if (next.Any(h => h.Phase == handler.Phase && h.Priority == handler.Priority && h.Order == handler.Order))
-                    throw new InvalidOperationException("Dispatcher callback order is ambiguous: " + target + " / " + handler.Method);
+                bool ambiguous = false;
+                foreach (DispatchHandler existing in next)
+                {
+                    if (existing.SameIdentity(handler)) throw new InvalidOperationException("Duplicate dispatcher callback: " + handler.Method);
+                    if (existing.Phase == handler.Phase && existing.Priority == handler.Priority && existing.Order == handler.Order)
+                        ambiguous = true;
+                }
+                if (ambiguous) throw new InvalidOperationException("Dispatcher callback order is ambiguous: " + target + " / " + handler.Method);
                 next.Add(handler);
             }
             next.Sort((a, b) => a.Priority != b.Priority ? b.Priority.CompareTo(a.Priority) : a.Order.CompareTo(b.Order));
             entry.Handlers = next;
             if (!exists) entries.Add(target, entry);
+            ApplyTranspilerDelta(previous, next);
             bool layerAdded = false;
             try
             {
@@ -109,22 +194,24 @@ namespace LihuatLib.Dispatching
                 {
                     NativeIlGuards.OnDeferredFailure(target, _ =>
                     {
+                        List<DispatchHandler> currentHandlers = entry.Handlers;
                         entry.Handlers = previous;
                         if (!exists) entries.Remove(target);
+                        ApplyTranspilerDelta(currentHandlers, previous);
                     });
                 }
             }
             catch
             {
+                List<DispatchHandler> currentHandlers = entry.Handlers;
                 entry.Handlers = previous;
+                if (!exists) entries.Remove(target);
+                // Synchronize transpiler index immediately with entry state before any native rollback call that might throw.
+                ApplyTranspilerDelta(currentHandlers, previous);
                 if (GenericMethodIdentity.Applies(target))
-                {
-                    if (!exists) entries.Remove(target);
                     throw;
-                }
                 if (!exists)
                 {
-                    entries.Remove(target);
                     if (layerAdded)
                     {
                         NativeIlGuards.RemoveTransform(target, LayerId);
@@ -139,8 +226,8 @@ namespace LihuatLib.Dispatching
         internal static void Refresh(MethodBase target)
         {
             if (target is MethodInfo info) target = NativeIlGuards.Definition(info);
-            if (!entries.ContainsKey(target)) throw new InvalidOperationException("Dispatcher target is not registered: " + target);
-            if (entries[target].Generic is GenericDispatchEntry generic) { generic.Publish(entries[target].Handlers); return; }
+            if (!entries.TryGetValue(target, out Entry entry)) throw new InvalidOperationException("Dispatcher target is not registered: " + target);
+            if (entry.Generic is GenericDispatchEntry generic) { generic.Publish(entry.Handlers); return; }
             NativeIlGuards.RefreshBody(target);
         }
 
@@ -163,14 +250,50 @@ namespace LihuatLib.Dispatching
             foreach (DispatchHandler handler in handlers)
             {
                 if (handler.Phase != DispatchPhase.Transpiler) continue;
-                object[] arguments = handler.Method.GetParameters().Select(p => p.ParameterType == typeof(ILGenerator) ? (object)il
-                    : p.ParameterType == typeof(MethodBase) || p.ParameterType == typeof(MethodInfo) ? target
-                    : typeof(IEnumerable<CodeInstruction>).IsAssignableFrom(p.ParameterType) ? code
-                    : throw new ArgumentException("Unsupported instruction transformer argument: " + p)).ToArray();
+                var parameters = handler.Parameters;
+                var arguments = new object[parameters.Length];
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    ParameterInfo p = parameters[i];
+                    arguments[i] = p.ParameterType == typeof(ILGenerator) ? il
+                        : p.ParameterType == typeof(MethodBase) || p.ParameterType == typeof(MethodInfo) ? target
+                        : typeof(IEnumerable<CodeInstruction>).IsAssignableFrom(p.ParameterType) ? code
+                        : throw new ArgumentException("Unsupported instruction transformer argument: " + p);
+                }
                 code = ((IEnumerable<CodeInstruction>)DispatchMetadata.Invoke(handler.Method, arguments)).ToList();
             }
             PortableIlEmitter.EmitInstructions(il, code, runtimeCall);
         }
+
+        private static void ApplyTranspilerDelta(List<DispatchHandler> removedFrom, List<DispatchHandler> addedTo)
+        {
+            // Increment addedTo before decrementing removedFrom so shared transpilers never transiently drop to 0.
+            if (addedTo != null)
+            {
+                for (int i = 0; i < addedTo.Count; i++)
+                {
+                    DispatchHandler h = addedTo[i];
+                    if (h.Phase != DispatchPhase.Transpiler || h.Method == null) continue;
+                    registeredTranspilerCounts.AddOrUpdate(h.Method, 1, static (_, c) => c + 1);
+                }
+            }
+            if (removedFrom != null)
+            {
+                for (int i = 0; i < removedFrom.Count; i++)
+                {
+                    DispatchHandler h = removedFrom[i];
+                    if (h.Phase != DispatchPhase.Transpiler || h.Method == null) continue;
+                    if (registeredTranspilerCounts.TryGetValue(h.Method, out int count))
+                    {
+                        if (count <= 1) registeredTranspilerCounts.TryRemove(h.Method, out _);
+                        else registeredTranspilerCounts[h.Method] = count - 1;
+                    }
+                }
+            }
+        }
+
+        internal static bool IsRegisteredTranspiler(MethodBase method)
+            => method != null && registeredTranspilerCounts.TryGetValue(method, out int count) && count > 0;
 
         // Foreign Harmony wrappers consume the same transformation plan without owning its registration.
         internal static void IncludeTransforms(MethodBase target, ref List<MethodInfo> transformers)

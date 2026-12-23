@@ -29,6 +29,7 @@ namespace LihuatLib.Loading
             }
             public void Dispose() => scope.Dispose();
         }
+        private static readonly object startupOrderSync = new();
         private static ModRegistrationSession registration;
         private static DefinitionRegistry registry;
         private static Action<XmlDocument, Dictionary<XmlNode, LoadableXmlAsset>, bool> parse;
@@ -97,6 +98,7 @@ namespace LihuatLib.Loading
             LoadingInitializationCallbacks.BeforeXml(hotReload);
             RefreshTypes(registration.RefreshTypes());
             registration.Restore();
+            NivarianResearchCompatibility.Install(registration);
         }
         private static DynamicMethod Forward(MethodInfo original, string target)
         {
@@ -131,7 +133,37 @@ namespace LihuatLib.Loading
             finally { state.Dispose(); }
         }
         private static bool AllowClear(ModContentPack pack) => DefinitionWriteScope.Allows(pack) || parsing;
-        private static List<Type> StartupTypes() => registration.KnownTypes.Where(type => type.IsDefined(typeof(StaticConstructorOnStartup), false)).ToList();
+        private static List<Type> StartupTypes() => registration.KnownTypes
+            .Where(type => type.IsDefined(typeof(StaticConstructorOnStartup), false))
+            .OrderBy(StartupPriority)
+            .ToList();
+        internal static void EnsureStartupTypesOrdered(List<Type> target)
+        {
+            if (target == null || registration == null) return;
+            lock (startupOrderSync)
+            {
+                Core.LibraryCapabilities.TransitionToMainStartupThread();
+                RefreshTypes(registration.RefreshTypes());
+                registry?.CapturePacks(registration.Packs);
+                var existing = new HashSet<Type>(target);
+                foreach (Type type in registration.KnownTypes)
+                    if (type.IsDefined(typeof(StaticConstructorOnStartup), false) && existing.Add(type))
+                        target.Add(type);
+                List<Type> ordered = target.OrderBy(StartupPriority).ToList();
+                target.Clear();
+                target.AddRange(ordered);
+            }
+        }
+        private static int StartupPriority(Type type)
+        {
+            Assembly assembly = type.Assembly;
+            if (assembly == typeof(Pawn).Assembly) return 0;
+            if (assembly.GetName().Name == "HarmonyMod") return 1;
+            if (type == typeof(LibraryBootstrap)) return 2;
+            if (assembly == typeof(LibraryBootstrap).Assembly) return 3;
+            if (Core.InfrastructureAssemblies.ContainsUnobserved(assembly)) return 4;
+            return 5;
+        }
         internal static void RefreshTypes(Type[] added)
         {
             if (registry == null || added.Length == 0) return;
@@ -144,9 +176,12 @@ namespace LihuatLib.Loading
         }
         private static void StartConstructors()
         {
+            StartupLifecycleBoundary.AllowStartupConstructors();
+            Core.LibraryCapabilities.TransitionToMainStartupThread();
             RefreshTypes(registration.RefreshTypes());
             registry.CapturePacks(registration.Packs);
-            constructors();
+            try { constructors(); }
+            finally { registration.DetachWatcher(); }
         }
     }
 }

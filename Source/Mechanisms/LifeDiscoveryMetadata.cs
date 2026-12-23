@@ -30,34 +30,53 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        internal static IEnumerable<MethodInfo> Methods(Type type, BindingFlags flags, Action unavailable = null)
+        private static MethodInfo[] ReadMethods(Type type, BindingFlags flags, Action unavailable)
         {
-            MethodInfo[] methods;
-            try { methods = type.GetMethods(flags); }
+            try { return type.GetMethods(flags); }
             catch (Exception error) when (ResolutionFailure(error))
             {
                 unavailable?.Invoke();
                 Report(type, error);
-                yield break;
+                return Array.Empty<MethodInfo>();
             }
-            foreach (MethodInfo method in methods)
+        }
+
+        private static bool Resolve(MethodInfo method, Action unavailable)
+        {
+            try
             {
-                bool resolved;
-                try
-                {
-                    // Enumeration alone does not resolve a method's signature on CoreCLR.
-                    _ = method.ReturnType;
-                    foreach (ParameterInfo parameter in method.GetParameters()) _ = parameter.ParameterType;
-                    resolved = true;
-                }
-                catch (Exception error) when (ResolutionFailure(error))
-                {
-                    unavailable?.Invoke();
-                    Report(method, error);
-                    resolved = false;
-                }
-                if (resolved) yield return method;
+                // Enumeration alone does not resolve a method's signature on CoreCLR.
+                _ = method.ReturnType;
+                foreach (ParameterInfo parameter in method.GetParameters()) _ = parameter.ParameterType;
+                return true;
             }
+            catch (Exception error) when (ResolutionFailure(error))
+            {
+                unavailable?.Invoke();
+                Report(method, error);
+                return false;
+            }
+        }
+
+        internal static IEnumerable<MethodInfo> Methods(Type type, BindingFlags flags, Action unavailable = null)
+        {
+            foreach (MethodInfo method in ReadMethods(type, flags, unavailable))
+                if (Resolve(method, unavailable)) yield return method;
+        }
+
+        internal static MethodInfo[] ResolvedMethods(Type type, BindingFlags flags, Action unavailable)
+        {
+            MethodInfo[] methods = ReadMethods(type, flags, unavailable);
+            int count = 0;
+            for (int i = 0; i < methods.Length; i++)
+            {
+                MethodInfo method = methods[i];
+                if (!Resolve(method, unavailable)) continue;
+                if (count != i) methods[count] = method;
+                count++;
+            }
+            if (count != methods.Length) Array.Resize(ref methods, count);
+            return methods;
         }
 
         internal static IEnumerable<FieldInfo> Fields(Type type, BindingFlags flags)

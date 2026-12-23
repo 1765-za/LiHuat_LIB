@@ -39,6 +39,8 @@ namespace LihuatLib.Mechanisms
             + (LibraryMod.UseDualNative ? ":dual-native" : "");
         private readonly LifeAnalysisSnapshots snapshots;
         private readonly LifeCodecCache codecCache = new();
+        private readonly Func<Guid, Module> resolveModule;
+        private readonly Func<string, Assembly> resolveAssembly;
         private int hits, misses, invalid, writes, failures;
         private string lastFailure;
         public int Hits => Volatile.Read(ref hits);
@@ -56,7 +58,13 @@ namespace LihuatLib.Mechanisms
         internal LifeAnalysisDiskCache(string directory, LifeAnalysisSnapshots snapshots)
             : this(directory, snapshots, null) { }
         internal LifeAnalysisDiskCache(string directory, LifeAnalysisSnapshots snapshots, IEnumerable<LifeCacheOwner> owners)
-        { storage = new LifeCacheStorage(directory, owners, analyzer + ":f" + Format); this.snapshots = snapshots; RegisterAssemblies(); }
+        {
+            storage = new LifeCacheStorage(directory, owners, analyzer + ":f" + Format);
+            this.snapshots = snapshots;
+            resolveModule = id => modules.GetValueOrDefault(id);
+            resolveAssembly = name => assemblies.GetValueOrDefault(name);
+            RegisterAssemblies();
+        }
         internal Task MaintainAsync() => storage.MaintainAsync();
         internal int RemovedFiles => storage.Removed;
         internal long RemovedBytes => storage.RemovedBytes;
@@ -74,10 +82,12 @@ namespace LihuatLib.Mechanisms
             if (added) codecCache.Clear();
         }
         internal void ClearDecodeCaches() => codecCache.Clear();
-        private LifeAnalysisCodec Codec(Bindings bindings = null) => new LifeAnalysisCodec(
-            id => (bindings?.Modules.TryGetValue(id, out Module rebound) == true ? rebound : modules.GetValueOrDefault(id)),
-            name => (bindings?.Assemblies.TryGetValue(name, out Assembly rebound) == true ? rebound : assemblies.GetValueOrDefault(name)),
-            snapshots, bindings == null ? codecCache : null);
+        private LifeAnalysisCodec Codec(Bindings bindings = null) => bindings == null
+            ? new LifeAnalysisCodec(resolveModule, resolveAssembly, snapshots, codecCache) : ReboundCodec(bindings);
+        private LifeAnalysisCodec ReboundCodec(Bindings bindings) => new LifeAnalysisCodec(
+            id => bindings.Modules.TryGetValue(id, out Module rebound) ? rebound : resolveModule(id),
+            name => bindings.Assemblies.TryGetValue(name, out Assembly rebound) ? rebound : resolveAssembly(name),
+            snapshots);
         private string FileName(LifeAnalysisKey key) => storage.Package(key).Path;
         internal void Accept(LifeAnalysisKey key) => storage.Package(key).Accept();
         internal byte[] ReadPayload(LifeAnalysisKey key)
@@ -103,7 +113,8 @@ namespace LihuatLib.Mechanisms
         {
             try
             {
-                using Stream stream = storage.Package(key).Open(key.ToString(), batch);
+                string name = key.ToString();
+                using Stream stream = storage.Package(key).Open(name, batch);
                 if (stream == null) { Interlocked.Increment(ref misses); return null; }
                 long rawLength = stream.Length;
                 if (rawLength < 32 || rawLength > MaximumBytes) throw new InvalidDataException();
@@ -112,7 +123,7 @@ namespace LihuatLib.Mechanisms
                 try
                 {
                     stream.ReadExactly(rented, 0, length);
-                    LifeAnalysisArtifact result = ReadBuffer(key, rented, length);
+                    LifeAnalysisArtifact result = ReadBuffer(name, rented, length);
                     Accept(key); Interlocked.Increment(ref hits); return result;
                 }
                 finally { ArrayPool<byte>.Shared.Return(rented); }
@@ -124,7 +135,7 @@ namespace LihuatLib.Mechanisms
             try
             {
                 if (encoded == null || encoded.Length < 32 || encoded.Length > MaximumBytes) throw new InvalidDataException();
-                LifeAnalysisArtifact result = ReadBuffer(key, encoded, encoded.Length);
+                LifeAnalysisArtifact result = ReadBuffer(key.ToString(), encoded, encoded.Length);
                 result.Result.FromCache = fromCache;
                 return result;
             }
@@ -134,10 +145,11 @@ namespace LihuatLib.Mechanisms
         {
             try
             {
-                using Stream stream = storage.Package(key).Open(key.ToString(), batch);
+                string name = key.ToString();
+                using Stream stream = storage.Package(key).Open(name, batch);
                 if (stream == null) return null;
                 using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
-                ReadHeader(key, reader, out _);
+                ReadHeader(name, reader);
                 stream.Position = 0;
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
@@ -145,12 +157,13 @@ namespace LihuatLib.Mechanisms
             }
             catch (Exception) { return null; }
         }
-        private Bindings ReadHeader(LifeAnalysisKey key, BinaryReader reader, out byte[] expected)
+        private Bindings ReadHeader(string name, BinaryReader reader)
         {
             Stream stream = reader.BaseStream;
             if (stream.Length < 32 || stream.Length > MaximumBytes) throw new InvalidDataException();
-            expected = reader.ReadBytes(32);
-            if (reader.ReadInt32() != Format || reader.ReadString() != analyzer || reader.ReadString() != key.ToString())
+            Span<byte> digest = stackalloc byte[32];
+            stream.ReadExactly(digest);
+            if (reader.ReadInt32() != Format || reader.ReadString() != analyzer || reader.ReadString() != name)
                 throw new InvalidDataException();
             int count = LifeAnalysisCodec.Count(reader, 512);
             Bindings bindings = null;
@@ -195,7 +208,7 @@ namespace LihuatLib.Mechanisms
             }
             return bindings;
         }
-        private LifeAnalysisArtifact ReadBuffer(LifeAnalysisKey key, byte[] buffer, int length)
+        private LifeAnalysisArtifact ReadBuffer(string name, byte[] buffer, int length)
         {
             Span<byte> actual = stackalloc byte[32];
             if (!SHA256.TryHashData(buffer.AsSpan(32, length - 32), actual, out int written)
@@ -203,7 +216,7 @@ namespace LihuatLib.Mechanisms
                 throw new InvalidDataException();
             using var stream = new MemoryStream(buffer, 0, length, false);
             using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true);
-            Bindings bindings = ReadHeader(key, reader, out _);
+            Bindings bindings = ReadHeader(name, reader);
             LifeAnalysisArtifact result = Codec(bindings).Read(reader);
             if (result.Result.Unreadable < 0 || result.Result.Limited < 0 || stream.Position != length) throw new InvalidDataException();
             return result;

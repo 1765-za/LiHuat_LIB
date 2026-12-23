@@ -4,6 +4,9 @@ using System.Threading;
 using LihuatLib.Core;
 using LihuatLib.StarBlood;
 using Verse;
+using HarmonyLib;
+using System.Runtime.CompilerServices;
+using AddressDecision = LihuatLib.Mechanisms.FieldWriteProtection.FieldAddressDecision;
 
 namespace LihuatLib.Mechanisms
 {
@@ -23,13 +26,30 @@ namespace LihuatLib.Mechanisms
                 if (GeneratedIntegrity.Owns(field) || field.IsStatic && !FieldWriteProtection.AllowsAddress(field, null)) return false;
             return AllowsTarget(Original?.Target);
         }
-        internal bool AllowsTarget(object target)
+        internal bool AllowsTarget(object target) => TargetDecision(target) == AddressDecision.Allow;
+        private AddressDecision TargetDecision(object target)
         {
             if (!AllowsNativeTarget(target)
-                || target is Thing thing && LihuatGame.Current?.Lifecycle.AllowsGeneratedMutation(thing, fields) == false) return false;
+                || target is Thing thing && LihuatGame.Current?.Lifecycle.AllowsGeneratedMutation(thing, fields) == false) return AddressDecision.Deny;
             foreach (FieldInfo field in fields)
-                if (!field.IsStatic && field.DeclaringType.IsInstanceOfType(target) && !FieldWriteProtection.AllowsAddress(field, target)) return false;
-            return true;
+            {
+                if (field.IsStatic || !field.DeclaringType.IsInstanceOfType(target)) continue;
+                AddressDecision decision = FieldWriteProtection.EvaluateAddress(field, target);
+                if (decision != AddressDecision.Allow) return decision;
+            }
+            return AddressDecision.Allow;
+        }
+
+        internal ref TValue ScalarReference<TOwner, TValue>(TOwner owner) where TOwner : class where TValue : struct
+        {
+            AddressDecision decision = Allows() ? TargetDecision(owner) : AddressDecision.Deny;
+            if (decision == AddressDecision.Allow)
+                return ref ((AccessTools.FieldRef<TOwner, TValue>)Original)(owner);
+            Denied();
+            // Each absorbed write needs independent storage, even if the caller retains the reference.
+            if (decision == AddressDecision.Absorb)
+                return ref new StrongBox<TValue>((TValue)fields[0].GetValue(owner)).Value;
+            throw new UnauthorizedAccessException("Generated mutation of protected state was rejected.");
         }
         internal static bool AllowsNativeFields(bool ownsFields) => !ownsFields;
         internal static bool AllowsNativeTarget(object target)
@@ -49,6 +69,8 @@ namespace LihuatLib.Mechanisms
                 foreach (object argument in arguments) if (!policy.AllowsTarget(argument)) { allowed = false; break; }
             if (allowed) return;
             Denied();
+            if (authority || Array.Exists(writes, f => GeneratedIntegrity.Owns(f)))
+                ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.DynamicEmissionTamper, method);
             throw new UnauthorizedAccessException("Generated mutation of protected state was rejected.");
         }
     }

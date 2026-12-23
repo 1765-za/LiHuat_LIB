@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -14,29 +13,44 @@ namespace LihuatLib.Dispatching
         private readonly Type declaringContext;
         private readonly ILGenerator il;
         private readonly ParameterInfo[] parameters;
-        private readonly Dictionary<Type, LocalBuilder> states = new();
+        private readonly Dictionary<Type, LocalBuilder> states;
+        internal readonly Type[] Signature;
         internal readonly LocalBuilder Result, Exception, RunOriginal;
         private readonly LocalBuilder arguments;
 
-        internal DispatchArguments(MethodBase original, ILGenerator il, IReadOnlyList<DispatchHandler> handlers, Type declaringContext = null)
+        internal DispatchArguments(MethodBase original, ILGenerator il, IReadOnlyList<DispatchHandler> handlers, Type declaringContext,
+            ParameterInfo[] inputs, Type[] signature)
         {
-            this.original = original; this.il = il; parameters = original.GetParameters();
+            this.original = original; this.il = il; parameters = inputs;
+            Signature = signature;
             this.declaringContext = declaringContext ?? original.DeclaringType;
             Type result = IndependentIl.ResultType(original);
             if (result != typeof(void)) Result = il.DeclareLocal(result);
-            if (handlers.Any(h => h.Phase == DispatchPhase.Finalizer)) Exception = il.DeclareLocal(typeof(Exception));
-            if (handlers.Any(h => h.Phase == DispatchPhase.Prefix && h.Method.ReturnType == typeof(bool)))
+            bool finalizer = false, canSkip = false, needsArray = false;
+            for (int i = 0; i < handlers.Count; i++)
+            {
+                DispatchHandler handler = handlers[i];
+                finalizer |= handler.Phase == DispatchPhase.Finalizer;
+                canSkip |= handler.Phase == DispatchPhase.Prefix && handler.Method.ReturnType == typeof(bool);
+                needsArray |= handler.UsesArray;
+            }
+            if (finalizer) Exception = il.DeclareLocal(typeof(Exception));
+            if (canSkip)
             { RunOriginal = il.DeclareLocal(typeof(bool)); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Stloc, RunOriginal); }
-            if (handlers.Any(h => h.Method.GetParameters().Any(p => p.Name == "__args"))) arguments = il.DeclareLocal(typeof(object[]));
-            foreach (DispatchHandler handler in handlers)
-                foreach (ParameterInfo parameter in handler.Method.GetParameters())
-                    if (parameter.Name == "__state")
-                    {
-                        Type type = Element(parameter.ParameterType);
-                        if (states.TryGetValue(handler.StateOwner, out LocalBuilder existing))
-                        { if (existing.LocalType != type) throw new ArgumentException("Dispatcher state types disagree: " + handler.Method); }
-                        else states.Add(handler.StateOwner, il.DeclareLocal(type));
-                    }
+            if (needsArray) arguments = il.DeclareLocal(typeof(object[]));
+            for (int i = 0; i < handlers.Count; i++)
+            {
+                DispatchHandler handler = handlers[i];
+                foreach (ParameterInfo parameter in handler.Parameters)
+                {
+                    if (parameter.Name != "__state") continue;
+                    Type type = Element(parameter.ParameterType);
+                    states ??= new();
+                    if (states.TryGetValue(handler.StateOwner, out LocalBuilder existing))
+                    { if (existing.LocalType != type) throw new ArgumentException("Dispatcher state types disagree: " + handler.Method); }
+                    else states.Add(handler.StateOwner, il.DeclareLocal(type));
+                }
+            }
             for (int i = 0; i < parameters.Length; i++)
                 if (parameters[i].IsOut)
                 { il.Emit(OpCodes.Ldarg, (short)(i + Offset)); il.Emit(OpCodes.Initobj, Element(parameters[i].ParameterType)); }
@@ -47,9 +61,9 @@ namespace LihuatLib.Dispatching
 
         internal void Call(DispatchHandler handler)
         {
-            bool array = handler.Method.GetParameters().Any(p => p.Name == "__args");
+            bool array = arguments != null && handler.UsesArray;
             if (array) PackArguments();
-            foreach (ParameterInfo parameter in handler.Method.GetParameters()) Load(handler, parameter);
+            foreach (ParameterInfo parameter in handler.Parameters) Load(handler, parameter);
             il.Emit(OpCodes.Call, handler.Method);
             if (array) UnpackArguments();
         }
@@ -62,7 +76,7 @@ namespace LihuatLib.Dispatching
             {
                 case "__instance":
                     if (original.IsStatic) throw new ArgumentException("Static target has no instance: " + original);
-                    LoadArgument(0, IndependentIl.Parameters(original)[0], requested); return;
+                    LoadArgument(0, Signature[0], requested); return;
                 case "__result": LoadLocal(Result, requested); return;
                 case "__state": LoadLocal(states[handler.StateOwner], requested); return;
                 case "__exception": LoadLocal(Exception, requested); return;
@@ -88,10 +102,17 @@ namespace LihuatLib.Dispatching
                 else { il.Emit(field.IsStatic ? OpCodes.Ldsfld : OpCodes.Ldfld, field); ConvertValue(field.FieldType, requested); }
                 return;
             }
-            int index = name.StartsWith("__", StringComparison.Ordinal) && int.TryParse(name.Substring(2), out int position)
-                ? position : Array.FindIndex(parameters, p => p.Name == name);
+            int index = name.StartsWith("__", StringComparison.Ordinal) && int.TryParse(name.AsSpan(2), out int position)
+                ? position : FindArgument(name);
             if (index < 0 || index >= parameters.Length) throw new ArgumentException("Unknown target argument " + parameter + " for " + original);
             LoadArgument(index + Offset, parameters[index].ParameterType, requested);
+        }
+
+        private int FindArgument(string name)
+        {
+            for (int i = 0; i < parameters.Length; i++)
+                if (parameters[i].Name == name) return i;
+            return -1;
         }
 
         private void LoadArgument(int index, Type supplied, Type requested)

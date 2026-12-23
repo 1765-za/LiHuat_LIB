@@ -18,7 +18,7 @@ namespace LihuatLib.Presentation
             Shader = DefDatabase<ShaderDef>.GetNamed("Lihuat_WeaponRing", false)?.Shader;
             Mask = bundle.LoadAsset<Texture2D>("WeaponRingMask");
             if (Shader == null || Mask == null) throw new InvalidDataException("Incomplete Lihuat weapon ring assets");
-            Quad = new Mesh { name = "LihuatWeaponRingQuad", hideFlags = HideFlags.HideAndDontSave };
+            Quad = new Mesh { name = "LihuatWeaponRingQuad" };
             Quad.vertices = new[] { new Vector3(-.5f, 0f, -.5f), new Vector3(-.5f, 0f, .5f),
                 new Vector3(.5f, 0f, .5f), new Vector3(.5f, 0f, -.5f) };
             Quad.uv = new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.right };

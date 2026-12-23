@@ -38,6 +38,7 @@ namespace LihuatLib.Mechanisms
         }
         private static void Before(MethodInfo method, object instance, object[] arguments)
         {
+            ScannerSuppressionBoundary.RequireInfrastructureInvoke(method);
             GeneratedMethodBoundary.RequireInvoke(method, instance, arguments);
             if (LibraryCapabilities.Has(LibraryCapability.StarBlood)) LifeRetirementGuard.ObserveInvocation(method, instance, arguments);
         }

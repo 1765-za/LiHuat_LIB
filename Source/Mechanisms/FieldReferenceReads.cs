@@ -162,8 +162,23 @@ namespace LihuatLib.Mechanisms
             Type value = invoke.ReturnType.GetElementType();
             if (IsOpenGeneric(invoke) && !CanMakeGenericFunc(invoke.GetParameters().Select(p => p.ParameterType).ToArray(), value))
                 return false;
-            return code[at + 1].opcode == OpCodes.Ldind_Ref && !value.IsValueType
-                || code[at + 1].opcode == OpCodes.Ldobj && Equals(code[at + 1].operand, value);
+            CodeInstruction read = code[at + 1];
+            if (read.opcode == OpCodes.Ldobj) return Equals(read.operand, value);
+            if (read.opcode == OpCodes.Ldind_Ref) return !value.IsValueType && !value.IsPointer && !value.IsFunctionPointer;
+            if (value.IsEnum) value = Enum.GetUnderlyingType(value);
+            if (read.opcode == OpCodes.Ldind_I) return value == typeof(nint) || value == typeof(nuint);
+            return Type.GetTypeCode(value) switch
+            {
+                TypeCode.Boolean or TypeCode.Byte => read.opcode == OpCodes.Ldind_U1,
+                TypeCode.SByte => read.opcode == OpCodes.Ldind_I1,
+                TypeCode.Int16 => read.opcode == OpCodes.Ldind_I2,
+                TypeCode.Char or TypeCode.UInt16 => read.opcode == OpCodes.Ldind_U2,
+                TypeCode.Int32 or TypeCode.UInt32 => read.opcode == OpCodes.Ldind_I4 || read.opcode == OpCodes.Ldind_U4,
+                TypeCode.Int64 or TypeCode.UInt64 => read.opcode == OpCodes.Ldind_I8,
+                TypeCode.Single => read.opcode == OpCodes.Ldind_R4,
+                TypeCode.Double => read.opcode == OpCodes.Ldind_R8,
+                _ => false
+            };
         }
 
         private static Delegate Resolve(Delegate reference) => readers.GetValue(reference, Create).Value;

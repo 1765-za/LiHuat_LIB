@@ -12,6 +12,7 @@ namespace LihuatLib.Mechanisms
     {
         private sealed class Entry { internal MethodInfo Method; internal bool Active; internal bool Denied; }
         private static readonly List<Entry> entries = new List<Entry>();
+        private static readonly List<string> installFailures = new();
         private static readonly Dictionary<MethodInfo, int> installed = new Dictionary<MethodInfo, int>();
         private static readonly MethodInfo gate = AccessTools.Method(typeof(LifeAvailabilityGuard), nameof(Allows));
         private static readonly MethodInfo denied = AccessTools.Method(typeof(LifeAvailabilityGuard), nameof(Denied));
@@ -23,7 +24,21 @@ namespace LihuatLib.Mechanisms
         public static int Installed => entries.Count(e => e.Active);
         public static int Unreadable { get; private set; }
         public static int Rejected { get; private set; }
+        public static int InstallFailureCount { get; private set; }
+        internal static IReadOnlyList<string> InstallFailures => installFailures;
         public static MethodInfo LastPreventedMethod { get; private set; }
+
+        private static void RecordInstallFailure(MethodInfo method, Exception error)
+        {
+            Rejected++;
+            InstallFailureCount++;
+            string reason = (error?.GetType().Name ?? "Error") + ": " + (error?.Message ?? "");
+            string detail = "LifeAvailabilityGuard: " + (method?.DeclaringType?.FullName ?? "<method>") + "." + (method?.Name ?? "?")
+                + " (" + reason + ")";
+            if (installFailures.Count < 32) installFailures.Add(detail);
+            Core.LibraryPreparation.RecordInstallFailure("LifeAvailabilityGuard", method, reason);
+            Log.Warning("[LihuatLib.StarBlood] Availability entry unavailable: " + method + ": " + (error?.GetType().Name ?? "Error"));
+        }
 
         static LifeAvailabilityGuard()
         {
@@ -86,6 +101,7 @@ namespace LihuatLib.Mechanisms
                             {
                                 id = entries.Count;
                                 entries.Add(new Entry { Method = method, Denied = candidate.Value });
+                                Action recovered = Core.LibraryPreparation.BeginInstallRetry(nameof(LifeAvailabilityGuard), method);
                                 int argument = AvailabilityIlPatterns.Recipient(method);
                                 int tag = id;
                                 NativeIlGuards.RegisterTransform(method, typeof(LifeAvailabilityGuard).FullName, NativeIlGuards.GateOrder + 100,
@@ -98,16 +114,16 @@ namespace LihuatLib.Mechanisms
                                     {
                                         entries[capturedId].Active = false;
                                         installed.Remove(method);
-                                        Rejected++;
-                                        Log.Warning("[LihuatLib.StarBlood] Availability entry unavailable: " + method + ": " + error.GetType().Name);
+                                        RecordInstallFailure(method, error);
                                     });
                                 }
+                                NativeIlGuards.OnScopeCommitted(recovered);
                             }
                             entries[id].Denied = candidate.Value;
                             entries[id].Active = true;
                         }
                         catch (Exception error)
-                        { Rejected++; Log.Warning("[LihuatLib.StarBlood] Availability entry unavailable: " + method + ": " + error.GetType().Name); }
+                        { RecordInstallFailure(method, error); }
                     }
                     scope.Commit();
                 }

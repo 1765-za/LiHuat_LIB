@@ -38,7 +38,8 @@ namespace LihuatLib.Mechanisms
             => pawn?.Corpse is Corpse corpse && !corpse.Destroyed && ReferenceEquals(corpse.InnerPawn, pawn) ? corpse : null;
 
         public static bool Cleared(Pawn pawn, Map source, CellRect footprint)
-            => mapIndex(pawn) < 0 && !MapRegistrationStorage.HasPawnBody(source, pawn, footprint);
+            => mapIndex(pawn) < 0 && !MapRegistrationStorage.HasPawnBody(source, pawn, footprint)
+                && (!OperationScope.Terminates(pawn) || !RenderDefenseRules.ProcessTemporaryDrawing(pawn, false));
 
         public static bool Settle(Pawn pawn) => Settle(pawn, pawn.MapHeld, MapRegistrationStorage.Footprint(pawn));
 
@@ -62,6 +63,8 @@ namespace LihuatLib.Mechanisms
                     if (MapRegistrationStorage.HasPawnBody(registered, pawn, occupied)) return false;
                 }
             }
+            // The corpse remains drawable. Only retire transient submissions of the live pawn.
+            RenderDefenseRules.ProcessTemporaryDrawing(pawn, true);
             if (MapRegistrationStorage.HasPawnBody(source, pawn, footprint))
                 MapTransferResidue.Clear(source, pawn, footprint);
             if (!Cleared(pawn, source, footprint)) return false;

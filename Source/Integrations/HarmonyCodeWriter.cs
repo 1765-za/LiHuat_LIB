@@ -43,7 +43,11 @@ namespace LihuatLib.Integrations
             fixed (byte* output = backup)
             {
                 int result = write(NativeModule.Authority, target, input, (nuint)data.Length, output, (nuint)backup.Length, kind == 0 ? 1 : 0);
-                if (result == -12) throw new UnauthorizedAccessException("Cannot overwrite protected native memory.");
+                if (result == -12)
+                {
+                    ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.ExecutableWriteTamper, detail: "0x" + target.ToString("X"));
+                    throw new UnauthorizedAccessException("Cannot overwrite protected native memory.");
+                }
                 if (result != 1) throw new InvalidOperationException("Native patch publication failed: " + result);
             }
         }

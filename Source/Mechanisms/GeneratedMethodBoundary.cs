@@ -37,6 +37,7 @@ namespace LihuatLib.Mechanisms
         private static Delegate Publish(MethodInfo method, Delegate result)
         {
             method = MethodIdentity.Declaration(method);
+            ScannerSuppressionBoundary.RequireInfrastructureInvoke(method);
             if (result != null && DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building
                 && PawnCollectionCalls.Body(method) is DynamicMethod collection)
                 return result.GetType().GetMethod("Invoke").GetParameters().Length == collection.GetParameters().Length

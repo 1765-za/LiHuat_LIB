@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -9,7 +10,7 @@ using Verse;
 namespace LihuatLib.Mechanisms
 {
     [Flags]
-    internal enum RegenerationEvidence { None = 0, Generation = 1, Spawn = 2, Removal = 4, Resurrection = 8, SnapshotKind = 16, Unknown = 32, WorldRegistration = 64, FixedKind = 128, SlotWrite = 256 }
+    internal enum RegenerationEvidence { None = 0, Generation = 1, Spawn = 2, Removal = 4, Resurrection = 8, SnapshotKind = 16, Unknown = 32, WorldRegistration = 64, FixedKind = 128, SlotWrite = 256, InPlaceRecovery = 512 }
     internal sealed class RegenerationAnalysis
     {
         private readonly LifeIlReader reader;
@@ -33,7 +34,8 @@ namespace LihuatLib.Mechanisms
                 visited.Add(method);
                 var code = reader.Read(method);
                 if (code == null) { Unreadable++; result |= RegenerationEvidence.Unknown; continue; }
-                Dictionary<HarmonyLib.CodeInstruction, MethodInfo> resolved = indirect.Find(code, method);
+                if (method == root && RestoresInPlace(root, code)) result |= RegenerationEvidence.InPlaceRecovery;
+                Dictionary<CodeInstruction, MethodInfo> resolved = indirect.Find(code, method);
                 foreach (var instruction in code)
                 {
                     if (instruction.opcode == OpCodes.Ldfld && instruction.operand is FieldInfo field
@@ -72,6 +74,51 @@ namespace LihuatLib.Mechanisms
             foreach (MethodInfo method in deferred) pending.Push(method);
             return result;
         }
+        // In-place recovery must be decided before a routine can detach a corpse's pawn.
+        // Evidence is local to one pawn and one method, never combined across its callees.
+        private static bool RestoresInPlace(MethodInfo method, List<CodeInstruction> code)
+        {
+            if (code.Count < 12 || method.ReturnType != typeof(bool) && method.ReturnType != typeof(void)
+                || method.GetParameters() is not [{ ParameterType: var type }] || type != typeof(Pawn)) return false;
+            int arg = method.IsStatic ? 0 : 1;
+            bool resetDiscard = false, corpse = false, detached = false;
+            FieldInfo testedState = null;
+            for (int i = 2; i < code.Count; i++)
+            {
+                CodeInstruction line = code[i];
+                if (line.opcode == OpCodes.Stfld && line.operand is FieldInfo field
+                    && field.DeclaringType == typeof(Pawn) && field.Name == nameof(Pawn.markedForDiscard)
+                    && MapSpawnSource.LoadedArgument(code[i - 2]) == arg && code[i - 1].opcode == OpCodes.Ldc_I4_0)
+                    resetDiscard = true;
+                if (line.opcode == OpCodes.Isinst && Equals(line.operand, typeof(Corpse))) corpse = true;
+                if (line.opcode != OpCodes.Callvirt && line.opcode != OpCodes.Call || line.operand is not MethodInfo call) continue;
+
+                if (MapSpawnSource.LoadedArgument(code[i - 1]) == arg)
+                {
+                    if (corpse && call.DeclaringType == typeof(ThingOwner) && call.Name == nameof(ThingOwner.Remove)
+                        && i >= 3 && MapSpawnSource.LoadedArgument(code[i - 3]) == arg
+                        && code[i - 2].opcode == OpCodes.Ldfld && code[i - 2].operand is FieldInfo holder
+                        && holder.DeclaringType == typeof(Thing) && holder.Name == nameof(Thing.holdingOwner)) detached = true;
+                    if (resetDiscard && detached && call.DeclaringType == typeof(MapPawns) && call.Name == nameof(MapPawns.RegisterPawn))
+                        return true;
+                }
+
+                if (i < 3 || i + 2 >= code.Count || call.Name != "Invoke"
+                    || call.DeclaringType != typeof(AccessTools.FieldRef<Pawn_HealthTracker, PawnHealthState>)
+                    || code[i - 3].opcode != OpCodes.Ldsfld || code[i - 3].operand is not FieldInfo slot
+                    || MapSpawnSource.LoadedArgument(code[i - 2]) != arg
+                    || code[i - 1].opcode != OpCodes.Ldfld || code[i - 1].operand is not FieldInfo health
+                    || health.DeclaringType != typeof(Pawn) || health.Name != nameof(Pawn.health)) continue;
+                OpCode next = code[i + 1].opcode, end = code[i + 2].opcode;
+                if (next == OpCodes.Ldind_U1 && (end == OpCodes.Brtrue || end == OpCodes.Brtrue_S
+                    || end == OpCodes.Brfalse || end == OpCodes.Brfalse_S)) testedState = slot;
+                if (slot == testedState && end == OpCodes.Stind_I1
+                    && (code[i + 1].LoadsConstant((int)PawnHealthState.Down) || code[i + 1].LoadsConstant((int)PawnHealthState.Mobile)))
+                    return true;
+            }
+            return false;
+        }
+
         private static bool Follows(MethodInfo root, MethodInfo call)
         {
             if (!LifeResourceEvidence.IsCustom(call.DeclaringType) || !LifeIlReader.HasMetadataBody(call)) return false;

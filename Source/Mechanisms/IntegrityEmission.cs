@@ -14,6 +14,7 @@ namespace LihuatLib.Mechanisms
         private static DynamicMethod Build(MethodInfo source, MethodInfo install, MethodInfo gate,
             MethodInfo prepare, MethodInfo commit, MethodInfo published)
         {
+            using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
             bool reverse = published == null;
             int commits = 0, replacements = 0;
             LocalBuilder raw = null, release = null;

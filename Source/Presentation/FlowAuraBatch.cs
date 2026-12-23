@@ -32,8 +32,7 @@ namespace LihuatLib.Presentation
 
         public FlowAuraBatch()
         {
-            material = new Material(FlowAuraAssets.Shader) { name = "LihuatFlowAura", enableInstancing = true,
-                hideFlags = HideFlags.HideAndDontSave };
+            material = new Material(FlowAuraAssets.Shader) { name = "LihuatFlowAura", enableInstancing = true };
             material.SetTexture("_FlowNoise", FlowAuraAssets.Noise);
             BeginFrame();
         }

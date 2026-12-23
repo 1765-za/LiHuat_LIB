@@ -186,6 +186,20 @@ namespace LihuatLib.Domains
             CellRect captureCells = CellRect.CenteredOn(captureCenter, (int)Math.Ceiling(request.CaptureRadius) + 1).ClipInsideMap(entryMap);
             MapCellRegistration.Reconcile(entryMap, captureCells);
             HashSet<Pawn> captured = DomainTransit.CaptureArea(entryMap, captureCenter, request.CaptureRadius);
+            if (DeniesLivingTransfer(owner)) return null;
+            // Captured transport passengers can already belong to a terminated lineage.
+            // Settle them only after the holder traversal has finished.
+            List<Pawn> blocked = null;
+            foreach (Pawn pawn in captured)
+                if (pawn != owner && DeniesLivingTransfer(pawn)) (blocked ??= new List<Pawn>()).Add(pawn);
+            if (blocked != null)
+                foreach (Pawn pawn in blocked)
+                {
+                    SettleBlockedDeparture?.Invoke(pawn);
+                    if (pawn.Spawned || !pawn.Destroyed && !pawn.Discarded && !PawnLife.Dead(pawn)
+                        || pawn.holdingOwner != null && pawn.Corpse == null) return null;
+                    captured.Remove(pawn);
+                }
             var excluded = new List<Pawn>();
             if (request.CaptureFilter != null)
                 captured.RemoveWhere(pawn =>
@@ -213,8 +227,10 @@ namespace LihuatLib.Domains
             {
                 area.Parent = (PocketMapParent)WorldObjectMaker.MakeWorldObject(request.ParentDef);
                 area.Parent.sourceMap = area.Source; area.Parent.Tile = generationTile; area.Parent.mapGenerator = request.GeneratorDef;
-                area.HomeMap = MapGenerator.GenerateMap(new IntVec3(request.Size, 1, request.Size), area.Parent, request.GeneratorDef,
-                    extraInitBeforeContentGen: map => area.HomeMap = map, isPocketMap: true);
+                // Map callbacks finish independently of the tick that requested the domain.
+                using (new PawnGenerationBoundary.SuspendCancellationScope(true))
+                    area.HomeMap = MapGenerator.GenerateMap(new IntVec3(request.Size, 1, request.Size), area.Parent, request.GeneratorDef,
+                        extraInitBeforeContentGen: map => area.HomeMap = map, isPocketMap: true);
                 Find.World.pocketMaps.Add(area.Parent);
                 Map host = existing != null && existing.Map.Size.x >= request.Size ? existing.Map : area.HomeMap;
                 IntVec3 translation = host == entryMap ? IntVec3.Zero : host.Center - entryAnchor;

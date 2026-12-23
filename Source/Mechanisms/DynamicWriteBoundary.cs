@@ -42,6 +42,10 @@ namespace LihuatLib.Mechanisms
         }
         private static bool EmitField(ILGenerator generator, OpCode opcode, FieldInfo field)
         {
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
+                && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
+                && !DynamicWriteCatalogue.For(generator).Trusted)
+                ScannerSuppressionBoundary.RequireDynamicEmission(field);
             if (!DynamicRootMutation.Emit(generator, opcode, field)) return false;
             DynamicWriteCatalogue.Observe(generator, opcode, field);
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
@@ -75,6 +79,10 @@ namespace LihuatLib.Mechanisms
         }
         private static bool EmitCall(ILGenerator generator, OpCode opcode, MethodInfo method)
         {
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && method != null
+                && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
+                && !DynamicWriteCatalogue.For(generator).Trusted)
+                ScannerSuppressionBoundary.RequireDynamicEmission(method);
             DynamicWriteCatalogue.ObserveCall(generator, opcode, method);
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && opcode == OpCodes.Call
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)

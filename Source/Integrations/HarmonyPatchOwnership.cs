@@ -17,6 +17,7 @@ namespace LihuatLib.Integrations
             private readonly IDictionary targets;
             private readonly Func<MethodBase, RuntimeMethodHandle> definitionHandle;
             internal readonly Action<MethodBase> Rebuild;
+            internal readonly MethodInfo Install;
 
             internal RuntimeProvider()
             {
@@ -27,6 +28,7 @@ namespace LihuatLib.Integrations
                 definitionHandle = AccessTools.DeclaredMethod(typeof(object).Assembly.GetType("WaylithClr.MethodBodyUpdater", true),
                     "GetDefinitionHandle", new[] { typeof(MethodBase) }).CreateDelegate<Func<MethodBase, RuntimeMethodHandle>>();
                 Rebuild = AccessTools.DeclaredMethod(provider, "Rebuild", new[] { typeof(MethodBase) }).CreateDelegate<Action<MethodBase>>();
+                Install = AccessTools.DeclaredMethod(patching, "Install");
             }
 
             internal bool HasTarget(MethodBase original) => targets.Contains(definitionHandle(original));
@@ -44,6 +46,9 @@ namespace LihuatLib.Integrations
 
         internal static bool AllowRebuild(MethodBase method) =>
             transferring == null || !Equals(transferring, HarmonyBodyPublication.Declared(method));
+
+        internal static bool IsProviderInstall(MethodBase method) =>
+            method != null && Equals((runtime ??= new RuntimeProvider()).Install, method);
 
         internal static MethodBase DetachProvider(MethodBase method)
         {
