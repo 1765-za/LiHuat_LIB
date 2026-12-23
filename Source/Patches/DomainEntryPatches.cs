@@ -17,18 +17,19 @@ namespace LihuatLib.Patches
     {
         static bool Prefix(Thing newThing, Map map, ref IntVec3 loc, bool respawningAfterLoad, ref Thing __result)
         {
-            if (LihuatGame.Current?.Domains.AllowsDestination(newThing, map) == false) { __result = newThing; return false; }
-            if (!respawningAfterLoad && LihuatGame.Current?.Domains.Barriers.PlaceArrival(newThing, map, ref loc) == false)
+            if (!DomainCoordinator.AnyActiveConfinement && !DomainBarrierService.AnyActiveBarriers && !DomainCoordinator.AnyActiveShells) return true;
+            if (DomainCoordinator.AnyActiveConfinement && LihuatGame.Current?.Domains.AllowsDestination(newThing, map) == false) { __result = newThing; return false; }
+            if (!respawningAfterLoad && DomainBarrierService.AnyActiveBarriers && LihuatGame.Current?.Domains.Barriers.PlaceArrival(newThing, map, ref loc) == false)
             { __result = newThing; return false; }
             if (respawningAfterLoad || OperationScope.Transferring || OperationScope.Terminates(newThing)) return true;
             if (DomainShellRules.PlaceArrival(newThing, map, ref loc)
-                && (!(newThing is Pawn pawn) || LihuatGame.Current?.Domains.AllowsSpawn(pawn, map) != false)) return true;
+                && (!(newThing is Pawn pawn) || !DomainCoordinator.AnyActiveConfinement || LihuatGame.Current?.Domains.AllowsSpawn(pawn, map) != false)) return true;
             __result = newThing; return false;
         }
         static void Postfix(Thing newThing)
         {
-            LihuatGame.Current?.Domains.Barriers.Arrived(newThing);
-            LihuatGame.Current?.Domains.Spawned(newThing);
+            if (DomainBarrierService.AnyActiveBarriers) LihuatGame.Current?.Domains.Barriers.Arrived(newThing);
+            if (DomainCoordinator.AnyMovementHooks || DomainCoordinator.AnyActiveConfinement) LihuatGame.Current?.Domains.Spawned(newThing);
         }
     }
     [DispatchTarget(typeof(Verb), nameof(Verb.TryStartCastOn), new[] { typeof(LocalTargetInfo), typeof(LocalTargetInfo), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]

@@ -30,6 +30,13 @@ namespace LihuatLib.Mechanisms
             MethodInfo setValue = field.GetMethod("SetValue", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
             PatchIntegrity.RegisterProtectedHub(setValue);
             NativeIlGuards.Guard(setValue, gate, 0, 1, 2);
+            MethodInfo setValueDirect = field.GetMethod("SetValueDirect", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (setValueDirect != null)
+            {
+                MethodInfo directGate = typeof(FieldWriteProtection).GetMethod(nameof(AllowsDirect), BindingFlags.NonPublic | BindingFlags.Static);
+                PatchIntegrity.RegisterProtectedHub(setValueDirect);
+                NativeIlGuards.Guard(setValueDirect, directGate, 0, 1, 2);
+            }
             installed = true;
         }
 
@@ -60,6 +67,12 @@ namespace LihuatLib.Mechanisms
         }
         internal static FieldAddressDecision EvaluateAddress(FieldInfo field, object target)
         {
+            if (target != null && MarshalAccessBoundary.IsProtectedListField(field) && MarshalAccessBoundary.IsProtectedList(target))
+                return FieldAddressDecision.Deny;
+            if (target is Verse.Hediff hediff && PinnedHediffs.Contains(hediff))
+                return FieldAddressDecision.Deny;
+            if (target is Verse.HediffSet set && set.hediffs != null && PinnedHediffs.OwnerOf(set.hediffs) != null)
+                return FieldAddressDecision.Deny;
             for (int i = 0; i < addressHandlers.Count; i++)
                 if (!addressHandlers[i](field, target)) return FieldAddressDecision.Deny;
             for (int i = 0; i < softAddressHandlers.Count; i++)
@@ -68,17 +81,50 @@ namespace LihuatLib.Mechanisms
         }
         internal static bool AllowsAddress(FieldInfo field, object target)
             => EvaluateAddress(field, target) == FieldAddressDecision.Allow;
+        internal static bool AllowsDirect(FieldInfo field, TypedReference targetRef, object value)
+        {
+            if (field == null) return true;
+            if (field.IsStatic) return Allows(field, null, value);
+            object target = null;
+            try
+            {
+                Type targetType = TypedReference.GetTargetType(targetRef);
+                if (targetType == null) return false;
+                if (!targetType.IsByRefLike) target = TypedReference.ToObject(targetRef);
+            }
+            catch
+            {
+                if (GeneratedIntegrity.Owns(field) || GeneratedMethodCatalogue.Sensitive(field))
+                {
+                    ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.FieldWriteTamper, field);
+                    return false;
+                }
+                return true;
+            }
+            return Allows(field, target, value);
+        }
         internal static bool Allows(FieldInfo field, object target, object value)
         {
+            if (field == null) return true;
             if (GeneratedIntegrity.Owns(field))
             {
-                if (protectInfrastructureFields
-                    || field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false))
+                // Stage 2-3 still allows RimWorld host (DefOfHelper / DirectXmlToObject) to bind DefOf and XML fields,
+                // while rejecting any external mod reflection write immediately before Stage 4 arms full lockout.
+                bool denyEarly = (field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false))
+                    || ScannerSuppressionRegistry.FindExternalCaller(out _) != null;
+                if (protectInfrastructureFields || denyEarly)
                 {
                     ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.FieldWriteTamper, field);
                     return false;
                 }
             }
+            if (target != null && MarshalAccessBoundary.IsProtectedListField(field) && MarshalAccessBoundary.IsProtectedList(target))
+            {
+                ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.FieldWriteTamper, field);
+                return false;
+            }
+            if (PinnedHediffs.BlocksWrite(field, target, value)) return false;
+            if (StarBlood.PawnContinuity.BlocksWrite(field, target, value)) return false;
             for (int i = 0; i < handlers.Count; i++) if (!handlers[i](field, target, value)) return false;
             return true;
         }

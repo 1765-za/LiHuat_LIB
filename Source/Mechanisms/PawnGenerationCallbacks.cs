@@ -23,6 +23,12 @@ namespace LihuatLib.Mechanisms
 
         private static void Tick(ThingComp comp)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { comp.CompTick(); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTick(); }
             catch (RegenerationDeniedException) { }
@@ -30,6 +36,12 @@ namespace LihuatLib.Mechanisms
 
         private static void TickInterval(ThingComp comp, int delta)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { comp.CompTickInterval(delta); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTickInterval(delta); }
             catch (RegenerationDeniedException) { }
@@ -37,6 +49,12 @@ namespace LihuatLib.Mechanisms
 
         private static void TickRare(ThingComp comp)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { comp.CompTickRare(); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTickRare(); }
             catch (RegenerationDeniedException) { }
@@ -44,6 +62,12 @@ namespace LihuatLib.Mechanisms
 
         private static void TickLong(ThingComp comp)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { comp.CompTickLong(); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.CompTickLong(); }
             catch (RegenerationDeniedException) { }
@@ -51,6 +75,12 @@ namespace LihuatLib.Mechanisms
 
         private static void PostApplyDamage(ThingComp comp, DamageInfo dinfo, float totalDamageDealt)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { comp.PostPostApplyDamage(dinfo, totalDamageDealt); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.PostPostApplyDamage(dinfo, totalDamageDealt); }
             catch (RegenerationDeniedException) { }
@@ -58,6 +88,12 @@ namespace LihuatLib.Mechanisms
 
         private static void PostDestroy(ThingComp comp, DestroyMode mode, Map previousMap)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { comp.PostDestroy(mode, previousMap); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { comp.PostDestroy(mode, previousMap); }
             catch (RegenerationDeniedException) { }
@@ -65,6 +101,12 @@ namespace LihuatLib.Mechanisms
 
         private static void Downed(Hediff hediff)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { hediff.Notify_Downed(); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { hediff.Notify_Downed(); }
             catch (RegenerationDeniedException) { }

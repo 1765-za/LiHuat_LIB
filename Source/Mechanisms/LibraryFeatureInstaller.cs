@@ -27,6 +27,7 @@ namespace LihuatLib.Mechanisms
             InstallStep("StartupHubPin", StartupHubReclaim.PinProtectedHubs, failures);
             InstallStep("FieldWriteProtection", FieldWriteProtection.Install, failures);
             InstallStep("LifeRetirementGuard.DiscoverFieldGuards", LifeRetirementGuard.DiscoverFieldGuards, failures);
+            InstallStep("PreArmingDelegateAudit", PreArmingDelegateAudit.AuditPreloadedAssemblies, failures);
         }
 
         internal static void InstallFeatures(List<string> failures = null)

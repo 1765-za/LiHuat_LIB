@@ -95,7 +95,8 @@ namespace LihuatLib.Mechanisms
             if (registered && !complete) return false;
             bool reads = code != null && FieldReferenceReads.HasRead(code);
             bool addresses = code != null && code.Any(line => line.opcode == OpCodes.Call
-                && line.operand is MethodInfo called && ObjectAddressCalls.Replacement(called) != null);
+                && line.operand is MethodInfo called
+                && (ObjectAddressCalls.Replacement(called) != null || MarshalAccessBoundary.Replacement(called) != null));
             bool fieldMutation = FieldReferenceConsumer.HasProtectedFieldMutation(method, code);
             bool registryMutation = MapRegistryMutation.RequiresGuard(method, code);
             if (!registered && !returned && !reads && !addresses && !fieldMutation && !registryMutation && !FieldReferenceConsumer.Required(method, code)) return complete;
@@ -297,6 +298,7 @@ namespace LihuatLib.Mechanisms
                 MethodBase resolved = module.ResolveMethod(token, typeArgs, methodArgs);
                 if (resolved is not MethodInfo called) return default;
                 bool interesting = ObjectAddressCalls.Replacement(called) != null
+                    || MarshalAccessBoundary.Replacement(called) != null
                     || FieldReferenceConsumer.Special(called)
                     || (called.ReturnType.IsByRef && called.Name == "Invoke" && typeof(Delegate).IsAssignableFrom(called.DeclaringType));
                 bool registryInsert = MapRegistryMutation.Replacement(called) != null;
@@ -336,7 +338,7 @@ namespace LihuatLib.Mechanisms
             foreach (CodeInstruction line in code)
             {
                 if (line.opcode == OpCodes.Call && line.operand is MethodInfo raw
-                    && ObjectAddressCalls.Replacement(raw) is MethodInfo guarded)
+                    && (ObjectAddressCalls.Replacement(raw) ?? MarshalAccessBoundary.Replacement(raw)) is MethodInfo guarded)
                     line.operand = guarded;
                 else if (guardRegistry && (line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt)
                     && line.operand is MethodInfo collectionCall

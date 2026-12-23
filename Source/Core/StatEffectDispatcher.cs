@@ -18,7 +18,7 @@ namespace LihuatLib.Core
             var subject = new StatEffectSubject(thing, pawn);
             if (astral) AstralArts.AstralBuffStats.Apply(game.AstralArts.SpellRuntime, stat, ref subject, ref value);
             if (LibraryCapabilities.Has(LibraryCapability.StarPaths) && game.StarPaths.HasBoundPawns) StarPaths.StarPathStats.Apply(game.StarPaths, stat, ref subject, ref value);
-            if (pawn != null && LibraryCapabilities.Has(LibraryCapability.Domains)) Domains.DomainStatRules.ApplyPressure(game.Domains, stat, request, ref value);
+            if (pawn != null && Domains.DomainCoordinator.AnyActiveDomains && LibraryCapabilities.Has(LibraryCapability.Domains)) Domains.DomainStatRules.ApplyPressure(game.Domains, stat, request, ref value);
             game.StatLimits.Apply(stat, pawn, ref value);
         }
     }

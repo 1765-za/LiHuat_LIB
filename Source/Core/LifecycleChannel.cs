@@ -52,6 +52,43 @@ namespace LihuatLib.Core
         private readonly GenerationAdmission admission;
         internal LifecycleChannel(GenerationAdmission admission) { this.admission = admission; }
         private readonly OrderedHandlers<LifecycleHandler> handlers = new(h => h.Id, h => h.Order);
+        private Func<Pawn, DestructiveEntry, bool>[] blockHandlers = Array.Empty<Func<Pawn, DestructiveEntry, bool>>();
+        private Func<Thing, DestructiveEntry, bool>[] blockThingHandlers = Array.Empty<Func<Thing, DestructiveEntry, bool>>();
+        private Action<Pawn, DestructiveEntry>[] preparingHandlers = Array.Empty<Action<Pawn, DestructiveEntry>>();
+        private Action<Pawn, DestructiveEntry>[] completedHandlers = Array.Empty<Action<Pawn, DestructiveEntry>>();
+        private Func<Pawn, bool>[] allowsRegistrationHandlers = Array.Empty<Func<Pawn, bool>>();
+        private Func<Pawn, bool>[] deniesDirectRegistrationHandlers = Array.Empty<Func<Pawn, bool>>();
+        private Func<Pawn, Map, IntVec3, bool>[] allowsMovementHandlers = Array.Empty<Func<Pawn, Map, IntVec3, bool>>();
+        private Func<Pawn, Hediff, bool>[] allowsHediffInsertionHandlers = Array.Empty<Func<Pawn, Hediff, bool>>();
+
+        private void RebuildEventArrays()
+        {
+            LifecycleHandler[] items = handlers.Items;
+            blockHandlers = SelectNonNull(items, static h => h.Block);
+            blockThingHandlers = SelectNonNull(items, static h => h.BlockThing);
+            preparingHandlers = SelectNonNull(items, static h => h.Preparing);
+            completedHandlers = SelectNonNull(items, static h => h.Completed);
+            allowsRegistrationHandlers = SelectNonNull(items, static h => h.AllowsRegistration);
+            deniesDirectRegistrationHandlers = SelectNonNull(items, static h => h.DeniesDirectRegistration);
+            allowsMovementHandlers = SelectNonNull(items, static h => h.AllowsMovement);
+            allowsHediffInsertionHandlers = SelectNonNull(items, static h => h.AllowsHediffInsertion);
+        }
+
+        private static T[] SelectNonNull<T>(LifecycleHandler[] items, Func<LifecycleHandler, T> selector) where T : class
+        {
+            int count = 0;
+            for (int i = 0; i < items.Length; i++) if (selector(items[i]) != null) count++;
+            if (count == 0) return Array.Empty<T>();
+            var result = new T[count];
+            int idx = 0;
+            for (int i = 0; i < items.Length; i++)
+            {
+                T value = selector(items[i]);
+                if (value != null) result[idx++] = value;
+            }
+            return result;
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Register(LifecycleHandler handler)
         {
@@ -60,8 +97,9 @@ namespace LihuatLib.Core
             LibraryCapabilities.Require(LibraryCapability.Lifecycle);
             if (handler == null || string.IsNullOrWhiteSpace(handler.Id)) throw new ArgumentException("Lifecycle registration requires an identity.");
             handlers.Register(handler);
+            RebuildEventArrays();
         }
-        internal void Unregister(LifecycleHandler handler) => handlers.Remove(handler);
+        internal void Unregister(LifecycleHandler handler) { handlers.Remove(handler); RebuildEventArrays(); }
         [MethodImpl(MethodImplOptions.NoInlining)]
         public bool Block(Pawn pawn, DestructiveEntry entry)
         {
@@ -74,7 +112,8 @@ namespace LihuatLib.Core
             if (pawn == null || OperationScope.Terminates(pawn)) return false;
             if (DeveloperExecution.Allows(pawn)) return false;
             if (entry != DestructiveEntry.DeSpawn && entry != DestructiveEntry.WorldGC && StarBloodRegistry.For(pawn)?.BeforeDeath(pawn) == true) return true;
-            foreach (LifecycleHandler handler in handlers.Items) if (handler.Block?.Invoke(pawn, entry) == true) return true;
+            var list = blockHandlers;
+            for (int i = 0; i < list.Length; i++) if (list[i](pawn, entry)) return true;
             return false;
         }
         internal bool Before(Pawn pawn, DestructiveEntry entry)
@@ -85,13 +124,15 @@ namespace LihuatLib.Core
                     Mechanisms.TransformationSpawnGuard.NoteBlockedRemoval(pawn);
                 return false;
             }
-            foreach (LifecycleHandler handler in handlers.Items) handler.Preparing?.Invoke(pawn, entry);
+            var list = preparingHandlers;
+            for (int i = 0; i < list.Length; i++) list[i](pawn, entry);
             return true;
         }
         internal bool BeforeThing(Thing thing, DestructiveEntry entry)
         {
-            if (thing == null || thing is Pawn || OperationScope.Terminates(thing) || DeveloperExecution.Allows(thing)) return true;
-            foreach (LifecycleHandler handler in handlers.Items) if (handler.BlockThing?.Invoke(thing, entry) == true) return false;
+            var list = blockThingHandlers;
+            if (list.Length == 0 || thing == null || thing is Pawn || OperationScope.Terminates(thing) || DeveloperExecution.Allows(thing)) return true;
+            for (int i = 0; i < list.Length; i++) if (list[i](thing, entry)) return false;
             return true;
         }
         internal bool AllowsGeneratedMutation(Thing thing, FieldInfo[] fields)
@@ -102,7 +143,8 @@ namespace LihuatLib.Core
         }
         internal void After(Pawn pawn, DestructiveEntry entry)
         {
-            foreach (LifecycleHandler handler in handlers.Items) handler.Completed?.Invoke(pawn, entry);
+            var list = completedHandlers;
+            for (int i = 0; i < list.Length; i++) list[i](pawn, entry);
         }
         public bool AllowsComponentRemoval(Pawn pawn)
         {
@@ -127,13 +169,15 @@ namespace LihuatLib.Core
         {
             if (DeveloperExecution.Allows(pawn)) return true;
             if (!admission.AllowsArrival(pawn)) return false;
-            foreach (LifecycleHandler handler in handlers.Items) if (handler.AllowsRegistration?.Invoke(pawn) == false) return false;
+            var list = allowsRegistrationHandlers;
+            for (int i = 0; i < list.Length; i++) if (!list[i](pawn)) return false;
             return true;
         }
         internal bool DeniesDirectRegistration(Pawn pawn)
         {
-            if (pawn == null || DeveloperExecution.Allows(pawn)) return false;
-            foreach (LifecycleHandler handler in handlers.Items) if (handler.DeniesDirectRegistration?.Invoke(pawn) == true) return true;
+            var list = deniesDirectRegistrationHandlers;
+            if (list.Length == 0 || pawn == null || DeveloperExecution.Allows(pawn)) return false;
+            for (int i = 0; i < list.Length; i++) if (list[i](pawn)) return true;
             return false;
         }
         public bool AllowsGeneration()
@@ -145,9 +189,9 @@ namespace LihuatLib.Core
         }
         public bool AllowsMovement(Pawn pawn, Map map, IntVec3 cell)
         {
-            if (pawn == null || DeveloperExecution.Allows(pawn)) return true;
-            foreach (LifecycleHandler handler in handlers.Items)
-                if (handler.AllowsMovement?.Invoke(pawn, map, cell) == false) return false;
+            var list = allowsMovementHandlers;
+            if (list.Length == 0 || pawn == null || DeveloperExecution.Allows(pawn)) return true;
+            for (int i = 0; i < list.Length; i++) if (!list[i](pawn, map, cell)) return false;
             return true;
         }
         public bool AllowsFlight(Pawn pawn, ThingDef flyingDef, IntVec3 destination, Ability triggeringAbility)
@@ -159,8 +203,8 @@ namespace LihuatLib.Core
         }
         internal bool AllowsHediffInsertion(Pawn pawn, Hediff value)
         {
-            foreach (LifecycleHandler handler in handlers.Items)
-                if (handler.AllowsHediffInsertion?.Invoke(pawn, value) == false) return false;
+            var list = allowsHediffInsertionHandlers;
+            for (int i = 0; i < list.Length; i++) if (!list[i](pawn, value)) return false;
             return true;
         }
         public bool AllowsRegeneration(RegenerationOrigin origin)

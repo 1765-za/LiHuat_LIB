@@ -30,7 +30,7 @@ namespace LihuatLib.Mechanisms
         internal static bool Rewrite(ILGenerator il, OpCode opcode, object operand)
         {
             if (opcode == OpCodes.Call && operand is MethodInfo raw
-                && ObjectAddressCalls.Replacement(raw) is MethodInfo guarded)
+                && (ObjectAddressCalls.Replacement(raw) ?? MarshalAccessBoundary.Replacement(raw)) is MethodInfo guarded)
             { il.Emit(OpCodes.Call, guarded); return true; }
             if ((opcode == OpCodes.Call || opcode == OpCodes.Callvirt) && operand is MethodInfo method
                 && (PawnCollectionCalls.Replacement(method) ?? MapRegistryMutation.Replacement(method)) is MethodInfo insertion)

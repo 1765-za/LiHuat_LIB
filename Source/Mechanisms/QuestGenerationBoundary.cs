@@ -168,6 +168,12 @@ namespace LihuatLib.Mechanisms
 
         private static void TickContainedThing(Thing thing)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { thing.DoTick(); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { thing.DoTick(); }
             catch (RegenerationDeniedException) { }
@@ -175,6 +181,12 @@ namespace LihuatLib.Mechanisms
 
         private static void TickLongSafe(Entity entity)
         {
+            if (PawnGenerationBoundary.InCancellationScope)
+            {
+                try { entity.TickLong(); }
+                catch (RegenerationDeniedException) { }
+                return;
+            }
             using var _ = new PawnGenerationBoundary.CancellationScope(true);
             try { entity.TickLong(); }
             catch (RegenerationDeniedException) { }

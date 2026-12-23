@@ -65,6 +65,53 @@ namespace LihuatLib.Mechanisms
             return false;
         }
 
+        internal static bool MethodNeedsGuardReadOnly(MethodInfo method, LifeIlReader localReader)
+        {
+            if (method == null || method.IsAbstract || PatchProvenance.IsReplacement(method)) return false;
+            byte[] rawIl = localReader.ReadBody(method);
+            if (rawIl == null || rawIl.Length == 0) return false;
+            List<CodeInstruction> code = LifeIlReader.Decode(method, rawIl);
+            if (code == null) return true;
+            bool insertion = method.Module.Assembly != typeof(Pawn).Assembly;
+            for (int i = 0; i < code.Count; i++)
+                if (Replacement(code[i], insertion) != null) return true;
+            return false;
+        }
+
+        internal static void ScanAssemblySynchronously(Assembly assembly)
+        {
+            if (assembly == null || assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly)
+                || assembly == typeof(Pawn).Assembly) return;
+            if (!Configuration.HighMechanismPolicy.ScannedProtection || !LibraryCapabilities.Has(LibraryCapability.HediffProtection))
+                return;
+            examined.Add(assembly);
+            Type[] types = StartupMetadataIndex.Types(assembly);
+            var localReader = new LifeIlReader();
+            for (int t = 0; t < types.Length; t++)
+            {
+                Type type = types[t];
+                if (type == null || type.IsValueType || !LifeResourceEvidence.IsCustom(type)) continue;
+                foreach (MethodInfo method in StartupMetadataIndex.DeclaredMethods(type))
+                {
+                    if (method.IsAbstract || PatchProvenance.IsReplacement(method) || !selected.Add(method)) continue;
+                    try
+                    {
+                        byte[] rawIl = localReader.ReadBody(method);
+                        if (rawIl == null || rawIl.Length == 0 || CanPruneRawIl(method, rawIl, insertion: true)) continue;
+                        List<CodeInstruction> code = LifeIlReader.Decode(method, rawIl);
+                        if (code == null || !code.Any(line => Replacement(line, insertion: true) != null)) continue;
+                        Install(method);
+                    }
+                    catch (Exception error) when (LifeDiscoveryMetadata.ResolutionFailure(error))
+                    {
+                        Rejected++;
+                        LifeDiscoveryMetadata.Report(method, error);
+                    }
+                    catch (Exception error) { RecordInstallFailure(method, error); }
+                }
+            }
+        }
+
         internal static void Discover()
         {
             if (!Configuration.HighMechanismPolicy.ScannedProtection) return;

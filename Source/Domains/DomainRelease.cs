@@ -89,9 +89,10 @@ namespace LihuatLib.Domains
                     affected.MemberSet.Remove(member);
                     affected.Members.RemoveAll(entry => entry.Pawn == member);
                 }
-                PositionChanged?.Invoke(member);
+                positionChanged?.Invoke(member);
                 Refresh(member, false);
             }
+            SyncHints();
             if (pawn.jobs?.curJob != null) pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
             return true;
         }

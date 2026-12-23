@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using LihuatLib.Configuration;
@@ -25,7 +26,35 @@ namespace LihuatLib.Mechanisms
             internal readonly ConditionalWeakTable<Thing, Product> Products = new();
             internal readonly List<(Pawn Source, Map Map, int Tick)> Blocked = new();
             internal readonly List<(Thing Body, Map Map, IntVec3 Cell, int Count)> Arrivals = new();
+            private readonly List<System.WeakReference<Thing>> pending = new();
+            private readonly List<System.WeakReference<Thing>> rejected = new();
             private int lastTick = -1;
+
+            internal bool HasActiveProducts => pending.Count != 0 || rejected.Count != 0;
+
+            internal void AddProduct(Thing thing, Product product)
+            {
+                if (Products.TryAdd(thing, product))
+                {
+                    pending.Add(new System.WeakReference<Thing>(thing));
+                    anyActiveProducts = true;
+                }
+            }
+
+            internal void MarkRejected(Thing thing, Product product)
+            {
+                if (product.Rejected) return;
+                product.Rejected = true;
+                rejected.Add(new System.WeakReference<Thing>(thing));
+                anyActiveProducts = true;
+            }
+
+            internal void RemoveProduct(Thing thing)
+            {
+                if (!Products.Remove(thing)) return;
+                PruneTracked(lastTick, pruneExpired: false);
+                SyncGlobalHint(this);
+            }
 
             internal void Advance(int tick)
             {
@@ -34,6 +63,8 @@ namespace LihuatLib.Mechanisms
                 {
                     Blocked.Clear();
                     Products.Clear();
+                    pending.Clear();
+                    rejected.Clear();
                 }
                 else
                 {
@@ -42,16 +73,53 @@ namespace LihuatLib.Mechanisms
                             Products.Remove(entry.Body);
                     for (int i = Blocked.Count - 1; i >= 0; i--)
                         if (tick - Blocked[i].Tick > Window) Blocked.RemoveAt(i);
+                    PruneTracked(tick, pruneExpired: true);
                 }
                 Arrivals.Clear();
                 lastTick = tick;
+                SyncGlobalHint(this);
             }
+
+            private void PruneTracked(int tick, bool pruneExpired)
+            {
+                for (int i = pending.Count - 1; i >= 0; i--)
+                {
+                    if (!pending[i].TryGetTarget(out Thing thing)
+                        || !Products.TryGetValue(thing, out Product product)
+                        || product.Rejected)
+                    {
+                        pending.RemoveAt(i);
+                        continue;
+                    }
+                    if (pruneExpired && (tick < product.Tick || tick - product.Tick > Window))
+                    {
+                        Products.Remove(thing);
+                        pending.RemoveAt(i);
+                    }
+                }
+                for (int i = rejected.Count - 1; i >= 0; i--)
+                {
+                    if (!rejected[i].TryGetTarget(out Thing thing)
+                        || !Products.TryGetValue(thing, out Product product)
+                        || !product.Rejected)
+                        rejected.RemoveAt(i);
+                }
+            }
+        }
+
+        private static volatile bool anyActiveProducts = true;
+        internal static void MarkAmbiguous() => anyActiveProducts = true;
+        internal static void SyncGlobalHint(History history)
+        {
+            LihuatGame current = LihuatGame.Current;
+            anyActiveProducts = current == null || !ReferenceEquals(current.Transformations, history) || history.HasActiveProducts;
         }
 
         public static long BlockedSpawns { get; private set; }
         public static long RolledBackSpawns { get; private set; }
 
-        internal static bool IsRejectedProduct(Thing thing) => thing != null
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool IsRejectedProduct(Thing thing) => anyActiveProducts && thing != null
             && LihuatGame.Current?.Transformations.Products.TryGetValue(thing, out var product) == true && product.Rejected;
 
         private static bool Ignored => !HighMechanismPolicy.Maintenance || Scribe.mode != LoadSaveMode.Inactive
@@ -72,7 +140,7 @@ namespace LihuatLib.Mechanisms
             int now = Find.TickManager.TicksGame;
             var history = game.Transformations;
             history.Advance(now);
-            history.Products.TryAdd(result, new Product { Source = source, Tick = now });
+            history.AddProduct(result, new Product { Source = source, Tick = now });
             return result;
         }
 
@@ -97,7 +165,7 @@ namespace LihuatLib.Mechanisms
                     || !history.Products.TryGetValue(body, out var product)
                     || product.Rejected || product.Source != protectedPawn) continue;
                 history.Arrivals.RemoveAt(i);
-                product.Rejected = true;
+                history.MarkRejected(body, product);
                 try
                 {
                     using (new OperationScope(OperationKind.TerminalDeath, body))
@@ -113,12 +181,12 @@ namespace LihuatLib.Mechanisms
 
         internal static bool AllowsSpawn(Thing thing, Map map, bool afterLoad)
         {
-            if (thing == null || afterLoad) return true;
+            if (!anyActiveProducts || thing == null || afterLoad) return true;
             var history = LihuatGame.Current?.Transformations;
-            if (history == null) return true;
+            if (history == null || !history.HasActiveProducts) return true;
             int now = Find.TickManager?.TicksGame ?? 0;
             history.Advance(now);
-            if (!history.Products.TryGetValue(thing, out var product)) return true;
+            if (!history.HasActiveProducts || !history.Products.TryGetValue(thing, out var product)) return true;
             if (product.Rejected) return false;
             if (product.Arrived || Ignored || thing.Spawned || thing.holdingOwner != null || thing.Destroyed
                 || now - product.Tick > Window || thing is Pawn pawn && Protected(pawn)) return true;
@@ -126,7 +194,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (entry.Source != product.Source || !Protected(entry.Source) || entry.Source.MapHeld != entry.Map
                     || map != null && entry.Map != map) continue;
-                product.Rejected = true;
+                history.MarkRejected(thing, product);
                 BlockedSpawns++;
                 return false;
             }
@@ -138,8 +206,9 @@ namespace LihuatLib.Mechanisms
         internal static Thing Spawned(Thing thing, IntVec3 cell, Map map, Rot4 rotation, WipeMode wipe,
             bool afterLoad, bool forbid, Thing result)
         {
+            if (!anyActiveProducts || thing == null) return result;
             var history = LihuatGame.Current?.Transformations;
-            if (thing == null || history == null || !history.Products.TryGetValue(thing, out var product)
+            if (history == null || !history.HasActiveProducts || !history.Products.TryGetValue(thing, out var product)
                 || product.Rejected || !ReferenceEquals(result, thing) || !thing.Spawned || thing.Map != map) return result;
             int now = Find.TickManager.TicksGame;
             history.Advance(now);
@@ -149,7 +218,7 @@ namespace LihuatLib.Mechanisms
                 product.Arrived = true;
                 history.Arrivals.Add((thing, map, thing.Position, thing.stackCount));
             }
-            else history.Products.Remove(thing);
+            else history.RemoveProduct(thing);
             return result;
         }
     }

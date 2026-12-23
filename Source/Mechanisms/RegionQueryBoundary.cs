@@ -14,9 +14,12 @@ namespace LihuatLib.Mechanisms
         private static bool Allows(Region region, Thing thing)
         {
             if (region == null || !region.valid || thing?.def == null || thing.Destroyed) return false;
+            Map map = region.Map;
+            if (thing.Spawned)
+                return ReferenceEquals(thing.Map, map) && thing.Position.InBounds(map);
             Thing parent = thing.SpawnedParentOrMe;
-            return parent?.def != null && parent.Spawned && !parent.Destroyed && parent.Map == region.Map
-                && parent.Position.InBounds(region.Map);
+            return parent?.def != null && parent.Spawned && !parent.Destroyed && ReferenceEquals(parent.Map, map)
+                && parent.Position.InBounds(map);
         }
     }
 }

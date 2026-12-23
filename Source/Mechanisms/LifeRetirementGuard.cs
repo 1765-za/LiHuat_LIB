@@ -101,7 +101,7 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        private static bool IsExternalAssembly(Assembly assembly) => assembly != null
+        internal static bool IsExternalAssembly(Assembly assembly) => assembly != null
             && !assembly.IsDynamic
             && !InfrastructureAssemblies.Contains(assembly)
             && assembly != typeof(Pawn).Assembly
@@ -122,6 +122,120 @@ namespace LihuatLib.Mechanisms
         internal static bool RequiresFieldPolicy(Assembly assembly) => !scanningFieldGuards
             && fieldGuards.TryGetValue(assembly, out FieldGuardScan scan)
             && scan.ReadyPolicy != InfrastructureAssemblies.ObservedPolicyKey;
+
+        internal static void MarkPendingOffThreadAssembly(Assembly loaded)
+        {
+            if (loaded == null || loaded.IsDynamic || !IsExternalAssembly(loaded)) return;
+            fieldGuards.GetOrCreateValue(loaded).ReadyPolicy = null;
+            loadedAssemblies.Enqueue(loaded);
+            Interlocked.Exchange(ref retryMetadata, 1);
+        }
+
+        internal static bool AssemblyNeedsGuardsReadOnly(Assembly assembly)
+        {
+            if (assembly == null || assembly.IsDynamic || !IsExternalAssembly(assembly)) return false;
+            Type[] types;
+            try { types = assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+            catch { return true; }
+            if (types == null) return false;
+            string policyKey = InfrastructureAssemblies.ObservedPolicyKey;
+            var localReader = new LifeIlReader();
+            var callTokenCache = new Dictionary<int, FieldReferenceGetterGuard.CallTokenInfo>();
+            var fieldTokenCache = new Dictionary<int, FieldReferenceGetterGuard.FieldTokenInfo>();
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+            for (int t = 0; t < types.Length; t++)
+            {
+                Type type = types[t];
+                if (!IsExternalCodeType(type)) continue;
+                MethodInfo[] methods;
+                try { methods = type.GetMethods(flags); }
+                catch { return true; }
+                for (int m = 0; m < methods.Length; m++)
+                {
+                    MethodInfo method = methods[m];
+                    if (method == null || method.IsAbstract) continue;
+                    try
+                    {
+                        if (method.IsStatic && method.IsDefined(typeof(ModuleInitializerAttribute), false)) return true;
+                        if (FieldReferenceWriterPlan.FastSignatureMatch(method)) return true;
+                        if (!FieldReferenceGetterGuard.CanSkipInPreScan(method, localReader, policyKey, null, callTokenCache, fieldTokenCache, null))
+                            return true;
+                        if (HediffMutationGuard.MethodNeedsGuardReadOnly(method, localReader)) return true;
+                        if (LifeRetirementRecipient.Candidate(method))
+                        {
+                            var analysis = new LifeRetirementAnalysis(localReader);
+                            int retirement = analysis.Inspect(method);
+                            if (LifeRetirementAnalysis.RequiresRemovalGuard(retirement)) return true;
+                        }
+                    }
+                    catch { return true; }
+                }
+            }
+            return false;
+        }
+
+        internal static void ScanAssemblySynchronously(Assembly assembly, bool includeHediffAndRetirement)
+        {
+            if (assembly == null || assembly.IsDynamic || !IsExternalAssembly(assembly)) return;
+            if (!LibraryCapabilities.OnPublicationThread || scanningFieldGuards) return;
+            bool fieldScan = Configuration.HighMechanismPolicy.NativeProtection && DynamicWriteCatalogue.Ready;
+            if (!fieldScan && !includeHediffAndRetirement) return;
+            string policyKey = fieldScan ? InfrastructureAssemblies.ObservedPolicyKey : null;
+            scanningFieldGuards = true;
+            try
+            {
+                HashSet<MethodBase> harmonyPatched = null;
+                if (fieldScan)
+                {
+                    try { harmonyPatched = new HashSet<MethodBase>(Harmony.GetAllPatchedMethods().Select(m => m is MethodInfo mi ? NativeIlGuards.Definition(mi) : m)); }
+                    catch { }
+                }
+                using (var scope = NativeIlGuards.InstallScope(isolateFailures: true))
+                {
+                    if (fieldScan) ScanFieldGuards(assembly, policyKey, retry: false, harmonyPatched);
+                    if (includeHediffAndRetirement && Configuration.HighMechanismPolicy.ScannedProtection)
+                    {
+                        if (LibraryCapabilities.Has(LibraryCapability.HediffProtection))
+                            HediffMutationGuard.ScanAssemblySynchronously(assembly);
+                        if (LibraryCapabilities.Has(LibraryCapability.StarBlood))
+                            ScanRetirementSynchronously(assembly);
+                    }
+                    scope.Commit();
+                }
+            }
+            finally { scanningFieldGuards = false; }
+        }
+
+        private static void ScanRetirementSynchronously(Assembly assembly)
+        {
+            if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly) || assembly == typeof(Pawn).Assembly) return;
+            if (!candidates.TryGetValue(assembly, out var methods)) candidates.Add(assembly, methods = new());
+            bool complete = true;
+            Action unavailable = () => complete = false;
+            Type[] types = StartupMetadataIndex.Types(assembly, unavailable);
+            var localReader = new LifeIlReader();
+            foreach (Type type in types)
+            {
+                if (type == null || !LifeResourceEvidence.IsCustom(type) || type.IsValueType) continue;
+                foreach (MethodInfo raw in StartupMetadataIndex.DeclaredMethods(type, unavailable))
+                {
+                    if (!LifeRetirementRecipient.Candidate(raw) || PatchProvenance.IsReplacement(raw)) continue;
+                    MethodInfo method = MethodIdentity.Declaration(raw);
+                    if (method == null || installed.ContainsKey(method)) continue;
+                    methods.Add(method);
+                    try
+                    {
+                        var analysis = new LifeRetirementAnalysis(localReader);
+                        int retirement = analysis.Inspect(method);
+                        ApplyResult(method, new LifeAnalysisResult { Retirement = retirement, Unreadable = analysis.Unreadable });
+                    }
+                    catch (Exception error) { RecordInstallFailure(method, error); }
+                }
+            }
+            if (complete) incompleteCandidates.Remove(assembly);
+            else incompleteCandidates.Add(assembly);
+        }
 
         internal static void DiscoverFieldGuards()
         {

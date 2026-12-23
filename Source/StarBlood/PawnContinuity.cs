@@ -44,7 +44,7 @@ namespace LihuatLib.StarBlood
         }
         public static bool BlocksWrite(FieldInfo field, object target, object value)
         {
-            if (Repairing || field == null || target == null) return false;
+            if (Repairing || field == null || target == null || !StarBloodRegistry.CouldBeSubject(target)) return false;
             LifeAnchor anchor = LihuatGame.Current?.Subjects.Find(target)?.Anchor;
             if (anchor == null || !anchor.Subject.ContinuityEnabled || Authorized(anchor.Pawn)) return false;
             if (MapTransfer.HandoffAllowsWrite(anchor.Pawn, field, target, value)) return false;
@@ -55,11 +55,15 @@ namespace LihuatLib.StarBlood
                 TransformationSpawnGuard.NoteBlockedRemoval(anchor.Pawn);
             return true;
         }
+        internal static bool ProtectsComponentList(object collection)
+        {
+            if (collection == null || !Configuration.HighMechanismPolicy.Maintenance || StarBloodRegistry.HasNoSubjects) return false;
+            Pawn pawn = LihuatGame.Current?.Subjects.Find(collection)?.Subject.Pawn;
+            return pawn != null && ReferenceEquals(pawn.AllComps, collection) && Protects(pawn);
+        }
         internal static bool BlocksComponentMutation(object collection)
         {
-            if (!Configuration.HighMechanismPolicy.Maintenance) return false;
-            Pawn pawn = LihuatGame.Current?.Subjects.Find(collection)?.Subject.Pawn;
-            if (pawn == null || !ReferenceEquals(pawn.AllComps, collection) || !Protects(pawn)) return false;
+            if (!ProtectsComponentList(collection)) return false;
             BlockedComponentMutations++;
             return true;
         }
@@ -105,7 +109,8 @@ namespace LihuatLib.StarBlood
             scope = default;
             Pawn pawn = thing as Pawn;
             LifeAnchor anchor = Find(pawn);
-            if (LihuatGame.Current?.Domains.AllowsCell(thing, cell) == false) return false;
+            if ((Domains.DomainCoordinator.AnyActiveConfinement || Domains.DomainBarrierService.AnyActiveBarriers)
+                && LihuatGame.Current?.Domains.AllowsCell(thing, cell) == false) return false;
             if (MapTransfer.InHandoff(pawn))
             {
                 if (!MapTransfer.HandoffAllowsCell(pawn, cell)) return false;
@@ -113,7 +118,7 @@ namespace LihuatLib.StarBlood
             }
             if (anchor == null || !anchor.Subject.ContinuityEnabled || Authorized(pawn))
             {
-                if (LihuatGame.Current?.Domains.Contains(pawn) == true) scope = new MoveScope(pawn);
+                if (Domains.DomainCoordinator.AnyActiveConfinement && LihuatGame.Current?.Domains.Contains(pawn) == true) scope = new MoveScope(pawn);
                 return true;
             }
             if (anchor.Map != null && !cell.InBounds(anchor.Map)) { anchor.Dirty = true; BlockedWrites++; return false; }

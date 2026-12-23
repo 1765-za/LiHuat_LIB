@@ -1,6 +1,8 @@
 using System;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 using LihuatLib.Core;
 using RimWorld;
@@ -16,11 +18,19 @@ namespace LihuatLib.Mechanisms
             internal CancellationScope(bool active)
             {
                 this.active = active;
-                if (active) cancellationDepth++;
+                if (active)
+                {
+                    cancellationDepth++;
+                    Interlocked.Increment(ref activeCancellationScopes);
+                }
             }
             public void Dispose()
             {
-                if (active && cancellationDepth > 0) cancellationDepth--;
+                if (active && cancellationDepth > 0)
+                {
+                    cancellationDepth--;
+                    Interlocked.Decrement(ref activeCancellationScopes);
+                }
             }
         }
 
@@ -31,26 +41,52 @@ namespace LihuatLib.Mechanisms
             {
                 if (active)
                 {
-                    saved = cancellationDepth;
-                    cancellationDepth = 0;
+                    int current = cancellationDepth;
+                    if (current > 0)
+                    {
+                        saved = current;
+                        cancellationDepth = 0;
+                        Interlocked.Add(ref activeCancellationScopes, -current);
+                    }
+                    else saved = 0;
                 }
                 else saved = 0;
             }
             public void Dispose()
             {
-                if (saved > 0) cancellationDepth += saved;
+                if (saved > 0)
+                {
+                    cancellationDepth += saved;
+                    Interlocked.Add(ref activeCancellationScopes, saved);
+                }
             }
         }
 
         [ThreadStatic] private static int cancellationDepth;
+        private static int activeCancellationScopes;
         private const int SpawnerGateOrder = NativeIlGuards.GateOrder + 60;
         internal static long CancelledIncidents { get; private set; }
-        internal static bool InCancellationScope => cancellationDepth > 0;
-        internal static void EnterCancellation() => cancellationDepth++;
-        internal static void ExitCancellation() { if (cancellationDepth > 0) cancellationDepth--; }
+        internal static bool InCancellationScope
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Volatile.Read(ref activeCancellationScopes) > 0 && cancellationDepth > 0;
+        }
+        internal static void EnterCancellation()
+        {
+            cancellationDepth++;
+            Interlocked.Increment(ref activeCancellationScopes);
+        }
+        internal static void ExitCancellation()
+        {
+            if (cancellationDepth > 0)
+            {
+                cancellationDepth--;
+                Interlocked.Decrement(ref activeCancellationScopes);
+            }
+        }
         internal static void ThrowIfCancelling()
         {
-            if (cancellationDepth > 0) throw new RegenerationDeniedException();
+            if (InCancellationScope) throw new RegenerationDeniedException();
         }
 
         internal static void Install()

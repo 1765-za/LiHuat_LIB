@@ -406,6 +406,14 @@ namespace LihuatLib.Mechanisms
             Add(AccessTools.Method(typeof(System.Runtime.InteropServices.Marshal), nameof(System.Runtime.InteropServices.Marshal.Copy),
                 new[] { typeof(byte[]), typeof(int), typeof(IntPtr), typeof(int) }));
 
+            Type alcType = typeof(System.Runtime.Loader.AssemblyLoadContext);
+            Add(alcType.GetMethod("InternalLoad", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null,
+                new[] { typeof(ReadOnlySpan<byte>), typeof(ReadOnlySpan<byte>) }, null));
+            Add(alcType.GetMethod("InternalLoadFromPath", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null,
+                new[] { typeof(string) }, null));
+            Add(alcType.GetMethod("LoadFromInMemoryModule", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly, null,
+                new[] { typeof(IntPtr) }, null));
+
             return result;
         }
 

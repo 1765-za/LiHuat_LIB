@@ -7,10 +7,14 @@ namespace LihuatLib.Domains
     public static class DomainStatRules
     {
         public static void Apply(StatDef stat, StatRequest req, ref float value)
-            => ApplyPressure(LihuatGame.Current?.Domains, stat, req, ref value);
+        {
+            if (!DomainCoordinator.AnyActiveDomains) return;
+            ApplyPressure(LihuatGame.Current?.Domains, stat, req, ref value);
+        }
 
         internal static void ApplyPressure(DomainCoordinator domains, StatDef stat, StatRequest req, ref float value)
         {
+            if (!DomainCoordinator.AnyActiveDomains) return;
             Pawn pawn = req.Thing as Pawn;
             if (pawn == null || domains == null) return;
             float strength = domains.PressureStrength(pawn, stat == StatDefOf.IncomingDamageFactor ? DomainPressure.Resistance : DomainPressure.Benefits);
@@ -22,6 +26,7 @@ namespace LihuatLib.Domains
         }
         public static void HealthScale(Pawn pawn, ref float value)
         {
+            if (!DomainCoordinator.AnyActiveDomains) return;
             float strength = LihuatGame.Current?.Domains.PressureStrength(pawn, DomainPressure.Benefits) ?? 0f;
             if (strength <= 0f) return;
             float baseline = pawn.ageTracker.CurLifeStage.healthScaleFactor * pawn.RaceProps.baseHealthScale;

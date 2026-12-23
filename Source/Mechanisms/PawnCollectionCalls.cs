@@ -18,8 +18,13 @@ namespace LihuatLib.Mechanisms
             var result = new Dictionary<MethodInfo, MethodInfo>();
             foreach (string name in new[] { "Add", "Insert", "AddRange", "InsertRange", "set_Item" })
                 result.Add(AccessTools.Method(typeof(List<Hediff>), name), AccessTools.Method(typeof(HediffListInsertion), name == "set_Item" ? "Replace" : name));
+            foreach (string name in new[] { "Clear", "Remove", "RemoveAt", "RemoveAll", "RemoveRange" })
+                result.Add(AccessTools.Method(typeof(List<Hediff>), name), AccessTools.Method(typeof(PinnedHediffs), name));
             result.Add(AccessTools.Method(typeof(ICollection<Hediff>), "Add"), AccessTools.Method(typeof(HediffListInsertion), "CollectionAdd"));
+            result.Add(AccessTools.Method(typeof(ICollection<Hediff>), "Clear"), AccessTools.Method(typeof(PinnedHediffs), nameof(PinnedHediffs.CollectionClear)));
+            result.Add(AccessTools.Method(typeof(ICollection<Hediff>), "Remove"), AccessTools.Method(typeof(PinnedHediffs), nameof(PinnedHediffs.CollectionRemove)));
             result.Add(AccessTools.Method(typeof(IList<Hediff>), "Insert"), AccessTools.Method(typeof(HediffListInsertion), "ListInsert"));
+            result.Add(AccessTools.Method(typeof(IList<Hediff>), "RemoveAt"), AccessTools.Method(typeof(PinnedHediffs), nameof(PinnedHediffs.ListRemoveAt)));
             result.Add(AccessTools.PropertySetter(typeof(IList<Hediff>), "Item"), AccessTools.Method(typeof(HediffListInsertion), "ListReplace"));
             foreach (string name in new[] { "Clear", "Remove", "RemoveAt", "RemoveAll", "RemoveRange", "set_Item" })
                 result.Add(AccessTools.Method(typeof(List<ThingComp>), name),

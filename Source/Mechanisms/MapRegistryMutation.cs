@@ -12,7 +12,7 @@ using Verse.AI;
 
 namespace LihuatLib.Mechanisms
 {
-    internal static class MapRegistryMutation
+    public static class MapRegistryMutation
     {
         private static readonly Dictionary<MethodInfo, MethodInfo> targets = CreateTargets();
         private static readonly MethodInfo fieldGetValue = AccessTools.Method(typeof(FieldInfo), nameof(FieldInfo.GetValue), new[] { typeof(object) });

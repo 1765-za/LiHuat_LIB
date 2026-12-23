@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using LihuatLib.Core;
 using Verse;
 
@@ -7,9 +8,49 @@ namespace LihuatLib.StarBlood
 {
     internal sealed class StarBloodRoster
     {
+        internal const int NoSubjectMode = 0;
+        internal const int SingleSubjectMode = 1;
+        internal const int AmbiguousMode = 2;
         private readonly StarBloodOwners owners = new StarBloodOwners();
+        private volatile int hintMode = NoSubjectMode;
+        private Pawn singlePawn;
         internal bool HasSubjects => owners.Engines.Count != 0;
-        internal StarBloodRules Find(object target) => target != null && HasSubjects && owners.TryGetValue(target, out StarBloodRules engine) ? engine : null;
+        internal IReadOnlyList<StarBloodRules> ActiveEngines => owners.Engines;
+        internal int HintMode => hintMode;
+        internal Pawn SinglePawn => singlePawn;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal StarBloodRules Find(object target)
+        {
+            if (target == null) return null;
+            int mode = hintMode;
+            if (mode == NoSubjectMode) return null;
+            if (mode == SingleSubjectMode && target is Pawn pawn && !ReferenceEquals(singlePawn, pawn)) return null;
+            if (!HasSubjects || !owners.TryGetValue(target, out StarBloodRules engine)) return null;
+            return engine;
+        }
+
+        internal void RefreshHint()
+        {
+            List<StarBloodRules> engines = owners.Engines;
+            hintMode = AmbiguousMode;
+            if (engines.Count == 0)
+            {
+                singlePawn = null;
+                hintMode = NoSubjectMode;
+            }
+            else if (engines.Count == 1 && engines[0].Subject.Pawn is Pawn pawn)
+            {
+                singlePawn = pawn;
+                hintMode = SingleSubjectMode;
+            }
+            else
+            {
+                singlePawn = null;
+                hintMode = AmbiguousMode;
+            }
+            StarBloodRegistry.SyncHint(this);
+        }
 
         internal void Register(StarBloodRules engine)
         {
@@ -22,6 +63,7 @@ namespace LihuatLib.StarBlood
             owners.Add(engine.Anchor.Hediffs, engine);
             foreach (object owned in engine.Anchor.OwnedStructures)
                 if (!owners.TryGetValue(owned, out _)) owners.Add(owned, engine);
+            RefreshHint();
         }
         internal void Remove(StarBloodRules engine)
         {
@@ -30,6 +72,7 @@ namespace LihuatLib.StarBlood
             owners.Remove(engine.Anchor.Health);
             owners.Remove(engine.Anchor.Hediffs);
             foreach (object owned in engine.Anchor.OwnedStructures) owners.Remove(owned);
+            RefreshHint();
         }
         internal void Update()
         {

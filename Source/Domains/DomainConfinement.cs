@@ -46,13 +46,14 @@ namespace LihuatLib.Domains
         internal bool AllowsWorld(Pawn pawn) => pawn == null || PawnLife.Dead(pawn) || Core.DeveloperExecution.Allows(pawn) || !byPawn.ContainsKey(pawn);
         internal bool AllowsCell(Thing thing, IntVec3 cell)
         {
+            if (byPawn.Count == 0 && !Barriers.Active) return true;
             if (Core.DeveloperExecution.Allows(thing)) return true;
             if (!Barriers.AllowsMove(thing, cell)) return false;
             if (!(thing is Pawn pawn) || !byPawn.TryGetValue(pawn, out Encounter group)) return true;
             return cell.InBounds(group.Map) || MapTransferIntent.AllowsDeparture(pawn, group.Map);
         }
         internal bool AllowsRegistrationRemoval(Thing thing, bool movement = false)
-            => movement && PawnContinuity.IsMoving(thing) || AllowsDeparture(thing);
+            => byPawn.Count == 0 || movement && PawnContinuity.IsMoving(thing) || AllowsDeparture(thing);
 
         internal bool BlocksDeparture(Pawn pawn, DestructiveEntry entry)
         {
@@ -64,6 +65,7 @@ namespace LihuatLib.Domains
         internal bool BlocksMapRemoval(Map map) => !OperationScope.Transferring && Protects(map);
         internal bool AllowsLocationWrite(FieldInfo field, Thing thing, object value)
         {
+            if (byPawn.Count == 0 && !Barriers.Active) return true;
             if (Core.DeveloperExecution.Allows(thing)) return true;
             if (field.DeclaringType == typeof(Thing) && field.Name == "positionInt" && value is IntVec3 destination
                 && !Barriers.AllowsMove(thing, destination)) return false;

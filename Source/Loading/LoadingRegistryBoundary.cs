@@ -11,6 +11,9 @@ namespace LihuatLib.Loading
 {
     internal static class LoadingRegistryBoundary
     {
+        private static readonly Type modPackListType = typeof(List<ModContentPack>);
+        private static readonly Type assemblyListType = typeof(List<Assembly>);
+        private static readonly Type modDictionaryType = typeof(Dictionary<Type, Mod>);
         private static ModRegistrationSession current;
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Attach(ModRegistrationSession session)
@@ -32,7 +35,9 @@ namespace LihuatLib.Loading
         }
         private static bool AllowMutation(object __instance)
         {
-            if (__instance is not List<ModContentPack> && __instance is not List<Assembly> && __instance is not Dictionary<Type, Mod>) return true;
+            if (__instance == null) return true;
+            Type type = __instance.GetType();
+            if (!ReferenceEquals(type, modPackListType) && !ReferenceEquals(type, assemblyListType) && !ReferenceEquals(type, modDictionaryType)) return true;
             ModRegistrationSession active = current;
             return active == null || active.InternalWrite || !active.Owns(__instance);
         }

@@ -1,0 +1,305 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using HarmonyLib;
+using Verse;
+
+namespace LihuatLib.Mechanisms
+{
+    /// <summary>
+    /// Audits external assemblies loaded before Stage 2 armed for pre-compiled DynamicMethod or
+    /// generated delegates cached in static fields (e.g., created by an earlier [ModuleInitializer]
+    /// during the !DynamicWriteCatalogue.Ready window) and wraps them with DynamicWritePolicy in place.
+    /// Never triggers uninitialized third-party static constructors on ordinary RimWorld types.
+    /// </summary>
+    internal static class PreArmingDelegateAudit
+    {
+        private static int wrappedDelegates;
+        private static readonly HashSet<Assembly> cleanAudited = new();
+        internal static int WrappedDelegates => Volatile.Read(ref wrappedDelegates);
+
+        internal static void AuditPreloadedAssemblies()
+        {
+            if (!Configuration.HighMechanismPolicy.NativeProtection || !DynamicWriteCatalogue.Ready) return;
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; i++)
+            {
+                Assembly asm = assemblies[i];
+                if (asm == null || asm.IsDynamic || !LifeRetirementGuard.IsExternalAssembly(asm)) continue;
+                AuditAssembly(asm);
+            }
+        }
+
+        internal static void AuditAssembly(Assembly assembly)
+        {
+            if (assembly == null || assembly.IsDynamic || !LifeRetirementGuard.IsExternalAssembly(assembly)) return;
+            HashSet<Type> moduleInitTypes = CollectModuleInitializedTypes(assembly);
+            bool hasModuleInit = moduleInitTypes != null && moduleInitTypes.Count > 0;
+            if (!hasModuleInit && cleanAudited.Contains(assembly)) return;
+
+            using var internalRead = ScannerSuppressionRegistry.EnterInternalRead();
+            Type[] types;
+            try { types = StartupMetadataIndex.Types(assembly); }
+            catch { return; }
+
+            bool foundWrapped = false;
+            for (int i = 0; i < types.Length; i++)
+            {
+                Type type = types[i];
+                if (type == null || type.ContainsGenericParameters || type.IsInterface || type.IsEnum
+                    || typeof(Delegate).IsAssignableFrom(type))
+                    continue;
+                if (type.IsDefined(typeof(StaticConstructorOnStartup), false)) continue;
+
+                // Never trigger uninitialized third-party .cctors: inspect static fields ONLY when
+                // the type has no .cctor (zero side effects) OR was actually touched by a [ModuleInitializer].
+                if (type.TypeInitializer != null && (moduleInitTypes == null || !moduleInitTypes.Contains(type)))
+                    continue;
+
+                FieldInfo[] fields;
+                try
+                {
+                    fields = type.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                }
+                catch { continue; }
+                if (fields == null || fields.Length == 0) continue;
+
+                bool hasDelegateField = false;
+                for (int f = 0; f < fields.Length; f++)
+                {
+                    Type ft = fields[f].FieldType;
+                    if (typeof(Delegate).IsAssignableFrom(ft) || ft == typeof(Delegate[]))
+                    { hasDelegateField = true; break; }
+                }
+                if (!hasDelegateField) continue;
+
+                for (int f = 0; f < fields.Length; f++)
+                {
+                    FieldInfo field = fields[f];
+                    Type ft = field.FieldType;
+                    if (typeof(Delegate).IsAssignableFrom(ft))
+                    {
+                        object current;
+                        try { current = field.GetValue(null); }
+                        catch { continue; }
+                        if (current is Delegate del && TryWrapDelegate(del, out Delegate wrapped))
+                        {
+                            if (TryReplaceStaticField(field, wrapped))
+                            {
+                                Interlocked.Increment(ref wrappedDelegates);
+                                foundWrapped = true;
+                            }
+                        }
+                    }
+                    else if (ft == typeof(Delegate[]))
+                    {
+                        object current;
+                        try { current = field.GetValue(null); }
+                        catch { continue; }
+                        if (current is Delegate[] arr)
+                        {
+                            for (int k = 0; k < arr.Length; k++)
+                            {
+                                if (arr[k] != null && TryWrapDelegate(arr[k], out Delegate wrapped))
+                                {
+                                    arr[k] = wrapped;
+                                    Interlocked.Increment(ref wrappedDelegates);
+                                    foundWrapped = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!hasModuleInit && !foundWrapped) cleanAudited.Add(assembly);
+        }
+
+        private static HashSet<Type> CollectModuleInitializedTypes(Assembly assembly)
+        {
+            HashSet<Type> initialized = null;
+            Queue<(MethodBase Method, int Depth)> queue = null;
+            HashSet<MethodBase> visited = null;
+            void Enqueue(MethodBase m, int depth)
+            {
+                if (m == null || m.IsAbstract || m.ContainsGenericParameters || m.Module.Assembly != assembly) return;
+                if (m.DeclaringType != null) (initialized ??= new HashSet<Type>()).Add(m.DeclaringType);
+                if (depth > 3) return;
+                visited ??= new HashSet<MethodBase>();
+                if (visited.Add(m)) (queue ??= new Queue<(MethodBase, int)>()).Enqueue((m, depth));
+            }
+            try
+            {
+                MethodInfo[] moduleMethods = assembly.ManifestModule.GetMethods(
+                    BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                if (moduleMethods != null)
+                {
+                    for (int i = 0; i < moduleMethods.Length; i++)
+                        if (moduleMethods[i].Name == ".cctor") Enqueue(moduleMethods[i], 0);
+                }
+                Type[] types = StartupMetadataIndex.Types(assembly);
+                for (int i = 0; i < types.Length; i++)
+                {
+                    Type t = types[i];
+                    if (t == null || t.IsInterface || t.IsEnum) continue;
+                    foreach (MethodInfo mi in StartupMetadataIndex.DeclaredMethods(t))
+                    {
+                        if (mi.IsStatic && mi.IsDefined(typeof(ModuleInitializerAttribute), false))
+                            Enqueue(mi, 0);
+                    }
+                }
+                if (queue == null || queue.Count == 0) return initialized;
+                var reader = new LifeIlReader();
+                while (queue.Count > 0)
+                {
+                    var (current, depth) = queue.Dequeue();
+                    List<CodeInstruction> code;
+                    try
+                    {
+                        byte[] il = current.GetMethodBody()?.GetILAsByteArray();
+                        code = il == null ? null : LifeIlReader.Decode(current, il);
+                    }
+                    catch { continue; }
+                    if (code == null) continue;
+                    for (int i = 0; i < code.Count; i++)
+                    {
+                        object op = code[i].operand;
+                        if (op is FieldInfo f && f.DeclaringType?.Assembly == assembly)
+                            (initialized ??= new HashSet<Type>()).Add(f.DeclaringType);
+                        else if (op is Type t && t.Assembly == assembly)
+                            (initialized ??= new HashSet<Type>()).Add(t);
+                        else if (op is MethodBase called && called.Module.Assembly == assembly)
+                            Enqueue(called, depth + 1);
+                    }
+                }
+            }
+            catch { }
+            return initialized;
+        }
+
+        private static bool TryWrapDelegate(Delegate candidate, out Delegate wrapped)
+        {
+            wrapped = null;
+            if (candidate == null || candidate.Target is DynamicWritePolicy || !candidate.HasSingleTarget) return false;
+            MethodInfo method = candidate.Method;
+            if (method == null) return false;
+
+            DynamicMethod dm = MethodInstructionSource.UnwrapDynamicMethod(method);
+            if (dm != null)
+            {
+                if (DynamicWriteCatalogue.TryGet(dm, out var entry) && entry.Trusted) return false;
+                if (!AnalyzeDynamicMethod(dm, out FieldInfo[] sensitiveFields, out bool authority)) return false;
+                wrapped = DynamicWriteDelegate.Protect(candidate, sensitiveFields, authority);
+                FieldReferenceReads.Record(wrapped, dm, candidate.Target);
+                return !ReferenceEquals(wrapped, candidate);
+            }
+
+            if (method.Module.Assembly.IsDynamic && !NativeRuntime.OwnsPublication(method.Module)
+                && !DynamicTypeGuard.OwnsModule(method.Module)
+                && GeneratedMethodCatalogue.TryGet(method, out var policy, generated: true))
+            {
+                DynamicMethod body = GeneratedMethodBody.For(method);
+                int args = candidate.GetType().GetMethod("Invoke").GetParameters().Length;
+                Delegate guarded = args == body.GetParameters().Length
+                    ? body.CreateDelegate(candidate.GetType())
+                    : body.CreateDelegate(candidate.GetType(), candidate.Target);
+                wrapped = policy.EntryRequired
+                    ? DynamicWriteDelegate.Protect(guarded, policy.Fields, policy.Authority)
+                    : guarded;
+                FieldReferenceReads.Record(wrapped, method, candidate.Target);
+                return !ReferenceEquals(wrapped, candidate);
+            }
+
+            return false;
+        }
+
+        private static bool AnalyzeDynamicMethod(DynamicMethod dm, out FieldInfo[] sensitiveFields, out bool authority)
+        {
+            sensitiveFields = Array.Empty<FieldInfo>();
+            authority = false;
+            List<CodeInstruction> code;
+            try { code = MethodInstructionSource.Read(dm); }
+            catch { return false; }
+            if (code == null || code.Count == 0) return false;
+
+            var fields = new HashSet<FieldInfo>();
+            bool returnsRef = DynamicWriteCatalogue.AddressResult(dm.ReturnType);
+            bool destructive = false;
+
+            for (int i = 0; i < code.Count; i++)
+            {
+                CodeInstruction line = code[i];
+                if (line.operand is FieldInfo field)
+                {
+                    bool store = line.opcode == OpCodes.Stfld || line.opcode == OpCodes.Stsfld;
+                    bool address = line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda;
+                    if ((store || (address && (returnsRef || GeneratedIntegrity.Owns(field))))
+                        && (GeneratedMethodCatalogue.Sensitive(field) || DynamicRootMutation.Guards(field)))
+                    {
+                        fields.Add(field);
+                    }
+                    else if (line.opcode == OpCodes.Ldsfld && RuntimeDelegateBody.SourceOf(field) is MethodInfo orig
+                        && ReverseLifecycle.Destructive(orig))
+                    {
+                        destructive = true;
+                    }
+                }
+                else if (line.operand is MethodBase called && (line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt
+                    || line.opcode == OpCodes.Newobj || line.opcode == OpCodes.Ldftn))
+                {
+                    if (RuntimeAuthorityCalls.Changes(called)) authority = true;
+                    if (called is MethodInfo mi)
+                    {
+                        if (ObjectAddressCalls.Replacement(mi) != null || MarshalAccessBoundary.Replacement(mi) != null)
+                            destructive = true;
+                        if (PawnCollectionCalls.Known(mi) || MapRegistryMutation.Replacement(mi) != null)
+                            destructive = true;
+                        if (ReverseLifecycle.Destructive(mi))
+                            destructive = true;
+                        FieldInfo unsafeField = UnsafeFieldMetadata.Resolve(mi);
+                        if (unsafeField != null && GeneratedMethodCatalogue.Sensitive(unsafeField))
+                            fields.Add(unsafeField);
+                        else if (UnsafeFieldMetadata.SensitiveCall(mi))
+                            authority = true;
+                    }
+                }
+            }
+
+            if (!destructive) destructive = IndirectFieldMutation.Writes(code, GeneratedMethodCatalogue.Sensitive);
+            sensitiveFields = fields.Count == 0 ? Array.Empty<FieldInfo>() : new List<FieldInfo>(fields).ToArray();
+            return destructive || authority || sensitiveFields.Length > 0;
+        }
+
+        private static bool TryReplaceStaticField(FieldInfo field, Delegate value)
+        {
+            try
+            {
+                if (!field.IsInitOnly)
+                {
+                    field.SetValue(null, value);
+                    return true;
+                }
+                using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+                bool previous = DynamicWriteCatalogue.Building;
+                DynamicWriteCatalogue.Building = true;
+                try
+                {
+                    var dm = new DynamicMethod(Guid.NewGuid().ToString("N"), typeof(void),
+                        new[] { typeof(object) }, typeof(PreArmingDelegateAudit).Module, true);
+                    ILGenerator il = dm.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    if (field.FieldType != typeof(object)) il.Emit(OpCodes.Castclass, field.FieldType);
+                    il.Emit(OpCodes.Stsfld, field);
+                    il.Emit(OpCodes.Ret);
+                    dm.CreateDelegate<Action<object>>()(value);
+                    return true;
+                }
+                finally { DynamicWriteCatalogue.Building = previous; }
+            }
+            catch { return false; }
+        }
+    }
+}

@@ -24,10 +24,11 @@ namespace LihuatLib.Core
         internal void Unregister(StatLimitHandler handler) { LibraryCapabilities.RequirePublicationThread(); handlers.Remove(handler); }
         public void Apply(StatDef stat, Pawn pawn, ref float value)
         {
-            if (pawn == null) return;
-            foreach (var handler in handlers.Items)
+            StatLimitHandler[] items = handlers.Items;
+            if (pawn == null || items.Length == 0) return;
+            for (int i = 0; i < items.Length; i++)
             {
-                float? limit = handler.Maximum(stat, pawn);
+                float? limit = items[i].Maximum(stat, pawn);
                 if (limit.HasValue && !float.IsNaN(limit.Value)) value = Math.Min(value, limit.Value);
             }
         }

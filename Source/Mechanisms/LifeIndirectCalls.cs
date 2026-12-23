@@ -37,7 +37,7 @@ namespace LihuatLib.Mechanisms
         internal static bool Invokes(MethodInfo method) => !method.ReturnType.IsByRef && (method.Name == "Invoke"
             && (typeof(Delegate).IsAssignableFrom(method.DeclaringType) || typeof(MethodBase).IsAssignableFrom(method.DeclaringType))
             || method.Name == nameof(Delegate.DynamicInvoke) && typeof(Delegate).IsAssignableFrom(method.DeclaringType));
-        private static bool WritesField(MethodInfo method) => method.Name == nameof(FieldInfo.SetValue)
+        private static bool WritesField(MethodInfo method) => (method.Name == nameof(FieldInfo.SetValue) || method.Name == nameof(FieldInfo.SetValueDirect))
             && typeof(FieldInfo).IsAssignableFrom(method.DeclaringType);
 
         private object Read(FieldInfo field)

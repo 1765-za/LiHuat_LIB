@@ -104,11 +104,25 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        private static bool Guards(FieldInfo field) => field != null && (PawnRuntimeComponents.IsRoot(field)
+        internal static bool Guards(FieldInfo field) => field != null && (PawnRuntimeComponents.IsRoot(field)
             || PawnOwnedStructures.Backlink(field)
             || field.DeclaringType == typeof(Thing) && field.Name == "positionInt"
             || field.DeclaringType == typeof(Pawn_HealthTracker) && (field.Name == "pawn" || field.Name == nameof(Pawn_HealthTracker.hediffSet))
             || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn));
+
+        internal static bool AllowsField(FieldInfo field, object target, object value)
+        {
+            if (field == null || target == null || !Guards(field)) return true;
+            Pawn pawn = target as Pawn ?? LihuatGame.Current?.Subjects.Find(target)?.Subject.Pawn;
+            if (!PawnContinuity.Protects(pawn)) return true;
+            object current = field.GetValue(target);
+            if (!field.FieldType.IsValueType && current != null && !ReferenceEquals(current, value))
+            {
+                DynamicWritePolicy.Denied();
+                return false;
+            }
+            return !PawnContinuity.BlocksWrite(field, target, value);
+        }
 
         private static bool Allows(int slot, object target, object value)
         {

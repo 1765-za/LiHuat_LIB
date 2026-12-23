@@ -13,7 +13,7 @@ namespace LihuatLib.Patches
     {
         static bool Prefix(Projectile __instance, Vector3 ___origin, Vector3 lastExactPos, Vector3 newExactPos, ref bool __result)
         {
-            if (LihuatGame.Current?.Domains.Barriers.Intercepts(__instance, ___origin, lastExactPos, newExactPos) != true) return true;
+            if (!DomainBarrierService.AnyActiveBarriers || LihuatGame.Current?.Domains.Barriers.Intercepts(__instance, ___origin, lastExactPos, newExactPos) != true) return true;
             LihuatGame.Current.Domains.Barriers.NotifyImpact(__instance.Map, lastExactPos);
             __instance.Destroy(DestroyMode.Vanish);
             __result = true;
@@ -28,6 +28,7 @@ namespace LihuatLib.Patches
         static bool Prefix(Explosion __instance, IntVec3 c, out DomainImpactScope __state)
         {
             __state = default;
+            if (!DomainBarrierService.AnyActiveBarriers) return true;
             var barriers = LihuatGame.Current?.Domains.Barriers;
             if (barriers?.Active != true) return true;
             if (barriers.Blocks(__instance.Map, __instance.Position, __instance.Map, c))

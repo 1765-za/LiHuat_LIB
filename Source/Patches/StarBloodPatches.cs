@@ -41,14 +41,15 @@ namespace LihuatLib.Patches
             DamageInfo info = __0;
             Thing victim = __instance as Thing ?? __args[1] as Thing;
             __state = default;
-            __state.Preparation = LihuatGame.Current?.DamagePreparation.Enter(victim, ref info, __instance is Thing);
+            LihuatGame game = LihuatGame.Current;
+            __state.Preparation = game?.DamagePreparation.Enter(victim, ref info, __instance is Thing);
             __0 = info; __args[0] = info;
-            if (LihuatGame.Current?.Domains.Barriers.BlocksDamage(victim, info) == true)
+            if (Domains.DomainBarrierService.AnyActiveBarriers && game?.Domains.Barriers.BlocksDamage(victim, info) == true)
             {
-                LihuatGame.Current.Domains.Barriers.NotifyDamage(victim, info);
+                game.Domains.Barriers.NotifyDamage(victim, info);
                 __result = new DamageWorker.DamageResult(); return false;
             }
-            if (__instance is Pawn astralPawn && LihuatGame.Current?.AstralArts.TryBlockOrdinary(astralPawn, info) == true)
+            if (__instance is Pawn astralPawn && game?.AstralArts.HasBoundPawns == true && game.AstralArts.TryBlockOrdinary(astralPawn, info))
             { __result = new DamageWorker.DamageResult { deflected = true }; return false; }
             Pawn target = victim as Pawn;
             if (__instance is Thing) __state.StarPath = DamageEffectDispatcher.Begin(victim, info);

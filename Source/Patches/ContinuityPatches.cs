@@ -106,7 +106,7 @@ namespace LihuatLib.Patches
             yield return AccessTools.Method(typeof(MapPawns), nameof(MapPawns.DeRegisterPawn));
             yield return AccessTools.Method(typeof(TickManager), nameof(TickManager.DeRegisterAllTickabilityFor));
         }
-        static bool Prefix(Thing __0) => LihuatGame.Current?.Domains.AllowsRegistrationRemoval(__0) != false && !PawnContinuity.BlocksRemoval(__0);
+        static bool Prefix(Thing __0) => (!Domains.DomainCoordinator.AnyActiveConfinement || LihuatGame.Current?.Domains.AllowsRegistrationRemoval(__0) != false) && !PawnContinuity.BlocksRemoval(__0);
     }
     [DispatchTarget(typeof(ListerThings), nameof(ListerThings.Remove))]
     [DispatchOrder(150)]
@@ -114,7 +114,7 @@ namespace LihuatLib.Patches
     {
         static bool Prefix(ListerThings __instance, Thing t)
         {
-            if (LihuatGame.Current?.Domains.AllowsRegistrationRemoval(t) == false) return false;
+            if (Domains.DomainCoordinator.AnyActiveConfinement && LihuatGame.Current?.Domains.AllowsRegistrationRemoval(t) == false) return false;
             if (!(t is Pawn pawn) || PawnContinuity.Find(pawn)?.Map?.listerThings != __instance) return true;
             return !PawnContinuity.BlocksRemoval(t);
         }
@@ -123,7 +123,7 @@ namespace LihuatLib.Patches
     [DispatchOrder(160)]
     internal static class GriddedPawnRemovalPatch
     {
-        static bool Prefix(Thing t) => LihuatGame.Current?.Domains.AllowsRegistrationRemoval(t, true) != false
+        static bool Prefix(Thing t) => (!Domains.DomainCoordinator.AnyActiveConfinement || LihuatGame.Current?.Domains.AllowsRegistrationRemoval(t, true) != false)
             && !PawnContinuity.BlocksRemoval(t, movementAllowed: true);
     }
     [DispatchTarget(typeof(ThingGrid), "DeregisterInCell")]

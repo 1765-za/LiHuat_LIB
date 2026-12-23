@@ -17,6 +17,13 @@ namespace LihuatLib.Domains
         private sealed class Departure { internal Map Map; internal IntVec3 Cell; }
         private readonly Dictionary<Map, List<DomainArea>> byMap = new Dictionary<Map, List<DomainArea>>();
         private ConditionalWeakTable<Pawn, Departure> departures = new ConditionalWeakTable<Pawn, Departure>();
+        internal static volatile bool AnyActiveBarriers = true;
+        internal static void MarkAmbiguous() => AnyActiveBarriers = true;
+        internal void SyncHint()
+        {
+            LihuatGame current = LihuatGame.Current;
+            AnyActiveBarriers = current == null || !ReferenceEquals(current.Domains?.Barriers, this) || byMap.Count != 0;
+        }
         public bool Active => byMap.Count != 0;
         public event Action<Map, Vector3> Impact;
 
@@ -45,6 +52,7 @@ namespace LihuatLib.Domains
                 list.Add(area);
             }
             if (!Active) departures = new ConditionalWeakTable<Pawn, Departure>();
+            SyncHint();
         }
 
         private static bool Live(DomainArea area) => !area.Ending && !area.Closed;

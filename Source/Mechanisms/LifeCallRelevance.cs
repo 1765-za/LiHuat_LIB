@@ -44,7 +44,7 @@ namespace LihuatLib.Mechanisms
                     if (typeof(Delegate).IsAssignableFrom(declaring) && name == "Invoke") Flags |= LifeCallUse.Deferred;
                     if (typeof(Entity).IsAssignableFrom(declaring) && (name == "Kill" || name == "Destroy" || name == "Discard" || name == "DeSpawn")
                         || declaring == typeof(Pawn_HealthTracker) && name == "SetDead") Flags |= LifeCallUse.Death;
-                    else if (typeof(FieldInfo).IsAssignableFrom(declaring) && name == "SetValue"
+                    else if (typeof(FieldInfo).IsAssignableFrom(declaring) && (name == "SetValue" || name == "SetValueDirect")
                         || typeof(MethodBase).IsAssignableFrom(declaring) && name == "Invoke") Flags |= LifeCallUse.Unknown;
                     else if (declaring == typeof(Hediff) && name == "get_Severity"
                         || declaring == typeof(HediffComp) && name == "get_Pawn"

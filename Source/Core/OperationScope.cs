@@ -5,6 +5,7 @@ namespace LihuatLib.Core
     using Verse;
     using System.Reflection;
     using System.Runtime.CompilerServices;
+    using System.Threading;
     public enum OperationKind { Transfer, Rebirth, TerminalDeath, Medical, ControlledDamage, TerminalInjury }
 
     public sealed class OperationScope : IDisposable
@@ -13,27 +14,43 @@ namespace LihuatLib.Core
         [ThreadStatic] private static int rebirth;
         [ThreadStatic] private static int terminal;
         [ThreadStatic] private static OperationScope current;
+        private static int activeScopeCount;
         private readonly OperationKind kind;
         private readonly Thing subject;
         private readonly OperationScope previous;
         private readonly bool entered;
         private bool disposed;
 
-        public static bool Transferring => transfer > 0;
-        public static bool Rebirthing => rebirth > 0;
-        public static bool Terminating => terminal > 0;
+        public static bool Transferring
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Volatile.Read(ref activeScopeCount) > 0 && transfer > 0;
+        }
+        public static bool Rebirthing
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Volatile.Read(ref activeScopeCount) > 0 && rebirth > 0;
+        }
+        public static bool Terminating
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Volatile.Read(ref activeScopeCount) > 0 && terminal > 0;
+        }
         public static bool MedicalFor(Thing thing) => Allows(OperationKind.Medical, thing) || DeveloperExecution.Allows(thing);
         public static bool ControlsDamage(Thing thing) => Allows(OperationKind.ControlledDamage, thing);
         public static bool CheckingTerminalInjury(Pawn pawn) => Allows(OperationKind.TerminalInjury, pawn);
 
         public static bool Terminates(Thing thing) => HasTerminalIntent(thing);
 
-        public static bool HasTerminalIntent(Thing thing) => Allows(OperationKind.TerminalDeath, thing)
-            || thing is Corpse corpse && Allows(OperationKind.TerminalDeath, corpse.InnerPawn);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool HasTerminalIntent(Thing thing) => Volatile.Read(ref activeScopeCount) > 0
+            && (Allows(OperationKind.TerminalDeath, thing)
+                || thing is Corpse corpse && Allows(OperationKind.TerminalDeath, corpse.InnerPawn));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool Allows(OperationKind kind, Thing thing)
         {
-            if (thing == null) return false;
+            if (Volatile.Read(ref activeScopeCount) == 0 || thing == null) return false;
             for (OperationScope scope = current; scope != null; scope = scope.previous)
                 if (scope.kind == kind && ReferenceEquals(scope.subject, thing)) return true;
             return false;
@@ -58,6 +75,7 @@ namespace LihuatLib.Core
             entered = true;
             previous = current;
             current = this;
+            Interlocked.Increment(ref activeScopeCount);
             Adjust(1);
         }
 
@@ -83,6 +101,7 @@ namespace LihuatLib.Core
             {
                 current = previous;
                 Adjust(-1);
+                Interlocked.Decrement(ref activeScopeCount);
                 disposed = true;
             }
         }

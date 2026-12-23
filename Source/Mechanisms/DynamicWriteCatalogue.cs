@@ -142,7 +142,9 @@ namespace LihuatLib.Mechanisms
             return entry;
         }
         internal static bool OwnsEmission(ILGenerator generator)
-            => InOwnedEmission || (generator != null && GeneratorType.IsInstanceOfType(generator) && For(generator).OwnedEmission);
+            => InOwnedEmission
+                || (generator != null && GeneratorType.IsInstanceOfType(generator) && For(generator).OwnedEmission)
+                || (generator != null && DynamicTypeBoundary.OwnsGenerator(generator));
         internal static bool OwnsMethod(DynamicMethod method) => InOwnedEmission || (method != null && Register(method).OwnedEmission);
         internal static bool OwnsIlInfo(DynamicILInfo info) => InOwnedEmission || (info?.DynamicMethod != null && Register(info.DynamicMethod).OwnedEmission);
         internal static Entry Register(DynamicMethod method)
@@ -195,6 +197,7 @@ namespace LihuatLib.Mechanisms
                 || field.DeclaringType == typeof(Verse.AI.Pawn_JobTracker) && (field.Name == nameof(Verse.AI.Pawn_JobTracker.curJob) || field.Name == nameof(Verse.AI.Pawn_JobTracker.curDriver))
                 || PawnOwnedStructures.Backlink(field);
         }
+        internal static Assembly ResolveCreator() => Creator();
         private static Assembly Creator()
         {
             foreach (StackFrame frame in new StackTrace(false).GetFrames() ?? Array.Empty<StackFrame>())
@@ -203,7 +206,9 @@ namespace LihuatLib.Mechanisms
                 MethodBase source = PatchProvenance.InfrastructureSource(method);
                 if (source != null) return source.Module.Assembly;
                 Type type = method?.DeclaringType;
-                if (type == null || type == typeof(DynamicWriteCatalogue) || type == typeof(DynamicWriteBoundary) || type == typeof(DynamicIlCatalogue)) continue;
+                if (type == null || type == typeof(DynamicWriteCatalogue) || type == typeof(DynamicWriteBoundary)
+                    || type == typeof(DynamicIlCatalogue) || type == typeof(DynamicTypeBoundary) || type == typeof(DynamicTypeGuard)
+                    || type.DeclaringType == typeof(DynamicTypeBoundary) || type.DeclaringType == typeof(DynamicWriteBoundary)) continue;
                 Assembly assembly = type.Assembly;
                 if (assembly == typeof(object).Assembly || assembly == typeof(Harmony).Assembly) continue;
                 return assembly;

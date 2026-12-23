@@ -21,6 +21,7 @@ namespace LihuatLib.Patches
     {
         static void Postfix(List<Thing> __result)
         {
+            if (!DomainCoordinator.AnyActiveShells) return;
             for (int i = __result.Count - 1; i >= 0; i--)
                 if (DomainShellRules.Conceals(__result[i])) __result.RemoveAt(i);
         }

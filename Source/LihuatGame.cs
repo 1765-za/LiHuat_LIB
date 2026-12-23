@@ -25,6 +25,10 @@ namespace LihuatLib
         internal void BindCharacters(Characters.CharacterWorldStore storage) => characterStore = storage;
         public LihuatGame(Game game)
         {
+            StarBloodRegistry.MarkAmbiguous();
+            global::LihuatLib.Domains.DomainCoordinator.MarkAmbiguous();
+            global::LihuatLib.Domains.HediffEffectRules.MarkAmbiguous();
+            Mechanisms.TransformationSpawnGuard.MarkAmbiguous();
             Lifecycle = new LifecycleChannel(Admission);
             Extensions = new Api.ExtensionHost(game, this);
             Regeneration = new Core.RegenerationFlow(Lifecycle, Admission);
@@ -68,11 +72,15 @@ namespace LihuatLib
         public override void FinalizeInit()
         {
             characterStore = Find.World.GetComponent<Characters.CharacterWorldStore>();
+            Subjects.RefreshHint();
+            Mechanisms.TransformationSpawnGuard.SyncGlobalHint(Transformations);
+            Effects.SyncHint();
             Presence.Initialize();
             Admission.CompleteLoad();
             Mechanisms.NativeRuntime.FlushCompiled();
             Mechanisms.LifeRetirementGuard.DrainLoadedAssemblies();
             if (LibraryCapabilities.Has(LibraryCapability.Domains)) InitializeDomains();
+            else Domains.SyncHints();
             Extensions.Schedule();
         }
         public override void ExposeData() { ExposeDomains(); Regeneration.ExposeData(); AstralArts.ExposeData(); StarPaths.ExposeData(); WorldArts.ExposeData(); }

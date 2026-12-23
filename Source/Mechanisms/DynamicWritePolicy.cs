@@ -54,6 +54,11 @@ namespace LihuatLib.Mechanisms
         internal static bool AllowsNativeFields(bool ownsFields) => !ownsFields;
         internal static bool AllowsNativeTarget(object target)
         {
+            if (target == null) return true;
+            if (target is Hediff hediff && PinnedHediffs.Contains(hediff)) return false;
+            if (target is HediffSet set && set.hediffs != null && PinnedHediffs.OwnerOf(set.hediffs) != null) return false;
+            if (MarshalAccessBoundary.IsProtectedList(target)) return false;
+            if (target is Array arr && MarshalAccessBoundary.IsProtectedBackingArray(arr)) return false;
             Pawn pawn = target as Pawn ?? LihuatGame.Current?.Subjects.Find(target)?.Subject.Pawn;
             return !PawnContinuity.Protects(pawn);
         }

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 using LihuatLib.Mechanisms;
 using LudeonTK;
@@ -22,16 +23,18 @@ namespace LihuatLib.Core
         private static readonly Assembly harmonyRuntime = typeof(Harmony).Assembly;
         private sealed record Selection(Pawn Pawn);
         [ThreadStatic] private static Selection selection;
+        private static int activeSelectionCount;
 
         internal static bool Enabled => Prefs.DevMode && LibraryMod.Mechanics.DeveloperExemption;
-        internal static bool AllowsGlobalActions => selection is { Pawn: null } && Active;
+        internal static bool AllowsGlobalActions => Volatile.Read(ref activeSelectionCount) > 0 && selection is { Pawn: null } && Active;
 
         // Once Apply verifies genuine player UI input and a vanilla debug callback, nested Harmony/mod hooks inside Pawn.Kill/DeSpawn must not drop exemption mid-operation.
-        public static bool Active => selection != null && Enabled && StackContains(apply);
+        public static bool Active => Volatile.Read(ref activeSelectionCount) > 0 && selection != null && Enabled && StackContains(apply);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool Allows(Thing thing)
         {
-            if (thing == null || selection == null) return false;
+            if (Volatile.Read(ref activeSelectionCount) == 0 || thing == null || selection == null) return false;
             Pawn pawn = selection.Pawn;
             return (pawn == null || thing == pawn || thing is Corpse corpse && corpse.InnerPawn == pawn) && Active;
         }
@@ -90,6 +93,7 @@ namespace LihuatLib.Core
             LihuatGame game = LihuatGame.Current;
             Selection previous = selection;
             DebugTool tool = DebugTools.curTool;
+            if (previous == null) Interlocked.Increment(ref activeSelectionCount);
             selection = new Selection(pawn);
             Action complete = null;
             try
@@ -105,7 +109,11 @@ namespace LihuatLib.Core
                     DeveloperActionBoundary.CaptureTool(tool);
                     complete?.Invoke();
                 }
-                finally { selection = previous; }
+                finally
+                {
+                    selection = previous;
+                    if (previous == null) Interlocked.Decrement(ref activeSelectionCount);
+                }
             }
 
             void Invoke()

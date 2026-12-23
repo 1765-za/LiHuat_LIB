@@ -22,6 +22,7 @@ namespace LihuatLib.Domains
 
         public bool AllowsSpawn(Pawn pawn, Map map)
         {
+            if (byPawn.Count == 0 && byMap.Count == 0) return true;
             if (Scribe.mode != LoadSaveMode.Inactive && Scribe.mode != LoadSaveMode.Saving) return true;
             if (pawn != null && byPawn.TryGetValue(pawn, out Encounter group))
                 return map == group.Map || MapTransferIntent.AuthorizedDestination(pawn, map);
@@ -47,6 +48,7 @@ namespace LihuatLib.Domains
                 byPawn.Add(pawn, group);
                 confinement.Add(pawn); RememberContained(pawn);
                 foreach (DomainArea participant in group.Areas) participant.MemberSet.Add(pawn);
+                SyncHints();
                 Captured?.Invoke(pawn);
             }
             Moved(thing);

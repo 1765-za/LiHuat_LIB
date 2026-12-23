@@ -41,6 +41,35 @@ namespace LihuatLib.Domains
         private readonly Dictionary<Pawn, float> observedStrength = new Dictionary<Pawn, float>(Core.ReferenceIdentity<Pawn>.Instance);
         public IEnumerable<DomainArea> Areas => external;
         public readonly DomainBarrierService Barriers = new DomainBarrierService();
+        internal static volatile bool AnyActiveDomains = true;
+        internal static volatile bool AnyActiveShells = true;
+        internal static volatile bool AnyActiveConfinement = true;
+        internal static volatile bool AnyMovementHooks = true;
+        internal static void MarkAmbiguous()
+        {
+            AnyActiveDomains = true;
+            AnyActiveShells = true;
+            AnyActiveConfinement = true;
+            AnyMovementHooks = true;
+            DomainBarrierService.MarkAmbiguous();
+        }
+        internal void SyncHints()
+        {
+            LihuatGame current = LihuatGame.Current;
+            if (current == null || !ReferenceEquals(current.Domains, this))
+            {
+                MarkAmbiguous();
+                return;
+            }
+            bool activeDomains = byId.Count != 0 || pressureMemory.Count != 0 || observedPressure.Count != 0 || observedStrength.Count != 0;
+            bool activeShells = shells.Count != 0;
+            bool activeConfinement = byPawn.Count != 0 || byMap.Count != 0;
+            AnyActiveDomains = activeDomains;
+            AnyActiveShells = activeShells;
+            AnyActiveConfinement = activeConfinement;
+            AnyMovementHooks = activeDomains || activeShells || activeConfinement || byOwner.Count != 0 || positionChanged != null;
+            Barriers.SyncHint();
+        }
         internal bool HasAreas => byId.Count != 0;
         public event Action<Pawn> PressureChanged;
         public event Action<DomainArea> Opened;
@@ -49,8 +78,8 @@ namespace LihuatLib.Domains
         public Func<Pawn, bool> DenyLivingTransfer;
         public Action<Pawn> SettleBlockedDeparture;
         public DomainArea GetArea(string id) => id != null && byId.TryGetValue(id, out DomainArea area) ? area : null;
-        public DomainArea OwnedBy(Pawn pawn) => pawn != null && byOwner.TryGetValue(pawn, out DomainArea area) && !area.Ending ? area : null;
-        public bool Contains(Pawn pawn) => pawn != null && byPawn.ContainsKey(pawn);
+        public DomainArea OwnedBy(Pawn pawn) => byOwner.Count != 0 && pawn != null && byOwner.TryGetValue(pawn, out DomainArea area) && !area.Ending ? area : null;
+        public bool Contains(Pawn pawn) => byPawn.Count != 0 && pawn != null && byPawn.ContainsKey(pawn);
         public Map SourceFor(Pawn pawn) => pawn != null && byPawn.TryGetValue(pawn, out Encounter group) ? group.Areas[0].Source : null;
         public DomainMember OriginFor(Pawn pawn)
         {
@@ -134,6 +163,7 @@ namespace LihuatLib.Domains
             RebuildNestedSources();
             RebuildConfinement();
             Barriers.Rebuild(external);
+            SyncHints();
         }
 
         public DomainArea Open(DomainRequest request) => Open(request, new DomainArea());

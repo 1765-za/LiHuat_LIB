@@ -20,7 +20,12 @@ namespace LihuatLib.Domains
     public sealed partial class DomainCoordinator
     {
         private readonly Dictionary<Pawn, List<DomainPressureMemory>> pressureMemory = new Dictionary<Pawn, List<DomainPressureMemory>>(Core.ReferenceIdentity<Pawn>.Instance);
-        public event Action<Pawn> PositionChanged;
+        private Action<Pawn> positionChanged;
+        public event Action<Pawn> PositionChanged
+        {
+            add { positionChanged += value; SyncHints(); }
+            remove { positionChanged -= value; SyncHints(); }
+        }
 
         public void RetainPressure(Pawn pawn, DomainPressureMemory memory)
         {
@@ -30,6 +35,8 @@ namespace LihuatLib.Domains
             for (int i = entries.Count - 1; i >= 0; i--)
                 if (entries[i].SourceId == memory.SourceId) entries.RemoveAt(i);
             entries.Add(memory);
+            AnyActiveDomains = true;
+            AnyMovementHooks = true;
             Refresh(pawn, false);
         }
 
@@ -39,6 +46,7 @@ namespace LihuatLib.Domains
                 || !entries.Remove(memory)) return;
             if (entries.Count == 0) pressureMemory.Remove(pawn);
             Refresh(pawn, false);
+            SyncHints();
         }
 
         private float RememberedStrength(DomainPressureMemory memory, ref PressureQuery query)

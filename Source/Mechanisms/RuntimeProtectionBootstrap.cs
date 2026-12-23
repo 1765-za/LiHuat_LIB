@@ -18,6 +18,7 @@ namespace LihuatLib.Mechanisms
                 scope.Commit();
             }
             RuntimeBodyBoundary.MarkCommitted();
+            PreArmingDelegateAudit.AuditPreloadedAssemblies();
             installed = true;
         }
     }

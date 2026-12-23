@@ -12,6 +12,7 @@ namespace LihuatLib.Mechanisms
             if (!LihuatLib.Configuration.HighMechanismPolicy.NativeProtection) return;
             PawnCollectionCalls.Prepare();
             OwnedEmissionBoundary.Install();
+            DynamicTypeBoundary.Install();
             NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.Emit), new[] { typeof(OpCode), typeof(ConstructorInfo) }),
                 AccessTools.Method(typeof(DynamicWriteCatalogue), nameof(DynamicWriteCatalogue.ObserveConstructor)), 0, 1, 2);
             NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.Emit), new[] { typeof(OpCode), typeof(FieldInfo) }),
@@ -38,6 +39,7 @@ namespace LihuatLib.Mechanisms
             Integrations.HarmonyNativeAddressBoundary.Install();
             GeneratedMethodBoundary.Install();
             ReflectionInvocationBoundary.Install();
+            LateAssemblyLoadBoundary.Install();
             NativeIlGuards.OnScopeCommitted(() => DynamicWriteCatalogue.Ready = true);
         }
         private static bool EmitField(ILGenerator generator, OpCode opcode, FieldInfo field)
@@ -87,7 +89,7 @@ namespace LihuatLib.Mechanisms
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && opcode == OpCodes.Call
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
                 && !DynamicWriteCatalogue.For(generator).Trusted
-                && ObjectAddressCalls.Replacement(method) is MethodInfo address)
+                && (ObjectAddressCalls.Replacement(method) ?? MarshalAccessBoundary.Replacement(method)) is MethodInfo address)
             {
                 generator.Emit(OpCodes.Call, address);
                 return false;

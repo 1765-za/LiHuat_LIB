@@ -95,6 +95,8 @@ namespace LihuatLib.StarBlood
             {
                 if (field.Name == "pawn") return !ReferenceEquals(value, Pawn);
                 if (field.Name == nameof(Pawn_HealthTracker.hediffSet)) return !ReferenceEquals(value, hediffs);
+                if (field.Name == "healthState") return value != null
+                    && Convert.ToInt32(value) == (int)PawnHealthState.Dead && !WoundEvidence.Lethal(Pawn);
             }
             return ReferenceEquals(target, hediffs) && (field.Name == nameof(HediffSet.pawn) && !ReferenceEquals(value, Pawn)
                 || field.Name == nameof(HediffSet.hediffs) && value == null);

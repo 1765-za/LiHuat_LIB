@@ -90,7 +90,9 @@ namespace LihuatLib.Mechanisms
         {
             field = OriginalGameMetadata.Definition(field);
             return DynamicWriteCatalogue.Vital(field) || GeneratedIntegrity.Owns(field)
-                || PawnRuntimeComponents.IsRoot(field) || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn);
+                || PawnRuntimeComponents.IsRoot(field)
+                || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn)
+                || MarshalAccessBoundary.IsProtectedListField(field);
         }
 
         internal static bool Sensitive(FieldInfo field)
@@ -135,7 +137,7 @@ namespace LihuatLib.Mechanisms
                     if (line.operand is not MethodBase called || line.opcode != OpCodes.Call && line.opcode != OpCodes.Callvirt
                         && line.opcode != OpCodes.Newobj && line.opcode != OpCodes.Ldftn) continue;
                     authority |= RuntimeAuthorityCalls.Changes(called);
-                    indirect |= called is MethodInfo raw && ObjectAddressCalls.Replacement(raw) != null;
+                    indirect |= called is MethodInfo raw && (ObjectAddressCalls.Replacement(raw) != null || MarshalAccessBoundary.Replacement(raw) != null);
                     collections |= called is MethodInfo collection && PawnCollectionCalls.Known(collection);
                     if (called is MethodInfo helper && (helper.Module.Assembly == root.Module.Assembly
                         || FieldReferenceConsumer.Special(helper))) pending.Push(helper);

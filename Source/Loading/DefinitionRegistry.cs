@@ -78,8 +78,15 @@ namespace LihuatLib.Loading
         private static readonly AccessTools.FieldRef<ModContentPack, List<Def>> packDefs = AccessTools.FieldRefAccess<ModContentPack, List<Def>>("defs");
         private static readonly AccessTools.FieldRef<List<Def>, int> listVersion = TryBuildListVersionRef<Def>();
         private static readonly AccessTools.FieldRef<List<Assembly>, int> asmListVersion = TryBuildListVersionRef<Assembly>();
+        private const int UntrackedTypeCacheSize = 1024;
+        private const int UntrackedTypeCacheMask = UntrackedTypeCacheSize - 1;
         private readonly ConcurrentDictionary<Type, Database> databases = new();
         private readonly ConditionalWeakTable<object, CollectionOwner> collections = new();
+        private readonly ConcurrentDictionary<Type, byte> trackedCollectionTypes = new();
+        // Lock-free direct-mapped negative cache of collection runtime types that have zero tracked instances
+        // in DefinitionRegistry.collections (e.g. List<Thing>, List<Pawn>, List<Hediff>, Dictionary<Pawn, ...>).
+        // Replaced atomically whenever EnsureTrackedCollection or TrackStorage registers a new collection type.
+        private Type[] untrackedCollectionTypes = new Type[UntrackedTypeCacheSize];
         private readonly ConcurrentDictionary<Type, Func<object, Array>[]> arrayReaders = new();
         private readonly ConcurrentDictionary<Def, (string Name, ModContentPack Pack)> definitions = new(ReferenceEqualityComparer.Instance);
         private readonly ConditionalWeakTable<ModContentPack, PackIndex> packIndices = new();
@@ -195,8 +202,32 @@ namespace LihuatLib.Loading
             }
         }
 
+        private void MarkCollectionTypeTracked(Type type)
+        {
+            if (type != null && trackedCollectionTypes.TryAdd(type, 0))
+                Volatile.Write(ref untrackedCollectionTypes, new Type[UntrackedTypeCacheSize]);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsUntrackedCollectionType(Type type)
+        {
+            Type[] cache = Volatile.Read(ref untrackedCollectionTypes);
+            int slot = RuntimeHelpers.GetHashCode(type) & UntrackedTypeCacheMask;
+            if (ReferenceEquals(cache[slot], type)) return true;
+            return IsUntrackedCollectionTypeSlow(type, cache, slot);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool IsUntrackedCollectionTypeSlow(Type type, Type[] cache, int slot)
+        {
+            if (trackedCollectionTypes.ContainsKey(type)) return false;
+            cache[slot] = type;
+            return true;
+        }
+
         private CollectionOwner EnsureTrackedCollection(object collection, object owner, bool structural)
         {
+            MarkCollectionTypeTracked(collection.GetType());
             if (!collections.TryGetValue(collection, out CollectionOwner registration))
             {
                 registration = new CollectionOwner(owner, structural, StorageReadersFor(collection.GetType()));
@@ -221,20 +252,29 @@ namespace LihuatLib.Loading
             {
                 Array storage = readers[i](collection);
                 if (storage == null || ReferenceEquals(storage, Volatile.Read(ref last[i]))) continue;
+                MarkCollectionTypeTracked(storage.GetType());
                 collections.TryAdd(storage, registration);
                 Volatile.Write(ref last[i], storage);
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool AllowsCollection(object collection, bool adding)
         {
-            if (collection == null || !collections.TryGetValue(collection, out CollectionOwner owner)) return true;
+            if (collection == null || IsUntrackedCollectionType(collection.GetType())) return true;
+            if (!collections.TryGetValue(collection, out CollectionOwner owner)) return true;
             return DefinitionWriteScope.Allows(owner.Owner) || adding && owner.Structural;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool TryEnterCollectionAdd(object collection, out object ownerToken)
         {
-            if (collection == null || !collections.TryGetValue(collection, out CollectionOwner owner))
+            if (collection == null || IsUntrackedCollectionType(collection.GetType()))
+            {
+                ownerToken = null;
+                return true;
+            }
+            if (!collections.TryGetValue(collection, out CollectionOwner owner))
             {
                 ownerToken = null;
                 return true;
@@ -556,7 +596,8 @@ namespace LihuatLib.Loading
             if (field.IsStatic && field.DeclaringType.IsConstructedGenericType
                 && field.DeclaringType.GetGenericTypeDefinition() == typeof(DefDatabase<>)
                 && databases.TryGetValue(field.DeclaringType, out Database database)) return DefinitionWriteScope.Allows(database);
-            if (owner != null && collections.TryGetValue(owner, out CollectionOwner collection)) return DefinitionWriteScope.Allows(collection.Owner);
+            if (owner != null && !IsUntrackedCollectionType(owner.GetType())
+                && collections.TryGetValue(owner, out CollectionOwner collection)) return DefinitionWriteScope.Allows(collection.Owner);
             if (owner is Def definition)
             {
                 if (definitions.TryGetValue(definition, out var identity))
@@ -587,7 +628,8 @@ namespace LihuatLib.Loading
             if (field.IsStatic && field.DeclaringType.IsConstructedGenericType
                 && field.DeclaringType.GetGenericTypeDefinition() == typeof(DefDatabase<>)
                 && databases.TryGetValue(field.DeclaringType, out Database database)) return DefinitionWriteScope.Allows(database);
-            if (owner != null && collections.TryGetValue(owner, out CollectionOwner collection)) return DefinitionWriteScope.Allows(collection.Owner);
+            if (owner != null && !IsUntrackedCollectionType(owner.GetType())
+                && collections.TryGetValue(owner, out CollectionOwner collection)) return DefinitionWriteScope.Allows(collection.Owner);
             if (owner is Def definition)
             {
                 if (definitions.ContainsKey(definition)

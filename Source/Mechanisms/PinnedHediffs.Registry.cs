@@ -1,6 +1,6 @@
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using LihuatLib.Core;
 using Verse;
 
 namespace LihuatLib.Mechanisms
@@ -14,12 +14,17 @@ namespace LihuatLib.Mechanisms
             internal readonly ConditionalWeakTable<HediffSet, Owner> Sets = new();
             internal readonly ConditionalWeakTable<List<Hediff>, Owner> Lists = new();
             internal readonly ConditionalWeakTable<Hediff, Entry> Entries = new();
+            internal readonly object SnapshotLock = new();
+            internal System.WeakReference<Entry>[] Snapshot = Array.Empty<System.WeakReference<Entry>>();
             internal Registry(Game game) { Game = game; }
         }
-        private static Game game => registry.Value.Game;
-        private static ConditionalWeakTable<Pawn, Owner> owners => registry.Value.Owners;
-        private static ConditionalWeakTable<HediffSet, Owner> sets => registry.Value.Sets;
-        private static ConditionalWeakTable<List<Hediff>, Owner> lists => registry.Value.Lists;
-        private static ConditionalWeakTable<Hediff, Entry> entries => registry.Value.Entries;
+
+        private sealed class RegistryStore
+        {
+            // Ephemeron ConditionalWeakTable keeps Game->Registry collectible immediately when Game exits.
+            internal readonly ConditionalWeakTable<Game, Registry> ByGame = new();
+            internal readonly object CreateLock = new();
+            internal Registry NullGame;
+        }
     }
 }

@@ -15,6 +15,7 @@ namespace LihuatLib.Patches
     {
         static bool Prefix(ref IntVec3 strikeLoc, Map map, ref Mesh boltMesh)
         {
+            if (!Domains.DomainBarrierService.AnyActiveBarriers) return true;
             var barriers = LihuatGame.Current?.Domains.Barriers;
             if (barriers?.Active != true) return true;
             if (!strikeLoc.IsValid) strikeLoc = CellFinderLoose.RandomCellWith(c => c.Standable(map) && !map.roofGrid.Roofed(c), map);
@@ -28,14 +29,14 @@ namespace LihuatLib.Patches
     [DispatchOrder(270)]
     internal static class DomainBarrierFalloutPatch
     {
-        static bool Prefix(IntVec3 c, Map map) => LihuatGame.Current?.Domains.Barriers.Sheltered(map, c) != true;
+        static bool Prefix(IntVec3 c, Map map) => !Domains.DomainBarrierService.AnyActiveBarriers || LihuatGame.Current?.Domains.Barriers.Sheltered(map, c) != true;
     }
 
     [DispatchTarget(typeof(ToxicUtility), nameof(ToxicUtility.DoAirbornePawnToxicDamage))]
     [DispatchOrder(280)]
     internal static class DomainBarrierToxicPatch
     {
-        static bool Prefix(Pawn p) => p?.Spawned != true || LihuatGame.Current?.Domains.Barriers.Sheltered(p.Map, p.Position) != true;
+        static bool Prefix(Pawn p) => !Domains.DomainBarrierService.AnyActiveBarriers || p?.Spawned != true || LihuatGame.Current?.Domains.Barriers.Sheltered(p.Map, p.Position) != true;
     }
 
     [DispatchTarget]
@@ -47,7 +48,7 @@ namespace LihuatLib.Patches
             yield return AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.AddFallenSnowAt));
             yield return AccessTools.Method(typeof(SteadyEnvironmentEffects), nameof(SteadyEnvironmentEffects.AddFallenSandAt));
         }
-        static bool Prefix(IntVec3 c, Map ___map) => LihuatGame.Current?.Domains.Barriers.Sheltered(___map, c) != true;
+        static bool Prefix(IntVec3 c, Map ___map) => !Domains.DomainBarrierService.AnyActiveBarriers || LihuatGame.Current?.Domains.Barriers.Sheltered(___map, c) != true;
     }
 
     [DispatchTarget(typeof(GenTemperature), nameof(GenTemperature.GetTemperatureForCell))]
@@ -56,7 +57,7 @@ namespace LihuatLib.Patches
     {
         static void Postfix(IntVec3 c, Map map, ref float __result)
         {
-            if (LihuatGame.Current?.Domains.Barriers.Sheltered(map, c) == true && (c.GetRoom(map)?.UsesOutdoorTemperature ?? true))
+            if (Domains.DomainBarrierService.AnyActiveBarriers && LihuatGame.Current?.Domains.Barriers.Sheltered(map, c) == true && (c.GetRoom(map)?.UsesOutdoorTemperature ?? true))
                 __result = 21f;
         }
     }
@@ -80,6 +81,6 @@ namespace LihuatLib.Patches
                 yield return new CodeInstruction(OpCodes.Call, shelter);
             }
         }
-        private static bool Protected(bool roofed, Map map, IntVec3 cell) => roofed || LihuatGame.Current?.Domains.Barriers.Sheltered(map, cell) == true;
+        private static bool Protected(bool roofed, Map map, IntVec3 cell) => roofed || Domains.DomainBarrierService.AnyActiveBarriers && LihuatGame.Current?.Domains.Barriers.Sheltered(map, cell) == true;
     }
 }

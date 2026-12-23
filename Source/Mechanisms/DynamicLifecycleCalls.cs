@@ -63,6 +63,8 @@ namespace LihuatLib.Mechanisms
             finally { DynamicWriteCatalogue.Building = previous; }
         }
 
+        internal static bool AllowsReceiver(object receiver, bool departure) => Allows(receiver, departure);
+
         private static bool Allows(object receiver, bool departure)
         {
             Pawn pawn = receiver as Pawn ?? LihuatGame.Current?.Subjects.Find(receiver)?.Subject.Pawn;

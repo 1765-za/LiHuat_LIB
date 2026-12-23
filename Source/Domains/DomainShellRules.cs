@@ -13,20 +13,20 @@ namespace LihuatLib.Domains
         public const int RecoveryPerSecond = 10000;
         public static bool Coexists(BuildableDef first, BuildableDef second) => IsShell(first) || IsShell(second);
         private static bool IsShell(BuildableDef def) => def is ThingDef thing && typeof(Building_DomainShell).IsAssignableFrom(thing.thingClass);
-        public static DomainArea At(Map map, IntVec3 cell) => LihuatGame.Current?.Domains.ShellAt(map, cell);
+        public static DomainArea At(Map map, IntVec3 cell) => DomainCoordinator.AnyActiveShells ? LihuatGame.Current?.Domains.ShellAt(map, cell) : null;
         public static bool Blocks(Map map, IntVec3 cell) => At(map, cell) != null;
-        public static bool Conceals(Thing thing) => !(thing is Building_DomainShell) && thing?.Spawned == true && Blocks(thing.Map, thing.Position);
-        public static bool AllowsMove(Thing thing, IntVec3 cell) => OperationScope.Transferring || !(thing is Pawn) || !thing.Spawned || !Blocks(thing.Map, cell);
+        public static bool Conceals(Thing thing) => DomainCoordinator.AnyActiveShells && !(thing is Building_DomainShell) && thing?.Spawned == true && Blocks(thing.Map, thing.Position);
+        public static bool AllowsMove(Thing thing, IntVec3 cell) => !DomainCoordinator.AnyActiveShells || OperationScope.Transferring || !(thing is Pawn) || !thing.Spawned || !Blocks(thing.Map, cell);
         public static bool PlaceArrival(Thing thing, Map map, ref IntVec3 cell)
         {
-            if (!(thing is Pawn) && (!(thing is IThingHolder) || thing is Corpse) || !Blocks(map, cell)) return true;
+            if (!DomainCoordinator.AnyActiveShells || !(thing is Pawn) && (!(thing is IThingHolder) || thing is Corpse) || !Blocks(map, cell)) return true;
             IntVec3 outside = Exterior(map, cell);
             if (!outside.IsValid) return false;
             cell = outside; return true;
         }
         public static void Repel(Pawn pawn)
         {
-            if (OperationScope.Transferring || pawn?.Spawned != true || !Blocks(pawn.Map, pawn.Position)) return;
+            if (!DomainCoordinator.AnyActiveShells || OperationScope.Transferring || pawn?.Spawned != true || !Blocks(pawn.Map, pawn.Position)) return;
             IntVec3 outside = Exterior(pawn.Map, pawn.Position);
             if (!outside.IsValid) return;
             pawn.Position = outside; pawn.Notify_Teleported();

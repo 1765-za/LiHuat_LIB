@@ -104,6 +104,9 @@ namespace LihuatLib.Domains
         public void Moved(Thing thing)
         {
             if (OperationScope.Transferring || !(thing is Pawn pawn)) return;
+            if (byId.Count == 0 && byPawn.Count == 0 && byOwner.Count == 0 && shells.Count == 0
+                && pressureMemory.Count == 0 && observedPressure.Count == 0 && observedStrength.Count == 0
+                && positionChanged == null) return;
             RememberContained(pawn);
             DomainShellRules.Repel(pawn);
             DomainArea own = OwnedBy(pawn);
@@ -111,10 +114,10 @@ namespace LihuatLib.Domains
             {
                 MoveMobile(own);
             }
-            PositionChanged?.Invoke(pawn);
+            positionChanged?.Invoke(pawn);
             Refresh(pawn, false);
             if (pawn.carryTracker?.CarriedThing is Pawn carried)
-            { PositionChanged?.Invoke(carried); Refresh(carried, false); }
+            { positionChanged?.Invoke(carried); Refresh(carried, false); }
         }
         public void RefreshAll()
         {
@@ -124,12 +127,14 @@ namespace LihuatLib.Domains
         private void Refresh(Pawn pawn, bool force)
         {
             if (pawn?.health == null) return;
+            if (!force && byId.Count == 0 && pressureMemory.Count == 0 && observedPressure.Count == 0 && observedStrength.Count == 0) return;
             PressureState current = ReadPressure(pawn);
             observedPressure.TryGetValue(pawn, out DomainPressure previous);
             observedStrength.TryGetValue(pawn, out float priorStrength);
             if (!force && current.Mask == previous && current.Strength == priorStrength) return;
             if (current.Mask != DomainPressure.None) observedPressure[pawn] = current.Mask; else observedPressure.Remove(pawn);
             if (current.Strength > 0f) observedStrength[pawn] = current.Strength; else observedStrength.Remove(pawn);
+            SyncHints();
             PressureChanged?.Invoke(pawn);
             pawn.health.hediffSet.DirtyCache();
             foreach (RimWorld.StatDef stat in DefDatabase<RimWorld.StatDef>.AllDefsListForReading) stat.Worker.ClearCacheForThing(pawn);

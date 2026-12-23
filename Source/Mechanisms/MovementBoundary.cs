@@ -19,11 +19,11 @@ namespace LihuatLib.Mechanisms
         private static bool Allows(Thing thing, IntVec3 cell) => thing is not Pawn pawn
             || LihuatGame.Current?.Lifecycle.AllowsMovement(pawn, pawn.MapHeld, cell) != false;
         private static bool Participates(Thing thing) => thing is Pawn pawn
-            && (PawnContinuity.TracksMovement(pawn) || LihuatGame.Current?.Domains.Contains(pawn) == true);
+            && (PawnContinuity.TracksMovement(pawn) || Domains.DomainCoordinator.AnyActiveConfinement && LihuatGame.Current?.Domains.Contains(pawn) == true);
         private static void End(Thing thing, PawnContinuity.MoveScope scope)
         {
             scope.Dispose();
-            if (thing is Pawn pawn && pawn.Spawned) LihuatGame.Current?.Domains.Moved(pawn);
+            if (Domains.DomainCoordinator.AnyMovementHooks && thing is Pawn pawn && pawn.Spawned) LihuatGame.Current?.Domains.Moved(pawn);
         }
     }
 }

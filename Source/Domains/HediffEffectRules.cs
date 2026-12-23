@@ -27,12 +27,20 @@ namespace LihuatLib.Domains
         private float Resistance(Pawn pawn) => pawn != null && resistance.TryGetValue(pawn, out System.Func<float> factor)
             ? UnityEngine.Mathf.Clamp(factor(), -1f, 1f) : -1f;
         private static float Strength(Pawn pawn) => LihuatGame.Current?.Domains.PressureStrength(pawn, DomainPressure.Benefits) ?? 0f;
+        internal static volatile bool AnyOverrides = true;
+        internal static void MarkAmbiguous() => AnyOverrides = true;
+        internal void SyncHint()
+        {
+            LihuatGame current = LihuatGame.Current;
+            AnyOverrides = current == null || !ReferenceEquals(current.Effects, this) || stages.Count != 0;
+        }
         public bool HasOverrides => stages.Count != 0;
         public HediffStage Read(Hediff hediff, HediffStage original) => hediff != null && stages.TryGetValue(hediff, out CachedStage result) ? result.Stage : original;
         public void Remove(Hediff hediff)
         {
-            if (hediff == null || !stages.TryGetValue(hediff, out CachedStage entry)) return;
+            if (stages.Count == 0 || hediff == null || !stages.TryGetValue(hediff, out CachedStage entry)) return;
             stages.Remove(hediff);
+            if (stages.Count == 0) SyncHint();
             if (stagesByPawn.TryGetValue(entry.Pawn, out HashSet<Hediff> owned))
             {
                 owned.Remove(hediff);
@@ -47,6 +55,7 @@ namespace LihuatLib.Domains
             {
                 foreach (Hediff hediff in owned) stages.Remove(hediff);
                 stagesByPawn.Remove(pawn);
+                if (stages.Count == 0) SyncHint();
             }
             LihuatGame game = LihuatGame.Current;
             float domain = Strength(pawn);
@@ -69,6 +78,7 @@ namespace LihuatLib.Domains
         public void Refresh(Hediff hediff, Pawn pawn)
         {
             if (hediff == null) { Refresh(pawn); return; }
+            if (!AnyOverrides && !DomainCoordinator.AnyActiveDomains && (hediff.def?.isBad != true || resistance.Count == 0 || pawn == null || !resistance.ContainsKey(pawn))) return;
             Remove(hediff);
             LihuatGame game = LihuatGame.Current;
             if (!CanAdjust(hediff, pawn, game)) return;
@@ -78,7 +88,7 @@ namespace LihuatLib.Domains
         }
 
         private static bool CanAdjust(Hediff hediff, Pawn pawn, LihuatGame game) => game != null && pawn != null
-            && hediff != null && !(hediff is Hediff_Injury) && !(hediff is Hediff_AddedPart)
+            && hediff?.def != null && !(hediff is Hediff_Injury) && !(hediff is Hediff_AddedPart)
             && !(hediff is Hediff_MissingPart) && hediff.def != HediffDefOf.Anesthetic;
 
         private void ApplyStage(Hediff hediff, Pawn pawn, float domain, float resist)
@@ -112,6 +122,7 @@ namespace LihuatLib.Domains
             copy.restFallFactorOffset = Adjust(original.restFallFactorOffset, 0f, true, domain, resist);
             copy.naturalHealingFactor = Adjust(original.naturalHealingFactor, 1f, false, domain, resist);
             stages.Add(hediff, new CachedStage { Pawn = pawn, Stage = copy });
+            AnyOverrides = true;
             if (!stagesByPawn.TryGetValue(pawn, out HashSet<Hediff> owned)) stagesByPawn.Add(pawn, owned = new HashSet<Hediff>());
             owned.Add(hediff);
         }

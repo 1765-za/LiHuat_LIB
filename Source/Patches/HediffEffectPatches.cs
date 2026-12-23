@@ -11,7 +11,7 @@ namespace LihuatLib.Patches
     {
         static void Postfix(Hediff __instance, ref HediffStage __result)
         {
-            if (LihuatGame.Current is LihuatGame game && game.Effects.HasOverrides)
+            if (Domains.HediffEffectRules.AnyOverrides && LihuatGame.Current is LihuatGame game && game.Effects.HasOverrides)
                 __result = game.Effects.Read(__instance, __result);
         }
     }
@@ -20,7 +20,12 @@ namespace LihuatLib.Patches
     [DispatchOrder(480)]
     internal static class ChangedHediffEffectPatch
     {
-        static void Prefix(Pawn ___pawn, Hediff hediff) => LihuatGame.Current?.Effects.Refresh(hediff, ___pawn);
+        static void Prefix(Pawn ___pawn, Hediff hediff)
+        {
+            if (!Domains.HediffEffectRules.AnyOverrides && !Domains.DomainCoordinator.AnyActiveDomains
+                && hediff != null && hediff.def?.isBad != true) return;
+            LihuatGame.Current?.Effects.Refresh(hediff, ___pawn);
+        }
     }
 
     [DispatchTarget(typeof(Pawn_HealthTracker), nameof(Pawn_HealthTracker.RemoveHediff))]
@@ -29,6 +34,9 @@ namespace LihuatLib.Patches
     {
         [DispatchPriority(int.MaxValue)]
         static bool Prefix(Hediff hediff) => Mechanisms.PinnedHediffs.AllowRemoval(hediff);
-        static void Postfix(Hediff hediff) => LihuatGame.Current?.Effects.Remove(hediff);
+        static void Postfix(Hediff hediff)
+        {
+            if (Domains.HediffEffectRules.AnyOverrides) LihuatGame.Current?.Effects.Remove(hediff);
+        }
     }
 }

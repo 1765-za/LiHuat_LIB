@@ -9,11 +9,12 @@ namespace LihuatLib.Patches
     [DispatchOrder(350)]
     internal static class DomainPositionPatch
     {
-        static bool Prefix(Thing __instance, IntVec3 newPos) => LihuatGame.Current?.Domains.AllowsCell(__instance, newPos) != false
+        static bool Prefix(Thing __instance, IntVec3 newPos) =>
+            (!DomainCoordinator.AnyActiveConfinement && !DomainBarrierService.AnyActiveBarriers || LihuatGame.Current?.Domains.AllowsCell(__instance, newPos) != false)
             && DomainShellRules.AllowsMove(__instance, newPos);
         static void Postfix(Thing __instance)
         {
-            if (__instance is Pawn && __instance.Spawned) LihuatGame.Current?.Domains.Moved(__instance);
+            if (DomainCoordinator.AnyMovementHooks && __instance is Pawn && __instance.Spawned) LihuatGame.Current?.Domains.Moved(__instance);
         }
     }
 
@@ -21,6 +22,6 @@ namespace LihuatLib.Patches
     [DispatchOrder(360)]
     internal static class DomainTeleportPatch
     {
-        static void Postfix(Pawn __instance) => LihuatGame.Current?.Domains.Moved(__instance);
+        static void Postfix(Pawn __instance) { if (DomainCoordinator.AnyMovementHooks) LihuatGame.Current?.Domains.Moved(__instance); }
     }
 }
