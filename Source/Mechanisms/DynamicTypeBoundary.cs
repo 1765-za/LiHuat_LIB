@@ -108,12 +108,23 @@ namespace LihuatLib.Mechanisms
             return new AssemblyTrust(trusted, owned);
         }
 
+        internal static bool IsUnbakedBuilder(MemberInfo member)
+        {
+            if (member == null) return false;
+            if (member is MethodBuilder or ConstructorBuilder or FieldBuilder or TypeBuilder) return true;
+            if (member is DynamicMethod) return false;
+            Type memberType = member.GetType();
+            if (memberType.Namespace == "System.Reflection.Emit") return true;
+            Type declaring = member.DeclaringType;
+            return declaring != null && (declaring is TypeBuilder || declaring.GetType().Namespace == "System.Reflection.Emit");
+        }
+
         private static bool ReturnsReference(MethodBase ownerMethod)
             => ownerMethod is MethodInfo mi && DynamicWriteCatalogue.AddressResult(mi.ReturnType);
 
         private static bool EmitField(ILGenerator generator, OpCode opcode, FieldInfo field)
         {
-            if (field == null || ShouldSkip(generator, out MethodBase ownerMethod)) return true;
+            if (field == null || IsUnbakedBuilder(field) || ShouldSkip(generator, out MethodBase ownerMethod)) return true;
             ScannerSuppressionBoundary.RequireDynamicEmission(field);
 
             bool store = opcode == OpCodes.Stfld || opcode == OpCodes.Stsfld;
@@ -178,13 +189,13 @@ namespace LihuatLib.Mechanisms
 
         private static bool EmitCallSignature(ILGenerator generator, OpCode opcode, MethodInfo method, Type[] optionalParameters)
         {
-            if (method == null || method.ContainsGenericParameters || optionalParameters?.Length > 0) return true;
+            if (method == null || IsUnbakedBuilder(method) || optionalParameters?.Length > 0 || method.ContainsGenericParameters) return true;
             return EmitCall(generator, opcode, method);
         }
 
         private static bool EmitCall(ILGenerator generator, OpCode opcode, MethodInfo method)
         {
-            if (method == null || ShouldSkip(generator, out _)) return true;
+            if (method == null || IsUnbakedBuilder(method) || ShouldSkip(generator, out _)) return true;
             ScannerSuppressionBoundary.RequireDynamicEmission(method);
 
             bool directInvoke = opcode == OpCodes.Call || opcode == OpCodes.Callvirt;
@@ -241,7 +252,7 @@ namespace LihuatLib.Mechanisms
 
         private static bool EmitConstructor(ILGenerator generator, OpCode opcode, ConstructorInfo constructor)
         {
-            if (constructor == null || ShouldSkip(generator, out _)) return true;
+            if (constructor == null || IsUnbakedBuilder(constructor) || ShouldSkip(generator, out _)) return true;
             ScannerSuppressionBoundary.RequireDynamicEmission(constructor);
             if ((opcode == OpCodes.Newobj || opcode == OpCodes.Call) && RuntimeAuthorityCalls.Changes(constructor))
             {

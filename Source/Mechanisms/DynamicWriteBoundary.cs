@@ -72,7 +72,7 @@ namespace LihuatLib.Mechanisms
         }
         private static bool EmitCallSignature(ILGenerator generator, OpCode opcode, MethodInfo method, Type[] optionalParameters)
         {
-            if (method == null || method.ContainsGenericParameters || optionalParameters?.Length > 0)
+            if (method == null || DynamicTypeBoundary.IsUnbakedBuilder(method) || optionalParameters?.Length > 0 || method.ContainsGenericParameters)
             {
                 DynamicWriteCatalogue.ObserveCall(generator, opcode, method);
                 return true;

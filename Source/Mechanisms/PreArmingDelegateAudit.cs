@@ -11,15 +11,99 @@ namespace LihuatLib.Mechanisms
 {
     /// <summary>
     /// Audits external assemblies loaded before Stage 2 armed for pre-compiled DynamicMethod or
-    /// generated delegates cached in static fields (e.g., created by an earlier [ModuleInitializer]
-    /// during the !DynamicWriteCatalogue.Ready window) and wraps them with DynamicWritePolicy in place.
-    /// Never triggers uninitialized third-party static constructors on ordinary RimWorld types.
+    /// generated delegates cached in already-initialized static fields (e.g., created by an earlier
+    /// [ModuleInitializer] during the !DynamicWriteCatalogue.Ready window) and wraps them with
+    /// DynamicWritePolicy in place. Uses RuntimeFieldHandle.GetStaticFieldAddress so uninitialized
+    /// types and uninitialized &lt;Module&gt;..cctor() initializers are NEVER triggered prematurely.
     /// </summary>
     internal static class PreArmingDelegateAudit
     {
         private static int wrappedDelegates;
-        private static readonly HashSet<Assembly> cleanAudited = new();
+        private static readonly Type rtFieldInfoType = typeof(object).Assembly.GetType("System.Reflection.RtFieldInfo", false);
+        private static readonly Func<FieldInfo, bool> isFastPathSupported = BindFastPathCheck();
+        private static readonly Func<FieldInfo, nint> getStaticFieldAddress = BindStaticFieldAddress();
         internal static int WrappedDelegates => Volatile.Read(ref wrappedDelegates);
+
+        private static Func<FieldInfo, bool> BindFastPathCheck()
+        {
+            if (rtFieldInfoType == null) return null;
+            MethodInfo method = typeof(RuntimeFieldHandle).GetMethod("IsFastPathSupported",
+                BindingFlags.Static | BindingFlags.NonPublic, null, new[] { rtFieldInfoType }, null);
+            if (method == null) return null;
+            try
+            {
+                using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+                bool previous = DynamicWriteCatalogue.Building;
+                DynamicWriteCatalogue.Building = true;
+                try
+                {
+                    var dm = new DynamicMethod("Lihuat_IsFastPathSupported", typeof(bool),
+                        new[] { typeof(FieldInfo) }, typeof(PreArmingDelegateAudit).Module, true);
+                    ILGenerator il = dm.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass, rtFieldInfoType);
+                    il.Emit(OpCodes.Call, method);
+                    il.Emit(OpCodes.Ret);
+                    return dm.CreateDelegate<Func<FieldInfo, bool>>();
+                }
+                finally { DynamicWriteCatalogue.Building = previous; }
+            }
+            catch { return null; }
+        }
+
+        private static Func<FieldInfo, nint> BindStaticFieldAddress()
+        {
+            if (rtFieldInfoType == null) return null;
+            MethodInfo method = typeof(RuntimeFieldHandle).GetMethod("GetStaticFieldAddress",
+                BindingFlags.Static | BindingFlags.NonPublic, null, new[] { rtFieldInfoType }, null);
+            if (method == null) return null;
+            try
+            {
+                using var owned = DynamicWriteCatalogue.EnterOwnedEmission();
+                bool previous = DynamicWriteCatalogue.Building;
+                DynamicWriteCatalogue.Building = true;
+                try
+                {
+                    var dm = new DynamicMethod("Lihuat_GetStaticFieldAddress", typeof(nint),
+                        new[] { typeof(FieldInfo) }, typeof(PreArmingDelegateAudit).Module, true);
+                    ILGenerator il = dm.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass, rtFieldInfoType);
+                    il.Emit(OpCodes.Call, method);
+                    il.Emit(OpCodes.Ret);
+                    return dm.CreateDelegate<Func<FieldInfo, nint>>();
+                }
+                finally { DynamicWriteCatalogue.Building = previous; }
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Reads an already-initialized static reference field directly from CoreCLR's pinned GC statics
+        /// block without triggering any type or module static constructor. Returns false when the declaring
+        /// type has not yet initialized or when the current value is null.
+        /// </summary>
+        private static unsafe bool TryPeekInitializedStaticField(FieldInfo field, out object value)
+        {
+            value = null;
+            if (field == null || !field.IsStatic || field.IsLiteral
+                || (field.Attributes & FieldAttributes.HasFieldRVA) != 0)
+                return false;
+            Type ft = field.FieldType;
+            if (ft.IsValueType || ft.IsPointer || ft.IsFunctionPointer) return false;
+            if (rtFieldInfoType == null || isFastPathSupported == null || getStaticFieldAddress == null
+                || !rtFieldInfoType.IsInstanceOfType(field))
+                return false;
+            try
+            {
+                if (!isFastPathSupported(field)) return false;
+                nint addr = getStaticFieldAddress(field);
+                if (addr == 0) return false;
+                value = Volatile.Read(ref Unsafe.As<nint, object>(ref *(nint*)addr));
+                return value != null;
+            }
+            catch { return false; }
+        }
 
         internal static void AuditPreloadedAssemblies()
         {
@@ -36,16 +120,13 @@ namespace LihuatLib.Mechanisms
         internal static void AuditAssembly(Assembly assembly)
         {
             if (assembly == null || assembly.IsDynamic || !LifeRetirementGuard.IsExternalAssembly(assembly)) return;
-            HashSet<Type> moduleInitTypes = CollectModuleInitializedTypes(assembly);
-            bool hasModuleInit = moduleInitTypes != null && moduleInitTypes.Count > 0;
-            if (!hasModuleInit && cleanAudited.Contains(assembly)) return;
+            if (isFastPathSupported == null || getStaticFieldAddress == null) return;
 
             using var internalRead = ScannerSuppressionRegistry.EnterInternalRead();
             Type[] types;
             try { types = StartupMetadataIndex.Types(assembly); }
             catch { return; }
 
-            bool foundWrapped = false;
             for (int i = 0; i < types.Length; i++)
             {
                 Type type = types[i];
@@ -53,11 +134,6 @@ namespace LihuatLib.Mechanisms
                     || typeof(Delegate).IsAssignableFrom(type))
                     continue;
                 if (type.IsDefined(typeof(StaticConstructorOnStartup), false)) continue;
-
-                // Never trigger uninitialized third-party .cctors: inspect static fields ONLY when
-                // the type has no .cctor (zero side effects) OR was actually touched by a [ModuleInitializer].
-                if (type.TypeInitializer != null && (moduleInitTypes == null || !moduleInitTypes.Contains(type)))
-                    continue;
 
                 FieldInfo[] fields;
                 try
@@ -67,38 +143,24 @@ namespace LihuatLib.Mechanisms
                 catch { continue; }
                 if (fields == null || fields.Length == 0) continue;
 
-                bool hasDelegateField = false;
-                for (int f = 0; f < fields.Length; f++)
-                {
-                    Type ft = fields[f].FieldType;
-                    if (typeof(Delegate).IsAssignableFrom(ft) || ft == typeof(Delegate[]))
-                    { hasDelegateField = true; break; }
-                }
-                if (!hasDelegateField) continue;
-
                 for (int f = 0; f < fields.Length; f++)
                 {
                     FieldInfo field = fields[f];
-                    Type ft = field.FieldType;
+                    Type ft;
+                    try { ft = field.FieldType; }
+                    catch { continue; }
                     if (typeof(Delegate).IsAssignableFrom(ft))
                     {
-                        object current;
-                        try { current = field.GetValue(null); }
-                        catch { continue; }
+                        if (!TryPeekInitializedStaticField(field, out object current)) continue;
                         if (current is Delegate del && TryWrapDelegate(del, out Delegate wrapped))
                         {
                             if (TryReplaceStaticField(field, wrapped))
-                            {
                                 Interlocked.Increment(ref wrappedDelegates);
-                                foundWrapped = true;
-                            }
                         }
                     }
                     else if (ft == typeof(Delegate[]))
                     {
-                        object current;
-                        try { current = field.GetValue(null); }
-                        catch { continue; }
+                        if (!TryPeekInitializedStaticField(field, out object current)) continue;
                         if (current is Delegate[] arr)
                         {
                             for (int k = 0; k < arr.Length; k++)
@@ -107,77 +169,12 @@ namespace LihuatLib.Mechanisms
                                 {
                                     arr[k] = wrapped;
                                     Interlocked.Increment(ref wrappedDelegates);
-                                    foundWrapped = true;
                                 }
                             }
                         }
                     }
                 }
             }
-
-            if (!hasModuleInit && !foundWrapped) cleanAudited.Add(assembly);
-        }
-
-        private static HashSet<Type> CollectModuleInitializedTypes(Assembly assembly)
-        {
-            HashSet<Type> initialized = null;
-            Queue<(MethodBase Method, int Depth)> queue = null;
-            HashSet<MethodBase> visited = null;
-            void Enqueue(MethodBase m, int depth)
-            {
-                if (m == null || m.IsAbstract || m.ContainsGenericParameters || m.Module.Assembly != assembly) return;
-                if (m.DeclaringType != null) (initialized ??= new HashSet<Type>()).Add(m.DeclaringType);
-                if (depth > 3) return;
-                visited ??= new HashSet<MethodBase>();
-                if (visited.Add(m)) (queue ??= new Queue<(MethodBase, int)>()).Enqueue((m, depth));
-            }
-            try
-            {
-                MethodInfo[] moduleMethods = assembly.ManifestModule.GetMethods(
-                    BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-                if (moduleMethods != null)
-                {
-                    for (int i = 0; i < moduleMethods.Length; i++)
-                        if (moduleMethods[i].Name == ".cctor") Enqueue(moduleMethods[i], 0);
-                }
-                Type[] types = StartupMetadataIndex.Types(assembly);
-                for (int i = 0; i < types.Length; i++)
-                {
-                    Type t = types[i];
-                    if (t == null || t.IsInterface || t.IsEnum) continue;
-                    foreach (MethodInfo mi in StartupMetadataIndex.DeclaredMethods(t))
-                    {
-                        if (mi.IsStatic && mi.IsDefined(typeof(ModuleInitializerAttribute), false))
-                            Enqueue(mi, 0);
-                    }
-                }
-                if (queue == null || queue.Count == 0) return initialized;
-                var reader = new LifeIlReader();
-                while (queue.Count > 0)
-                {
-                    var (current, depth) = queue.Dequeue();
-                    List<CodeInstruction> code;
-                    try
-                    {
-                        byte[] il = current.GetMethodBody()?.GetILAsByteArray();
-                        code = il == null ? null : LifeIlReader.Decode(current, il);
-                    }
-                    catch { continue; }
-                    if (code == null) continue;
-                    for (int i = 0; i < code.Count; i++)
-                    {
-                        object op = code[i].operand;
-                        if (op is FieldInfo f && f.DeclaringType?.Assembly == assembly)
-                            (initialized ??= new HashSet<Type>()).Add(f.DeclaringType);
-                        else if (op is Type t && t.Assembly == assembly)
-                            (initialized ??= new HashSet<Type>()).Add(t);
-                        else if (op is MethodBase called && called.Module.Assembly == assembly)
-                            Enqueue(called, depth + 1);
-                    }
-                }
-            }
-            catch { }
-            return initialized;
         }
 
         private static bool TryWrapDelegate(Delegate candidate, out Delegate wrapped)
