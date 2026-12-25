@@ -775,6 +775,17 @@ namespace LihuatLib.Mechanisms
 
                         if (trackedAddresses.Count > 0) ExecutableWriteProtection.TrackBatch(trackedAddresses);
 
+                        if (newlyCommitted.Count > 0)
+                        {
+                            var committedMethods = new List<MethodBase>(newlyCommitted.Count);
+                            for (int i = 0; i < newlyCommitted.Count; i++)
+                            {
+                                BatchItem item = newlyCommitted[i];
+                                if (item != null) committedMethods.Add(item.Entry.Original);
+                            }
+                            if (committedMethods.Count > 0) NativeCounterDefense.TrackVTables(committedMethods);
+                        }
+
                         if (deferredRetains.Length > 0)
                         {
                             var toRetain = new List<(MethodInfo Method, IntPtr Address, long Expected)>();
@@ -941,6 +952,17 @@ namespace LihuatLib.Mechanisms
             LibraryCapabilities.Require(LibraryCapability.IlDispatch);
             LibraryCapabilities.RequirePublicationThread();
             if (originals == null || originals.Length == 0) return;
+            var filteredOrig = new List<MethodInfo>(originals.Length);
+            var filteredRepl = new List<DynamicMethod>(originals.Length);
+            for (int i = 0; i < originals.Length; i++)
+            {
+                if (NuclearModeBoundary.IsNeutralized(originals[i]?.DeclaringType?.Assembly)) continue;
+                filteredOrig.Add(originals[i]);
+                filteredRepl.Add(replacements[i]);
+            }
+            if (filteredOrig.Count == 0) return;
+            originals = filteredOrig.ToArray();
+            replacements = filteredRepl.ToArray();
             var prepared = new Entry[originals.Length];
             for (int i = 0; i < originals.Length; i++)
             {
@@ -1006,6 +1028,7 @@ namespace LihuatLib.Mechanisms
         {
             CodePublicationAuthority.RequireCaller();
             if (!GeneratedIntegrity.Owns(applies)) throw new ArgumentException("Body policy owner is not registered.", nameof(applies));
+            if (NuclearModeBoundary.IsNeutralized(original?.DeclaringType?.Assembly)) return;
             DynamicMethod source = IndependentIl.Clone(original);
             int[] inputs = (int[])arguments.Clone();
             RegisterTransform(original, Identity(applies), BodyOrder,
@@ -1027,6 +1050,7 @@ namespace LihuatLib.Mechanisms
             if (original == null || original.ReturnType == typeof(void) || original.ReturnType.IsValueType
                 || original.ReturnType.IsByRef || original.ReturnType.IsPointer)
                 throw new ArgumentException("A result contract requires a reference return type.", nameof(original));
+            if (NuclearModeBoundary.IsNeutralized(original.DeclaringType?.Assembly)) return;
             DynamicMethod metadataBody = IndependentIl.Clone(original);
             RegisterTransform(original, typeof(IlResultContract).FullName, ResultOrder,
                 body => IlResultContract.NonNull(original, body, metadataBody));
@@ -1093,7 +1117,9 @@ namespace LihuatLib.Mechanisms
         {
             LibraryCapabilities.Require(LibraryCapability.IlDispatch);
             LibraryCapabilities.RequirePublicationThread();
-            var snapshots = methods.Select(Definition).Distinct().Where(m => !entries.ContainsKey(m)).Select(m =>
+            var snapshots = methods.Select(Definition).Distinct()
+                .Where(m => !entries.ContainsKey(m) && !NuclearModeBoundary.IsNeutralized(m?.DeclaringType?.Assembly))
+                .Select(m =>
             {
                 IntPtr address = CoreClrEntryAddress.Code(m);
                 return (Method: m, Address: address, Expected: Marshal.ReadInt64(address));
@@ -1143,25 +1169,29 @@ namespace LihuatLib.Mechanisms
             PublishEntry(new Entry(original, pipeline));
         }
 
-        internal static void RegisterLayer(MethodBase original, string id, int order, Func<MethodInfo, DynamicMethod> decorate)
+        internal static void RegisterLayer(MethodBase original, string id, int order, Func<MethodInfo, DynamicMethod> decorate, bool consumerLayer = false)
         {
             LibraryCapabilities.Require(LibraryCapability.IlDispatch);
             LibraryCapabilities.RequirePublicationThread();
-            if (decorate == null || !CodePublicationAuthority.Callback(decorate.Method)) throw new ArgumentException("Transform owner is not registered.");
+            bool validCallback = consumerLayer
+                ? CodePublicationAuthority.DispatchMetadata(decorate?.Method)
+                : CodePublicationAuthority.Callback(decorate?.Method);
+            if (decorate == null || !validCallback) throw new ArgumentException("Transform owner is not registered.");
             if (string.IsNullOrEmpty(id)) throw new ArgumentException("A transform needs an explicit identity.", nameof(id));
             original = Key(original);
+            if (NuclearModeBoundary.IsNeutralized(original?.DeclaringType?.Assembly)) return;
             if (InInstallScope)
             {
                 if (entries.TryGetValue(original, out Entry scopedExisting))
                 {
                     if (scopedExisting.Pipeline == null) throw new InvalidOperationException("An exclusive control cannot accept gameplay transforms: " + original);
-                    scopedExisting.Pipeline.Add(id, order, decorate);
+                    scopedExisting.Pipeline.Add(id, order, decorate, consumerLayer);
                     PendingEntryState state = QueuePending(activeScope, original, scopedExisting, isNew: false);
                     state.AddedLayerIds.Add(id);
                     return;
                 }
                 var scopedPipeline = new IlBoundaryPipeline(null);
-                scopedPipeline.Add(id, order, decorate);
+                scopedPipeline.Add(id, order, decorate, consumerLayer);
                 var scopedEntry = new Entry(original, scopedPipeline);
                 entries.Add(original, scopedEntry);
                 QueuePending(activeScope, original, scopedEntry, isNew: true);
@@ -1171,7 +1201,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (existing.Pipeline == null) throw new InvalidOperationException("An exclusive control cannot accept gameplay transforms: " + original);
                 DynamicMethod previous = existing.Current;
-                existing.Pipeline.Add(id, order, decorate);
+                existing.Pipeline.Add(id, order, decorate, consumerLayer);
                 try { existing.Publish(existing.Compose()); }
                 catch
                 {
@@ -1182,7 +1212,7 @@ namespace LihuatLib.Mechanisms
                 return;
             }
             var pipeline = new IlBoundaryPipeline(Dispatching.NativeDispatcher.Source(original));
-            pipeline.Add(id, order, decorate);
+            pipeline.Add(id, order, decorate, consumerLayer);
             PublishEntry(new Entry(original, pipeline));
         }
 

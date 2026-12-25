@@ -33,7 +33,12 @@ namespace LihuatLib.Loading
         {
             session.Restore();
             try { createClasses(); }
-            finally { DefinitionLoadBoundary.RefreshTypes(session.RefreshTypes()); session.Restore(); }
+            finally
+            {
+                DefinitionLoadBoundary.RefreshTypes(session.RefreshTypes());
+                DefinitionLoadBoundary.InstallMutationBoundary();
+                session.Restore();
+            }
         }
         private static IEnumerable<Type> Discover(Type type) => session.ModTypes(type);
         private static void Register(Dictionary<Type, Mod> target, Type type, Mod instance) => session.Register(type, instance);

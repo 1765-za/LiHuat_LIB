@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using HarmonyLib;
 
 namespace LihuatLib.Mechanisms
@@ -16,6 +17,7 @@ namespace LihuatLib.Mechanisms
         {
             if (type == null || type.IsPrimitive || type.IsEnum || type.IsPointer || type.IsFunctionPointer) return false;
             if (!type.IsValueType) return true;
+            if (type == typeof(GCHandle) || type == typeof(TypedReference)) return true;
             return refContainingCache.GetOrAdd(type, static t => InspectValueTypeReferences(t, new HashSet<Type>()));
         }
 
@@ -23,6 +25,7 @@ namespace LihuatLib.Mechanisms
         {
             if (type == null || type.IsPrimitive || type.IsEnum || type.IsPointer || type.IsFunctionPointer) return false;
             if (!type.IsValueType) return true;
+            if (type == typeof(GCHandle) || type == typeof(TypedReference)) return true;
             if (!visiting.Add(type)) return false;
             try
             {
@@ -56,6 +59,9 @@ namespace LihuatLib.Mechanisms
                 nameof(Unsafe.As) when types.Length == 2 && parameters[0].ParameterType.IsByRef
                     && (MayContainReferences(types[0]) || MayContainReferences(types[1]))
                     => nameof(ObjectAddressBoundary.Reinterpret),
+                nameof(Unsafe.BitCast) when types.Length == 2 && !parameters[0].ParameterType.IsByRef
+                    && (MayContainReferences(types[0]) || MayContainReferences(types[1]))
+                    => nameof(ObjectAddressBoundary.BitCast),
                 nameof(Unsafe.AsPointer) when types.Length == 1 && parameters[0].ParameterType.IsByRef
                     && MayContainReferences(types[0])
                     => nameof(ObjectAddressBoundary.Address),
@@ -75,11 +81,13 @@ namespace LihuatLib.Mechanisms
             int offset = 0;
             foreach (CodeInstruction instruction in instructions)
             {
-                if (instruction.opcode == OpCodes.Call && instruction.operand is MethodInfo called
+                if ((instruction.opcode == OpCodes.Call || instruction.opcode == OpCodes.Ldftn)
+                    && instruction.operand is MethodInfo called
                     && (Replacement(called) ?? MarshalAccessBoundary.Replacement(called)) is MethodInfo guarded)
                 {
                     rewritten ??= (byte[])code.Clone();
-                    Array.Copy(BitConverter.GetBytes(tokenFor(guarded)), 0, rewritten, offset + 1, 4);
+                    int tokenOffset = offset + instruction.opcode.Size;
+                    Array.Copy(BitConverter.GetBytes(tokenFor(guarded)), 0, rewritten, tokenOffset, 4);
                 }
                 offset += instruction.opcode.Size + DynamicRootMutation.OperandSize(instruction);
             }

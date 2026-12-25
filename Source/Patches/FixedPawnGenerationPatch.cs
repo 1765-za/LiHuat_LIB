@@ -12,7 +12,7 @@ namespace LihuatLib.Patches
         internal static void Install()
         {
             Type utility = AccessTools.TypeByName("FixedPawnGenerate.FixedPawnUtility");
-            if (utility == null) return;
+            if (utility == null || NuclearModeBoundary.IsNeutralized(utility.Assembly)) return;
             MethodInfo target = AccessTools.DeclaredMethod(utility, "GetCallerMethodName", new[] { typeof(int) });
             NativeDispatcher.Register(target, prefix: new DispatchMethod(typeof(FixedPawnGenerationPatch), nameof(Prefix)));
         }

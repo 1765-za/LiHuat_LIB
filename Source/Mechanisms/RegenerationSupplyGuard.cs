@@ -41,7 +41,7 @@ namespace LihuatLib.Mechanisms
         {
             foreach (MethodInfo factory in sites.Select(s => s.Factory).Distinct())
             {
-                if (preparations.Contains(factory)) continue;
+                if (preparations.Contains(factory) || NuclearModeBoundary.IsNeutralized(factory?.DeclaringType?.Assembly)) continue;
                 try
                 {
                     MethodInfo begin = AccessTools.Method(typeof(RegenerationSupplyGuard), factory.ReturnType == typeof(void)
@@ -73,7 +73,7 @@ namespace LihuatLib.Mechanisms
                     if (id < 0) { id = entries.Count; entries.Add(new Entry { Site = site }); }
                     entries[id].Roots.Add(root); ids.Add(id);
                 }
-                if (installed.Contains(group.Key)) continue;
+                if (installed.Contains(group.Key) || NuclearModeBoundary.IsNeutralized(group.Key?.DeclaringType?.Assembly)) continue;
                 try
                 {
                     var patches = Integrations.HarmonyRegistrations.ReadPatches(group.Key);

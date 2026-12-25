@@ -29,9 +29,56 @@ namespace LihuatLib.Mechanisms
             internal int Result;
             internal int Reserved;
         }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct BatchVTableItem
+        {
+            internal IntPtr Key;
+            internal IntPtr MethodTable;
+            internal uint Found;
+            internal uint Reserved;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct AuditTotals
+        {
+            internal uint Reported, Repaired, Failed, Precode, VTable, Site, Relay, Control;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct HijackReport
+        {
+            internal IntPtr Key;
+            internal IntPtr SlotAddress;
+            internal IntPtr ExpectedTarget;
+            internal IntPtr HijackerAddress;
+            internal uint Kind;
+            internal uint Repaired;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct CodeOwnerInfo
+        {
+            internal uint Kind;
+            internal uint MethodToken;
+            internal ulong ModuleId;
+            internal IntPtr ModuleBase;
+            internal uint PathChars;
+            internal uint Reserved;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            internal string Path;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct ForeignModuleRecord
+        {
+            internal ulong Sequence;
+            internal IntPtr DllBase;
+            internal uint SizeOfImage;
+            internal uint PathChars;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            internal string Path;
+        }
         private static readonly uint snapshotSize = (uint)Marshal.SizeOf<Snapshot>();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr CodeCall(IntPtr precode);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int OverlapsCall(IntPtr address, uint length);
+        private static readonly uint auditTotalsSize = (uint)Marshal.SizeOf<AuditTotals>();
+        private static readonly uint codeOwnerInfoSize = (uint)Marshal.SizeOf<CodeOwnerInfo>();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr CodeCall(ulong authority, IntPtr precode);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int OverlapsCall(ulong authority, IntPtr address, uint length);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int RegisterCall(ulong authority, IntPtr key, IntPtr precode, IntPtr previous, long expected, IntPtr control);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int RegisterBatchCall(ulong authority, [In, Out] BatchRegisterItem[] items, uint count);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int EntryCall(ulong authority, IntPtr key);
@@ -41,8 +88,15 @@ namespace LihuatLib.Mechanisms
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int PublicationCall(ulong authority, IntPtr key, out IntPtr previous);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int ObserveCall(ulong authority, IntPtr continuation);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int ReadyCall();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate ulong NotificationsCall();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int StatusCall(IntPtr key, out Snapshot status, uint size);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int EnsureProfilerRequestsCall(ulong authority);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate ulong NotificationsCall(ulong authority);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int StatusCall(ulong authority, IntPtr key, out Snapshot status, uint size);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int TrackVTableBatchCall(ulong authority, [In, Out] BatchVTableItem[] items, uint count);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int AuditAndRepairCall(ulong authority, [Out] HijackReport[] reports, uint capacity, out AuditTotals totals, uint totalsSize);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int ResolveCodeOwnerCall(ulong authority, IntPtr codeAddress, out CodeOwnerInfo info, uint bytes);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InstallModuleObserverCall(ulong authority);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate ulong ForeignModuleGenCall(ulong authority);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int ReadForeignModulesCall(ulong authority, [Out] ForeignModuleRecord[] records, uint capacity, out uint count);
         private static IntPtr module;
         private static ulong authority;
         private static readonly object initialization = new object();
@@ -59,6 +113,11 @@ namespace LihuatLib.Mechanisms
         private static NotificationsCall notifications;
         private static StatusCall status;
         private static ObserveCall observe;
+        private static TrackVTableBatchCall trackVTableBatch;
+        private static AuditAndRepairCall auditAndRepair;
+        private static ResolveCodeOwnerCall resolveCodeOwner;
+        private static ForeignModuleGenCall foreignModuleGen;
+        private static ReadForeignModulesCall readForeignModules;
         private static int registerCalls, registerBatchCalls, registerBatchItems, publishCalls, retainCalls, retainBatchCalls, removeCalls;
         internal static bool Initialized => Volatile.Read(ref module) != IntPtr.Zero;
         internal static string Path => NativeModule.Path;
@@ -93,6 +152,12 @@ namespace LihuatLib.Mechanisms
                 var ready = NativeModule.Bind<ReadyCall>("LihuatNative_SuspensionReady");
                 if (ready() == 0) ClrProfilerAttach.Attach(Path);
                 if (ready() == 0) throw new InvalidOperationException("CLR code-write suspension is unavailable.");
+                stage = "authority identity verification";
+                NativeModule.VerifyAndSealAuthority();
+                stage = "profiler request boundary";
+                var ensureProfilerRequests = NativeModule.Bind<EnsureProfilerRequestsCall>("LihuatNative_EnsureProfilerRequests");
+                if (ensureProfilerRequests(NativeModule.Authority) != 1)
+                    throw new InvalidOperationException("Native profiler request protection could not be installed.");
                 stage = "native export binding";
                 var nextRegister = NativeModule.Bind<RegisterCall>("LihuatNative_Register");
                 var nextRegisterBatch = NativeModule.Bind<RegisterBatchCall>("LihuatNative_RegisterBatch");
@@ -107,6 +172,12 @@ namespace LihuatLib.Mechanisms
                 var nextNotifications = NativeModule.Bind<NotificationsCall>("LihuatNative_CompilationNotifications");
                 var nextFlush = NativeModule.Bind<EntryCall>("LihuatNative_Flush");
                 var nextObserve = NativeModule.Bind<ObserveCall>("LihuatNative_ObserveCompilations");
+                var nextTrackVTableBatch = NativeModule.Bind<TrackVTableBatchCall>("LihuatNative_TrackVTableBatch");
+                var nextAuditAndRepair = NativeModule.Bind<AuditAndRepairCall>("LihuatNative_AuditAndRepairEntries");
+                var nextResolveCodeOwner = NativeModule.Bind<ResolveCodeOwnerCall>("LihuatNative_ResolveCodeOwner");
+                var nextInstallModuleObserver = NativeModule.Bind<InstallModuleObserverCall>("LihuatNative_InstallModuleObserver");
+                var nextForeignModuleGen = NativeModule.Bind<ForeignModuleGenCall>("LihuatNative_ForeignModuleGeneration");
+                var nextReadForeignModules = NativeModule.Bind<ReadForeignModulesCall>("LihuatNative_ReadForeignModules");
                 stage = "JIT observation initialization";
                 if (nextObserve(NativeModule.Authority, Integrations.HarmonyJitSetup.Address) != 1)
                     throw new InvalidOperationException("CoreCLR JIT compilation boundary does not match this runtime.");
@@ -115,10 +186,15 @@ namespace LihuatLib.Mechanisms
                 NativeStartupProof.Verify();
                 stage = "native memory method installation";
                 NativeMethodGates.Install();
+                if (Configuration.HighMechanismPolicy.NativeProtection)
+                    nextInstallModuleObserver(NativeModule.Authority);
                 register = nextRegister; registerBatch = nextRegisterBatch; code = nextCode; overlaps = nextOverlaps;
                 publish = nextPublish; retain = nextRetain; retainBatch = nextRetainBatch; remove = nextRemove;
                 status = nextStatus; publication = nextPublication; notifications = nextNotifications;
                 flush = nextFlush; observe = nextObserve;
+                trackVTableBatch = nextTrackVTableBatch; auditAndRepair = nextAuditAndRepair;
+                resolveCodeOwner = nextResolveCodeOwner; foreignModuleGen = nextForeignModuleGen;
+                readForeignModules = nextReadForeignModules;
                 authority = NativeModule.Authority;
                 stage = "infrastructure method protection";
                 InfrastructureMethodProtection.Install();
@@ -181,7 +257,7 @@ namespace LihuatLib.Mechanisms
         }
 
         internal static Snapshot Status(IntPtr key) => Initialized
-            && status(key, out Snapshot value, snapshotSize) == 1 ? value : default;
+            && status(authority, key, out Snapshot value, snapshotSize) == 1 ? value : default;
 
         internal static bool Remove(IntPtr key) { Interlocked.Increment(ref removeCalls); return remove(authority, key) == 1; }
         internal static IntPtr Publication(IntPtr key)
@@ -190,7 +266,7 @@ namespace LihuatLib.Mechanisms
                 throw new InvalidOperationException("Native publication authority was rejected.");
             return previous;
         }
-        internal static ulong CompilationNotifications => notifications();
+        internal static ulong CompilationNotifications => notifications(authority);
         internal static void Flush(IntPtr key)
         {
             if (Configuration.HighMechanismPolicy.NativeProtection && Initialized && flush(authority, key) < 0)
@@ -200,8 +276,43 @@ namespace LihuatLib.Mechanisms
         {
             if (Configuration.HighMechanismPolicy.NativeProtection && observe(authority, IntPtr.Zero) != 1) throw new InvalidOperationException("CoreCLR JIT slot ownership could not be restored.");
         }
-        internal static IntPtr Code(IntPtr precode) => code(precode);
+        internal static IntPtr Code(IntPtr precode) => code(authority, precode);
         internal static bool Overlaps(IntPtr address, int length) => Initialized && length > 0
-            && overlaps(address, (uint)length) != 0;
+            && overlaps(authority, address, (uint)length) == 1;
+
+        internal static int TrackVTableBatch(BatchVTableItem[] items, int count)
+        {
+            if (!Initialized || trackVTableBatch == null || items == null || count <= 0) return 0;
+            if (count > items.Length) throw new ArgumentOutOfRangeException(nameof(count));
+            if (trackVTableBatch(authority, items, (uint)count) != 1) return 0;
+            int total = 0;
+            for (int i = 0; i < count; i++) total += (int)items[i].Found;
+            return total;
+        }
+
+        internal static int AuditAndRepairEntries(HijackReport[] reports, out AuditTotals totals)
+        {
+            totals = default;
+            if (!Initialized || auditAndRepair == null) return 0;
+            uint capacity = reports == null ? 0u : (uint)reports.Length;
+            return auditAndRepair(authority, reports, capacity, out totals, auditTotalsSize);
+        }
+
+        internal static bool ResolveCodeOwner(IntPtr codeAddress, out CodeOwnerInfo info)
+        {
+            info = default;
+            return Initialized && resolveCodeOwner != null && codeAddress != IntPtr.Zero
+                && resolveCodeOwner(authority, codeAddress, out info, codeOwnerInfoSize) == 1;
+        }
+
+        internal static ulong ForeignModuleGeneration()
+            => Initialized && foreignModuleGen != null ? foreignModuleGen(authority) : 0UL;
+
+        internal static bool ReadForeignModules(ForeignModuleRecord[] buffer, out uint count)
+        {
+            count = 0;
+            if (!Initialized || readForeignModules == null || buffer == null || buffer.Length == 0) return false;
+            return readForeignModules(authority, buffer, (uint)buffer.Length, out count) == 1;
+        }
     }
 }

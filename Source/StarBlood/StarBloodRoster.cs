@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using LihuatLib.Core;
 using Verse;
@@ -79,9 +80,11 @@ namespace LihuatLib.StarBlood
             List<StarBloodRules> engines = owners.Engines;
             for (int i = engines.Count - 1; i >= 0; i--) engines[i].Update();
         }
-        internal void AcceptTransfers()
+        internal void AcceptTransfers(Assembly scopeOwner)
         {
-            foreach (StarBloodRules engine in owners.Engines) engine.Anchor.AcceptLocation();
+            foreach (StarBloodRules engine in owners.Engines)
+                if (OperationScope.AuthorizesOwner(scopeOwner, engine.OwnerAssembly))
+                    engine.Anchor.AcceptLocation();
         }
 
         internal Action CaptureDeveloperChanges(Pawn selected)

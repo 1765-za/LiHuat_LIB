@@ -19,7 +19,7 @@ namespace LihuatLib.Combat
 
         internal static void Install(ManagedCombatShape shape)
         {
-            if (installed.Contains(shape.Id)) return;
+            if (installed.Contains(shape.Id) || NuclearModeBoundary.IsNeutralized(shape.ManagerType?.Assembly)) return;
             if (!tags.TryGetValue(shape.Id, out int tag)) { tags.Add(shape.Id, tag = plans.Count); plans.Add(shape); }
             var il = new ManagedCombatIl();
             var admissions = new HashSet<MethodInfo>();

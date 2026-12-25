@@ -18,6 +18,7 @@
     <Reference Include="Assembly-CSharp"><HintPath>$(RimWorldManaged)\Assembly-CSharp.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityStubs"><HintPath>$(RimWorldManaged)\UnityStubs.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="Waylith"><HintPath>$(RimWorldManaged)\Waylith.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Waylith.Windowing"><HintPath>$(RimWorldManaged)\Waylith.Windowing.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="0LihuatLoading"><HintPath>..\1.7\Assemblies\0LihuatLoading.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(MSBuildProjectDirectory)\obj\LoadingReference\0Harmony.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="RimWorldWaylith.PrepatcherCompat"><HintPath>$(RimWorldManaged)\RimWorldWaylith.PrepatcherCompat.dll</HintPath><Private>False</Private></Reference>

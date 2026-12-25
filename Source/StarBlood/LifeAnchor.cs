@@ -25,6 +25,7 @@ namespace LihuatLib.StarBlood
         private readonly PawnHealthCollection healthCollection;
         internal IEnumerable<object> OwnedStructures => components.Owners;
         internal readonly StarBloodSubject Subject;
+        internal readonly Assembly OwnerAssembly;
         internal Pawn Pawn => Subject.Pawn;
         internal readonly Pawn_HealthTracker Health;
         internal HediffSet Hediffs => hediffs;
@@ -38,9 +39,10 @@ namespace LihuatLib.StarBlood
             && Pawn.health == Health && Health.hediffSet == hediffs && healthOwner(Health) == Pawn && hediffs.pawn == Pawn
             && components.Intact(Pawn) && healthCollection.Intact && lifeStage.Intact;
 
-        internal LifeAnchor(StarBloodSubject subject)
+        internal LifeAnchor(StarBloodSubject subject, Assembly ownerAssembly)
         {
             Subject = subject;
+            OwnerAssembly = ownerAssembly;
             definition = Pawn.def; kind = Pawn.kindDef; identity = Pawn.thingIDNumber;
             Health = Pawn.health; hediffs = Health.hediffSet;
             components = new PawnRuntimeComponents(Pawn);
@@ -55,7 +57,7 @@ namespace LihuatLib.StarBlood
             Map current = index >= 0 && index < Find.Maps.Count ? Find.Maps[index] : null;
             if (current != null && position(Pawn).InBounds(current))
             { Map = current; cell = position(Pawn); holder = Pawn.holdingOwner; }
-            else if (OperationScope.Transferring || OperationScope.Rebirthing || MapTransfer.InHandoff(Pawn))
+            else if (OperationScope.TransferringFor(OwnerAssembly) || OperationScope.RebirthingFor(OwnerAssembly) || MapTransfer.InHandoff(Pawn))
             { Map = null; holder = Pawn.holdingOwner; cell = position(Pawn); }
         }
         internal void PrepareArrival()

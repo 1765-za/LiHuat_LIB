@@ -136,8 +136,15 @@ namespace LihuatLib.Mechanisms
 
         private static void RequireMutationCaller(MethodBase method, bool reverting)
         {
-            if (!ScannerSuppressionPolicy.IsRuntimeOrPatchingInfrastructure(method)) return;
+            bool nuclear = NuclearModeBoundary.Active;
+            if (!nuclear && !ScannerSuppressionPolicy.IsRuntimeOrPatchingInfrastructure(method)) return;
             Assembly caller = ScannerSuppressionRegistry.RuntimeBodyCaller(method);
+            if (caller == null) return;
+            if (nuclear && !NuclearModeBoundary.IsWhitelistedAssembly(caller))
+            {
+                ScannerSuppressionRegistry.RecordSuppressedOperation(caller, reverting ? "NuclearMethodBodyRevert" : "NuclearMethodBodyReplace", method);
+                throw new UnauthorizedAccessException("Non-whitelisted assembly cannot mutate or revert runtime IL streams under Nuclear mode.");
+            }
             if (!ScannerSuppressionRegistry.IsSuppressed(caller) || method.Module.Assembly == caller) return;
             ScannerSuppressionRegistry.RecordSuppressedOperation(caller, reverting ? "MethodBodyRevert" : "MethodBodyReplace", method);
             throw new UnauthorizedAccessException(reverting
@@ -148,7 +155,7 @@ namespace LihuatLib.Mechanisms
         private static void RequireBatch(object[] infos)
         {
             if (RuntimeMethodBodies.Writing) return;
-            bool checkSuppressed = ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies;
+            bool checkCaller = NuclearModeBoundary.Active || (ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies);
             HashSet<IntPtr> protectedSnapshot = Volatile.Read(ref protectedMethods);
             foreach (object methodInfo in infos)
             {
@@ -159,7 +166,7 @@ namespace LihuatLib.Mechanisms
                     throw new UnauthorizedAccessException("Cannot replace or revert a protected method body.");
                 }
                 MethodBase mutated = metadata(runtime);
-                if (checkSuppressed) RequireMutationCaller(mutated, reverting: false);
+                if (checkCaller) RequireMutationCaller(mutated, reverting: false);
                 if (NativePePrescan.Enabled) RuntimeDynamicVerification.RecordRuntimeBodyMutation(mutated);
                 RuntimeBodyEvents.NotifyExternalMutating(mutated);
             }
@@ -168,7 +175,7 @@ namespace LihuatLib.Mechanisms
         private static void RequireHandles(ReadOnlySpan<RuntimeMethodHandle> methods)
         {
             if (RuntimeMethodBodies.Writing) return;
-            bool checkSuppressed = ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies;
+            bool checkCaller = NuclearModeBoundary.Active || (ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies);
             HashSet<IntPtr> protectedSnapshot = Volatile.Read(ref protectedMethods);
             foreach (RuntimeMethodHandle method in methods)
             {
@@ -178,7 +185,7 @@ namespace LihuatLib.Mechanisms
                     throw new UnauthorizedAccessException("Cannot replace or revert a protected method body.");
                 }
                 MethodBase mutated = metadata(method);
-                if (checkSuppressed) RequireMutationCaller(mutated, reverting: true);
+                if (checkCaller) RequireMutationCaller(mutated, reverting: true);
                 if (NativePePrescan.Enabled) RuntimeDynamicVerification.RecordRuntimeBodyMutation(mutated);
                 RuntimeBodyEvents.NotifyExternalMutating(mutated);
             }

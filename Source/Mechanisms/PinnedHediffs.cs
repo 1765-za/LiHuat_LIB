@@ -28,6 +28,8 @@ namespace LihuatLib.Mechanisms
             public Dictionary<FieldInfo, object> Identity;
             public int Slot = -1;
             public int Until = -1;
+            public Assembly OwnerAssembly;
+            public bool IsInfrastructure;
         }
         private static readonly Core.RetainedState<RegistryStore> registryStore = new(new RegistryStore());
         private static readonly System.WeakReference<Registry> latestRegistry = new(null);
@@ -139,12 +141,26 @@ namespace LihuatLib.Mechanisms
             }
         }
 
-        public static void Pin(Pawn pawn, Hediff hediff) => Pin(pawn, hediff, -1);
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void Pin(Pawn pawn, Hediff hediff) => PinCore(pawn, hediff, -1, Assembly.GetCallingAssembly(),
+            Core.InfrastructureAssemblies.ResolveInfrastructureCaller(Assembly.GetCallingAssembly()));
 
-        public static void Pin(Pawn pawn, Hediff hediff, int until)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void Pin(Pawn pawn, Hediff hediff, int until) => PinCore(pawn, hediff, until, Assembly.GetCallingAssembly(),
+            Core.InfrastructureAssemblies.ResolveInfrastructureCaller(Assembly.GetCallingAssembly()));
+
+        private static void PinCore(Pawn pawn, Hediff hediff, int until, Assembly observedCaller, Assembly infrastructureOwner)
         {
             LibraryCapabilities.Require(LibraryCapability.HediffProtection);
             if (pawn?.health?.hediffSet == null || hediff?.def == null) return;
+            bool isInfrastructure = infrastructureOwner != null;
+            Assembly ownerAssembly = infrastructureOwner ?? observedCaller;
+            if (!isInfrastructure)
+            {
+                if (ErasureObservers.Contains(pawn) || pawn.Discarded || pawn.markedForDiscard) return;
+                StarBlood.StarBloodRules protectedRules = StarBlood.StarBloodRegistry.For(pawn);
+                if (protectedRules != null && !ReferenceEquals(protectedRules.OwnerAssembly, ownerAssembly)) return;
+            }
             Registry reg = GetOrCreateRegistry();
             if (reg.Entries.TryGetValue(hediff, out _)) return;
             if (!reg.Owners.TryGetValue(pawn, out Owner owner))
@@ -157,10 +173,22 @@ namespace LihuatLib.Mechanisms
             var identity = new Dictionary<FieldInfo, object>();
             foreach (FieldInfo field in IdentityFields(hediff.GetType())) identity.Add(field, field.GetValue(hediff));
             var entry = new Entry { Owner = owner, Hediff = hediff, Def = hediff.def, Part = hediff.Part,
-                Severity = Math.Max(.001f, Core.HediffSeverityAccess.Read(hediff)), Identity = identity, Until = until };
+                Severity = Math.Max(.001f, Core.HediffSeverityAccess.Read(hediff)), Identity = identity, Until = until,
+                OwnerAssembly = ownerAssembly, IsInfrastructure = isInfrastructure };
             owner.Entries.Add(entry); reg.Entries.Add(hediff, entry);
             AddToSnapshot(reg, entry);
             Reconcile(pawn, true);
+        }
+
+        private static bool ConsumerBypassed(Entry entry)
+        {
+            if (entry.IsInfrastructure) return false;
+            Pawn pawn = entry.Owner.Pawn;
+            if (pawn == null) return true;
+            if (ErasureObservers.Contains(pawn) || pawn.Discarded || pawn.markedForDiscard) return true;
+            return Core.OperationScope.HasInfrastructureScope(Core.OperationKind.TerminalDeath, pawn)
+                || Core.OperationScope.HasInfrastructureScope(Core.OperationKind.Medical, pawn)
+                || Core.OperationScope.HasInfrastructureScope(Core.OperationKind.ControlledDamage, pawn);
         }
 
         private static FieldInfo[] IdentityFields(Type type)
@@ -231,7 +259,7 @@ namespace LihuatLib.Mechanisms
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
             if (hediff == null || !TryCurrentRegistry(out Registry reg)) return true;
             if (!TryFindEntry(reg, hediff, out Entry entry) || !Active(entry)) return true;
-            if (DeveloperExecution.Allows(entry.Owner.Pawn)) { Unpin(reg, hediff); return true; }
+            if (DeveloperExecution.Allows(entry.Owner.Pawn) || ConsumerBypassed(entry)) { Unpin(reg, hediff); return true; }
             BlockedRemovals++; return false;
         }
         public static bool AllowSeverity(Hediff hediff, float value)
@@ -239,7 +267,8 @@ namespace LihuatLib.Mechanisms
             if (!LihuatLib.Configuration.HighMechanismPolicy.Maintenance) return true;
             if (hediff == null || !TryCurrentRegistry(out Registry reg)) return true;
             if (!TryFindEntry(reg, hediff, out Entry entry) || !Active(entry)
-                || value == entry.Severity || DeveloperExecution.Allows(entry.Owner.Pawn)) return true;
+                || value == entry.Severity || DeveloperExecution.Allows(entry.Owner.Pawn)
+                || ConsumerBypassed(entry)) return true;
             BlockedWrites++; return false;
         }
         private static bool Protected(List<Hediff> list, Hediff hediff)
@@ -249,7 +278,8 @@ namespace LihuatLib.Mechanisms
             return TryFindEntry(reg, hediff, out Entry entry) && Active(entry)
                 && reg.Lists.TryGetValue(list, out Owner owner) && ReferenceEquals(owner.Set.hediffs, list)
                 && ReferenceEquals(entry.Owner, owner)
-                && !DeveloperExecution.Allows(owner.Pawn);
+                && !DeveloperExecution.Allows(owner.Pawn)
+                && !ConsumerBypassed(entry);
         }
 
         internal static void AcceptDeveloperChanges(Pawn pawn)
@@ -273,8 +303,10 @@ namespace LihuatLib.Mechanisms
             writing = true;
             try
             {
+                bool pawnErased = ErasureObservers.Contains(pawn) || pawn.Discarded || pawn.markedForDiscard;
                 for (int i = owner.Entries.Count - 1; i >= 0; i--)
-                    if (!Active(owner.Entries[i])) Unpin(reg, owner.Entries[i].Hediff);
+                    if (!Active(owner.Entries[i]) || (!owner.Entries[i].IsInfrastructure && pawnErased))
+                        Unpin(reg, owner.Entries[i].Hediff);
                 if (owner.Entries.Count == 0) return;
                 if (pawn.health == null) return;
                 if (pawn.health.hediffSet != owner.Set) { pawn.health.hediffSet = owner.Set; Restored++; }
@@ -320,7 +352,7 @@ namespace LihuatLib.Mechanisms
             if (target is not Hediff && target is not HediffSet) return false;
             if (writing || !TryCurrentRegistry(out Registry reg)) return false;
             bool blocked = false;
-            if (target is Hediff hediff && TryFindEntry(reg, hediff, out Entry entry) && Active(entry))
+            if (target is Hediff hediff && TryFindEntry(reg, hediff, out Entry entry) && Active(entry) && !ConsumerBypassed(entry))
             {
                 if (entry.Identity.TryGetValue(field, out object identity)) blocked = !Equals(identity, value);
                 else if (field.Name == "pawn") blocked = !ReferenceEquals(value, entry.Owner.Pawn);
@@ -328,10 +360,10 @@ namespace LihuatLib.Mechanisms
                 else if (field.Name == "part") blocked = !ReferenceEquals(value, entry.Part);
                 else if (field.Name == "severityInt") blocked = !(value is float number) || number != entry.Severity;
             }
-            else if (target is HediffSet set && reg.Sets.TryGetValue(set, out Owner owner) && owner.Entries.Any(Active))
+            else if (target is HediffSet set && reg.Sets.TryGetValue(set, out Owner owner) && owner.Entries.Any(e => Active(e) && !ConsumerBypassed(e)))
             {
                 if (field.Name == "hediffs") blocked = !(value is List<Hediff> replacement)
-                    || owner.Entries.Any(e => Active(e) && !replacement.Contains(e.Hediff));
+                    || owner.Entries.Any(e => Active(e) && !ConsumerBypassed(e) && !replacement.Contains(e.Hediff));
                 else if (field.Name == "pawn") blocked = !ReferenceEquals(value, owner.Pawn);
             }
             if (blocked) BlockedWrites++;

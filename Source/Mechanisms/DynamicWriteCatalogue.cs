@@ -71,7 +71,7 @@ namespace LihuatLib.Mechanisms
             if (!publication && !GeneratedMethodCatalogue.Sensitive(field)) return;
             Entry entry = For(generator);
             if (entry.Trusted) return;
-            if (address && !ReturnsReference(generator) && !GeneratedIntegrity.Owns(field))
+            if (address && !ReturnsReference(generator) && !PublicApiFields.IsProtectedOwnedField(field))
             {
                 (entry.Addresses ??= new DynamicAddressWrites(generator)).Observe(field);
                 return;

@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics;
 using System.Reflection;
 using HarmonyLib;
@@ -17,7 +18,11 @@ namespace LihuatLib.Loading
         {
             Register(AccessTools.Method(typeof(GenCommandLine), nameof(GenCommandLine.Restart)), nameof(Request));
             Register(AccessTools.Method(typeof(RestartManager), nameof(RestartManager.RequestRestart)), nameof(Request));
-            Register(AccessTools.Method(typeof(RestartManager), nameof(RestartManager.LaunchReplacementIfRequested)), nameof(Launch));
+            MethodInfo launch = AccessTools.Method(typeof(RestartManager), nameof(RestartManager.LaunchReplacementIfRequested));
+            ModConfigurationBoundary.Preserve(launch);
+            NativeDispatcher.Register(launch,
+                prefix: new DispatchMethod(typeof(RestartBoundary), nameof(Launch)) { order = 43100 },
+                finalizer: new DispatchMethod(typeof(RestartBoundary), nameof(LaunchFinished)) { order = 43100 });
             MethodInfo startInfo = AccessTools.Method(typeof(RestartManager), "BuildRestartStartInfo");
             ModConfigurationBoundary.Preserve(startInfo);
             NativeIlGuards.Filter(startInfo, AccessTools.Method(typeof(RestartBoundary), nameof(StartInfo)));
@@ -30,7 +35,25 @@ namespace LihuatLib.Loading
             NativeDispatcher.Register(method, prefix: new DispatchMethod(typeof(RestartBoundary), prefix) { order = 43100 });
         }
         private static bool Request() => ModConfigurationBoundary.Session.RequestRestart();
-        private static bool Launch() => !requested() || ModConfigurationBoundary.Session.LaunchRestart();
+        private static bool Launch(out bool __state)
+        {
+            __state = false;
+            if (!requested()) return true;
+            if (!ModConfigurationBoundary.Session.LaunchRestart()) return false;
+            ProcessLaunchBoundary.BeginAuthorizedRestart();
+            NativeProcessGate.BeginAuthorizedRestart();
+            __state = true;
+            return true;
+        }
+        private static Exception LaunchFinished(bool __state, Exception __exception)
+        {
+            if (__state)
+            {
+                NativeProcessGate.EndAuthorizedRestart();
+                ProcessLaunchBoundary.EndAuthorizedRestart();
+            }
+            return __exception;
+        }
         private static ProcessStartInfo StartInfo(ICommandLine commandLineAccessor, ProcessStartInfo value)
             => ModConfigurationBoundary.Session.ValidateStartInfo(value);
         private static void Shutdown() => ModConfigurationBoundary.Session.Shutdown();

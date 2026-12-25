@@ -20,7 +20,7 @@ namespace LihuatLib.Core
                 if (!ConsumerModDeclaration.UsesLibrary(mod)) continue;
                 folders.Add(Path.GetFullPath(mod.RootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                     + Path.DirectorySeparatorChar);
-                foreach (Assembly assembly in mod.assemblies.loadedAssemblies) InfrastructureAssemblies.Register(assembly);
+                foreach (Assembly assembly in mod.assemblies.loadedAssemblies) ConsumerAssemblies.Register(assembly);
             }
             roots = folders.ToArray();
         }
@@ -39,12 +39,13 @@ namespace LihuatLib.Core
 
         private void Register(Assembly assembly)
         {
-            if (assembly.IsDynamic || InfrastructureAssemblies.ContainsUnobserved(assembly) || string.IsNullOrEmpty(assembly.Location)) return;
+            if (assembly.IsDynamic || InfrastructureAssemblies.ContainsUnobserved(assembly)
+                || ConsumerAssemblies.ContainsUnobserved(assembly) || string.IsNullOrEmpty(assembly.Location)) return;
             string location = Path.GetFullPath(assembly.Location);
             foreach (string root in roots)
                 if (location.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 {
-                    InfrastructureAssemblies.Register(assembly);
+                    ConsumerAssemblies.Register(assembly);
                     return;
                 }
         }

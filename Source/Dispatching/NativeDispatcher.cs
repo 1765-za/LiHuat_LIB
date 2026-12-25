@@ -32,7 +32,7 @@ namespace LihuatLib.Dispatching
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void InstallAssembly(Assembly assembly)
         {
-            CodePublicationAuthority.RequireCaller();
+            bool callerIsInfrastructure = CodePublicationAuthority.RequireDispatchCaller();
             if (assembly == null) throw new ArgumentNullException(nameof(assembly));
             bool isolate = NativeIlGuards.CurrentScopeIsolated;
             Type[] allTypes;
@@ -59,17 +59,17 @@ namespace LihuatLib.Dispatching
                         "Dispatch attribute read failed for " + type.FullName + ": " + error.Message, error));
                 }
             }
-            InstallTypes(adapters.ToArray());
+            InstallTypes(adapters.ToArray(), callerIsInfrastructure);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void Install(params Type[] adapters)
         {
-            CodePublicationAuthority.RequireCaller();
-            InstallTypes(adapters);
+            bool callerIsInfrastructure = CodePublicationAuthority.RequireDispatchCaller();
+            InstallTypes(adapters, callerIsInfrastructure);
         }
 
-        private static void InstallTypes(Type[] types)
+        private static void InstallTypes(Type[] types, bool callerIsInfrastructure)
         {
             using (var scope = NativeIlGuards.JoinOrOpenInstallScope())
             {
@@ -101,10 +101,10 @@ namespace LihuatLib.Dispatching
                     DispatchHandler[] handlers = grouped[target].ToArray();
                     if (!isolate)
                     {
-                        Add(target, handlers);
+                        Add(target, handlers, callerIsInfrastructure);
                         continue;
                     }
-                    try { Add(target, handlers); }
+                    try { Add(target, handlers, callerIsInfrastructure); }
                     catch (Exception error)
                     {
                         NativeIlGuards.NotifyAmbientFailure(target, error);
@@ -135,11 +135,11 @@ namespace LihuatLib.Dispatching
         public static void Register(MethodBase target, DispatchMethod prefix = null, DispatchMethod postfix = null,
             DispatchMethod transpiler = null, DispatchMethod finalizer = null)
         {
-            CodePublicationAuthority.RequireCaller();
+            bool callerIsInfrastructure = CodePublicationAuthority.RequireDispatchCaller();
             var handlers = new List<DispatchHandler>();
             Collect(prefix, DispatchPhase.Prefix); Collect(postfix, DispatchPhase.Postfix);
             Collect(transpiler, DispatchPhase.Transpiler); Collect(finalizer, DispatchPhase.Finalizer);
-            Add(target ?? throw new ArgumentNullException(nameof(target)), handlers);
+            Add(target ?? throw new ArgumentNullException(nameof(target)), handlers, callerIsInfrastructure);
             void Collect(DispatchMethod callback, DispatchPhase phase)
             {
                 if (callback != null) handlers.Add(new DispatchHandler { Method = callback.Method, Phase = phase,
@@ -147,17 +147,24 @@ namespace LihuatLib.Dispatching
             }
         }
 
-        private static void Add(MethodBase target, IEnumerable<DispatchHandler> added)
+        private static void Add(MethodBase target, IEnumerable<DispatchHandler> added, bool callerIsInfrastructure)
         {
             Core.LibraryCapabilities.RequirePublicationThread();
             if (target is MethodInfo info) target = NativeIlGuards.Definition(info);
+            if (!callerIsInfrastructure && CodePublicationAuthority.IsProtectedTarget(target))
+                throw new UnauthorizedAccessException("Library consumers cannot dispatch onto protected infrastructure methods: " + target);
+            if (NuclearModeBoundary.IsNeutralized(target?.DeclaringType?.Assembly))
+                return;
             bool exists = entries.TryGetValue(target, out Entry entry);
             entry ??= new Entry(target);
             List<DispatchHandler> previous = entry.Handlers;
             var next = new List<DispatchHandler>(previous);
             foreach (DispatchHandler handler in added)
             {
-                if (!handler.Method.IsStatic || handler.Method.ContainsGenericParameters || !CodePublicationAuthority.Metadata(handler.Method))
+                bool validCallback = callerIsInfrastructure
+                    ? CodePublicationAuthority.Metadata(handler.Method)
+                    : CodePublicationAuthority.DispatchMetadata(handler.Method);
+                if (!handler.Method.IsStatic || handler.Method.ContainsGenericParameters || !validCallback)
                     throw new ArgumentException("Dispatcher callback must be registered static metadata: " + handler.Method);
                 bool ambiguous = false;
                 foreach (DispatchHandler existing in next)
@@ -220,6 +227,81 @@ namespace LihuatLib.Dispatching
                 }
                 else NativeIlGuards.RefreshBody(target);
                 throw;
+            }
+        }
+
+        internal static bool Unregister(MethodBase target, DispatchMethod prefix = null, DispatchMethod postfix = null,
+            DispatchMethod transpiler = null, DispatchMethod finalizer = null)
+        {
+            Core.LibraryCapabilities.RequirePublicationThread();
+            if (target == null) return false;
+            if (target is MethodInfo info) target = NativeIlGuards.Definition(info);
+            if (!entries.TryGetValue(target, out Entry entry)) return false;
+
+            var removed = new List<DispatchHandler>();
+            Collect(prefix, DispatchPhase.Prefix); Collect(postfix, DispatchPhase.Postfix);
+            Collect(transpiler, DispatchPhase.Transpiler); Collect(finalizer, DispatchPhase.Finalizer);
+            if (removed.Count == 0) return false;
+
+            List<DispatchHandler> previous = entry.Handlers;
+            var next = new List<DispatchHandler>(previous.Count);
+            bool anyRemoved = false;
+            for (int i = 0; i < previous.Count; i++)
+            {
+                DispatchHandler existing = previous[i];
+                bool match = false;
+                for (int r = 0; r < removed.Count; r++)
+                {
+                    if (existing.SameIdentity(removed[r])) { match = true; break; }
+                }
+                if (match) anyRemoved = true;
+                else next.Add(existing);
+            }
+            if (!anyRemoved) return false;
+
+            bool removeEntry = next.Count == 0;
+            bool transformRemoved = false;
+            entry.Handlers = next;
+            ApplyTranspilerDelta(previous, next);
+            if (removeEntry) entries.Remove(target);
+            try
+            {
+                if (removeEntry)
+                {
+                    if (entry.Generic is GenericDispatchEntry generic)
+                    {
+                        generic.Revert();
+                        return true;
+                    }
+                    transformRemoved = NativeIlGuards.RemoveTransform(target, LayerId);
+                    NativeIlGuards.RefreshBody(target);
+                    return true;
+                }
+                if (entry.Generic is GenericDispatchEntry activeGeneric) activeGeneric.Publish(next);
+                else NativeIlGuards.RefreshBody(target);
+                return true;
+            }
+            catch
+            {
+                entry.Handlers = previous;
+                if (removeEntry) entries[target] = entry;
+                ApplyTranspilerDelta(next, previous);
+                if (transformRemoved)
+                {
+                    try
+                    {
+                        NativeIlGuards.RegisterLayer(target, LayerId, LayerOrder, entry.Build);
+                        NativeIlGuards.RefreshBody(target);
+                    }
+                    catch { }
+                }
+                throw;
+            }
+
+            void Collect(DispatchMethod callback, DispatchPhase phase)
+            {
+                if (callback != null) removed.Add(new DispatchHandler { Method = callback.Method, Phase = phase,
+                    Priority = callback.priority, Order = callback.order });
             }
         }
 

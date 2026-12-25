@@ -72,11 +72,16 @@ namespace LihuatLib.Loading
                     }
                     LibraryCapabilities.Enable(LibraryCapability.IlDispatch | LibraryCapability.RuntimeIl);
                     ConsumerAssemblyRegistration.Initialize(packs);
-                    PreProtectedConsumers = Math.Max(0, InfrastructureAssemblies.Snapshot().Length - 1);
+                    PreProtectedConsumers = ConsumerAssemblies.Snapshot().Length;
+                    bool earlyNuclear = settings.MilitaryMode && settings.NuclearMode
+                        && packs.Length > 0 && packs.Length <= LibraryMod.NuclearModeMaxModCount;
                     NativeEntryBackend.Initialize();
                     StartupHubReclaim.ReclaimCriticalHubs();
-                    RuntimeProtectionBootstrap.Install();
+                    RuntimeProtectionBootstrap.Install(settings.MilitaryMode, earlyNuclear);
                     StartupHubReclaim.PinProtectedHubs();
+                    NativeLoadGate.ApplyStartupPolicy(packs, settings);
+                    NativeProcessGate.ApplyStartupPolicy(settings, earlyNuclear);
+                    NuclearModeBoundary.InitializeAndSweep(packs, settings);
                     Volatile.Write(ref stage2Armed, 1);
                     if (EarlyStage == "None") EarlyStage = "Stage2-AssemblyLoad";
                 }
@@ -152,11 +157,17 @@ namespace LihuatLib.Loading
                     }
                     LibraryCapabilities.Enable(LibraryCapability.IlDispatch | LibraryCapability.RuntimeIl);
                     ConsumerAssemblyRegistration.Initialize(session.Packs);
-                    PreProtectedConsumers = Math.Max(0, InfrastructureAssemblies.Snapshot().Length - 1);
+                    PreProtectedConsumers = ConsumerAssemblies.Snapshot().Length;
+                    int stage3PackCount = session.Packs.Count();
+                    bool stage3Nuclear = capture.Settings.MilitaryMode && capture.Settings.NuclearMode
+                        && stage3PackCount > 0 && stage3PackCount <= LibraryMod.NuclearModeMaxModCount;
                     NativeEntryBackend.Initialize();
                     StartupHubReclaim.ReclaimCriticalHubs();
-                    RuntimeProtectionBootstrap.Install();
+                    RuntimeProtectionBootstrap.Install(capture.Settings.MilitaryMode, stage3Nuclear);
                     StartupHubReclaim.PinProtectedHubs();
+                    NativeLoadGate.ApplyStartupPolicy(session.Packs, capture.Settings);
+                    NativeProcessGate.ApplyStartupPolicy(capture.Settings, stage3Nuclear);
+                    NuclearModeBoundary.InitializeAndSweep(session.Packs, capture.Settings);
                     var stage3Watch = Stopwatch.StartNew();
                     using (var scope = NativeIlGuards.InstallScope())
                     {

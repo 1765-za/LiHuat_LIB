@@ -5,6 +5,7 @@
 namespace lihuat {
 enum class NativeGate : uint32_t {
     Protect, Write, Read, Free, Unmap, UnmapEx, Allocate, AllocateEx, Map, MapEx, Query,
+    LoadDll, SetContextThread, AddVectoredHandler, CreateUserProcess,
     WinProtect, WinProtectEx, WinWrite, WinRead, WinQuery, WinQueryEx, Count
 };
 struct NativeGateBinding { const wchar_t* module; const char* name; void* callback; };

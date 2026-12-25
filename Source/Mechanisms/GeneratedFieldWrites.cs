@@ -29,9 +29,9 @@ namespace LihuatLib.Mechanisms
 
         internal static bool Rewrite(ILGenerator il, OpCode opcode, object operand)
         {
-            if (opcode == OpCodes.Call && operand is MethodInfo raw
+            if ((opcode == OpCodes.Call || opcode == OpCodes.Ldftn) && operand is MethodInfo raw
                 && (ObjectAddressCalls.Replacement(raw) ?? MarshalAccessBoundary.Replacement(raw)) is MethodInfo guarded)
-            { il.Emit(OpCodes.Call, guarded); return true; }
+            { il.Emit(opcode == OpCodes.Ldftn ? OpCodes.Ldftn : OpCodes.Call, guarded); return true; }
             if ((opcode == OpCodes.Call || opcode == OpCodes.Callvirt) && operand is MethodInfo method
                 && (PawnCollectionCalls.Replacement(method) ?? MapRegistryMutation.Replacement(method)) is MethodInfo insertion)
             { il.Emit(OpCodes.Call, insertion); return true; }
@@ -126,14 +126,14 @@ namespace LihuatLib.Mechanisms
         private static void RequireAddress(int slot, object target)
         {
             FieldInfo field = OriginalGameMetadata.Definition(Field(slot));
-            if (DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
+            if (DynamicWritePolicy.AllowsNativeFields(PublicApiFields.IsAlwaysProtectedOwnedField(field)) && DynamicWritePolicy.AllowsNativeTarget(target)
                 && FieldWriteProtection.AllowsAddress(field, target)) return;
             Denied(field);
         }
         private static bool NeedsSaveCopy(int slot, object target)
         {
             FieldInfo field = OriginalGameMetadata.Definition(Field(slot));
-            if (!DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field))
+            if (!DynamicWritePolicy.AllowsNativeFields(PublicApiFields.IsAlwaysProtectedOwnedField(field))
                 || !DynamicWritePolicy.AllowsNativeTarget(target))
             {
                 if (Scribe.mode == LoadSaveMode.Saving) return true;

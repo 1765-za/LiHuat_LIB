@@ -56,6 +56,7 @@ namespace LihuatLib.Mechanisms
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly)
+                    || NuclearModeBoundary.IsNeutralized(assembly)
                     || assembly == typeof(Pawn).Assembly || !examined.Add(assembly)) continue;
                 Type[] types = StartupMetadataIndex.Types(assembly);
                 foreach (Type type in types)

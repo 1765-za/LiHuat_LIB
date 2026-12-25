@@ -239,7 +239,8 @@ namespace LihuatLib.Loading
             if (type == typeof(LibraryMod)) return 1;
             if (assembly == typeof(LibraryMod).Assembly) return 2;
             if (Core.InfrastructureAssemblies.ContainsUnobserved(assembly)) return 3;
-            return 4;
+            if (Core.ConsumerAssemblies.ContainsUnobserved(assembly)) return 4;
+            return 5;
         }
         private static IEnumerable<Type> Types(Assembly assembly, out bool incomplete)
         {

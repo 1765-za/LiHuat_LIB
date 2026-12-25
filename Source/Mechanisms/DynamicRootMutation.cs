@@ -43,7 +43,7 @@ namespace LihuatLib.Mechanisms
                         && GeneratedMethodCatalogue.Sensitive(field)) replacement = GeneratedFieldWrites.Write(field);
                     else if ((instruction.opcode == OpCodes.Ldflda || instruction.opcode == OpCodes.Ldsflda)
                         && !LocalValueAddress.IsLocal(instructions, index) && GeneratedMethodCatalogue.Sensitive(field)
-                        && (GeneratedIntegrity.Owns(field) || returnsReference
+                        && (PublicApiFields.IsProtectedOwnedField(field) || returnsReference
                             || IndirectFieldMutation.Writes(instructions, _ => false, address: line => ReferenceEquals(line, instruction))))
                         replacement = GeneratedFieldWrites.Reference(field);
                 }

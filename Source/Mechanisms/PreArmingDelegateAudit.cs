@@ -233,7 +233,7 @@ namespace LihuatLib.Mechanisms
                 {
                     bool store = line.opcode == OpCodes.Stfld || line.opcode == OpCodes.Stsfld;
                     bool address = line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda;
-                    if ((store || (address && (returnsRef || GeneratedIntegrity.Owns(field))))
+                    if ((store || (address && (returnsRef || PublicApiFields.IsProtectedOwnedField(field))))
                         && (GeneratedMethodCatalogue.Sensitive(field) || DynamicRootMutation.Guards(field)))
                     {
                         fields.Add(field);

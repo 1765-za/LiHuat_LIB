@@ -207,6 +207,14 @@ namespace LihuatLib.Core
             return source != null && (required == null || source.Module.Assembly == required);
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static Assembly ResolveInfrastructureCaller(Assembly observed)
+        {
+            if (ContainsUnobserved(observed)) return observed;
+            MethodBase source = PatchProvenance.InfrastructureSource(new StackFrame(2, false).GetMethod());
+            return source?.Module.Assembly;
+        }
+
         private static string ComputePolicyKey()
         {
             // Trust membership affects discovery; referenced module content is validated by each analysis artifact.

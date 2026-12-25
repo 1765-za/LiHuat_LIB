@@ -8,9 +8,15 @@ namespace LihuatLib.Mechanisms
 {
     internal sealed class IlBoundaryPipeline
     {
+        internal const int BodyBand = 0;
+        internal const int DispatcherBand = 1;
+        internal const int ConsumerBand = 2;
+        internal const int InfrastructureBand = 3;
+
         internal sealed class Layer
         {
             internal string Id;
+            internal int Band;
             internal int Order;
             internal Func<MethodInfo, DynamicMethod> Build;
         }
@@ -18,15 +24,25 @@ namespace LihuatLib.Mechanisms
         internal MethodInfo Source;
         internal int Count => layers.Count;
         internal IlBoundaryPipeline(MethodInfo source) { Source = source; }
-        internal void Add(string id, int order, Func<MethodInfo, DynamicMethod> build)
+
+        private static int ResolveBand(int order, bool consumerLayer)
         {
+            if (consumerLayer) return ConsumerBand;
+            if (order <= NativeIlGuards.BodyOrder) return BodyBand;
+            if (order == 500) return DispatcherBand;
+            return InfrastructureBand;
+        }
+
+        internal void Add(string id, int order, Func<MethodInfo, DynamicMethod> build, bool consumerLayer = false)
+        {
+            int band = ResolveBand(order, consumerLayer);
             foreach (Layer layer in layers)
             {
                 if (layer.Id == id) throw new InvalidOperationException("IL boundary already registered: " + id);
-                if (layer.Order == order) throw new InvalidOperationException("IL boundary order is ambiguous: " + id + " and " + layer.Id);
+                if (layer.Band == band && layer.Order == order) throw new InvalidOperationException("IL boundary order is ambiguous: " + id + " and " + layer.Id);
             }
-            layers.Add(new Layer { Id = id, Order = order, Build = build });
-            layers.Sort((a, b) => a.Order.CompareTo(b.Order));
+            layers.Add(new Layer { Id = id, Band = band, Order = order, Build = build });
+            layers.Sort((a, b) => a.Band != b.Band ? a.Band.CompareTo(b.Band) : a.Order.CompareTo(b.Order));
         }
         internal void Remove(string id) => layers.RemoveAll(layer => layer.Id == id);
         internal Layer Find(string id) => layers.Find(layer => layer.Id == id);

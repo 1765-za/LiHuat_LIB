@@ -12,8 +12,9 @@ namespace LihuatLib.Api
         public Action<DomainArea> Closed;
         public Action<Pawn> Captured;
         public Action<Pawn> PressureChanged;
+        internal bool Sealed;
         internal DomainCallbacks Copy(string id)
-        { var copy = (DomainCallbacks)MemberwiseClone(); copy.Id = id; return copy; }
+        { var copy = (DomainCallbacks)MemberwiseClone(); copy.Id = id; copy.Sealed = false; return copy; }
     }
 
     internal sealed class DomainEventChannel(DomainCoordinator domains)
@@ -26,6 +27,7 @@ namespace LihuatLib.Api
                 domains.Opened += Opened; domains.Closed += Closed;
                 domains.Captured += Captured; domains.PressureChanged += PressureChanged;
             }
+            handler.Sealed = true;
             handlers.Register(handler);
         }
         internal void Unregister(DomainCallbacks handler)

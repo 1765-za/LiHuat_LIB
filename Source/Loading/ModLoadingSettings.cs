@@ -21,6 +21,16 @@ namespace LihuatLib.Loading
             if (bool.TryParse(options?["militaryMode"]?.InnerText, out bool militaryMode)) settings.SelectMilitaryMode(militaryMode);
             if (bool.TryParse(options?["renderDefense"]?.InnerText, out bool renderDefense)) settings.SelectRenderDefense(renderDefense);
             if (bool.TryParse(options?["strictRenderDefense"]?.InnerText, out bool strictRenderDefense)) settings.SelectStrictRenderDefense(strictRenderDefense);
+            if (bool.TryParse(options?["offscreenRenderDefense"]?.InnerText, out bool offscreen)) settings.SelectOffscreenRenderDefense(offscreen);
+            if (bool.TryParse(options?["strictNativeMode"]?.InnerText, out bool strictNativeMode)) settings.SelectStrictNativeMode(strictNativeMode);
+            if (bool.TryParse(options?["nuclearMode"]?.InnerText, out bool nuclearMode)) settings.SelectNuclearMode(nuclearMode);
+            XmlNodeList whitelistNodes = options?["nuclearWhitelist"]?.SelectNodes("li");
+            if (whitelistNodes != null && whitelistNodes.Count > 0)
+            {
+                var entries = new string[whitelistNodes.Count];
+                for (int i = 0; i < whitelistNodes.Count; i++) entries[i] = whitelistNodes[i]?.InnerText;
+                settings.LoadNuclearWhitelist(entries);
+            }
             settings.LoadAnalysisSettings(
                 Enum.TryParse(options?["analysisScanner"]?.InnerText, out AnalysisScanner scanner) ? scanner : MechanismSettings.DefaultScanner,
                 Enum.TryParse(options?["protectionInstaller"]?.InnerText, out ProtectionInstaller installer) ? installer : MechanismSettings.DefaultInstaller,

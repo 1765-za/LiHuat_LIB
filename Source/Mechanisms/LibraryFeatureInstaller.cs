@@ -35,6 +35,8 @@ namespace LihuatLib.Mechanisms
             if (!LibraryCapabilities.Has(LibraryCapability.IlDispatch)) return;
             if (LibraryCapabilities.Has(LibraryCapability.StarPaths))
                 InstallStep("StarPathHitBoundary", Integrations.StarPathHitBoundary.Install, failures);
+            if (LibraryMod.OffscreenRenderDefenseActive)
+                InstallStep("OffscreenRenderDefense", OffscreenRenderDefense.Install, failures);
             if (!LibraryCapabilities.Has(LibraryCapability.Lifecycle)) return;
             InstallStep("HarmonyWorkflowCalls", Integrations.HarmonyWorkflowCalls.Install, failures);
             InstallStep("HarmonyLifecycleCopies", Integrations.HarmonyLifecycleCopies.Install, failures);

@@ -44,6 +44,24 @@ namespace LihuatLib.Dispatching
             }
         }
 
+        internal void Revert()
+        {
+            lock (HarmonyBodyPublication.ProtocolLock)
+            {
+                if (current != null)
+                {
+                    GenericBodyPublication.Revert(target, current);
+                    current = null;
+                }
+                Control = null;
+                for (int i = retained.Count - 1; i >= 0; i--)
+                {
+                    GenericBodyPublication.Release(retained[i]);
+                    retained.RemoveAt(i);
+                }
+            }
+        }
+
         private byte[] Forward(MethodInfo control)
         {
             using var stream = new MemoryStream(); using var writer = new BinaryWriter(stream);

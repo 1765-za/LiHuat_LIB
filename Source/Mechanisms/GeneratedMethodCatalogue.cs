@@ -89,7 +89,7 @@ namespace LihuatLib.Mechanisms
         internal static bool GuardedDirectWrite(FieldInfo field)
         {
             field = OriginalGameMetadata.Definition(field);
-            return DynamicWriteCatalogue.Vital(field) || GeneratedIntegrity.Owns(field)
+            return DynamicWriteCatalogue.Vital(field) || PublicApiFields.IsProtectedOwnedField(field)
                 || PawnRuntimeComponents.IsRoot(field)
                 || field.DeclaringType == typeof(HediffSet) && field.Name == nameof(HediffSet.pawn)
                 || MarshalAccessBoundary.IsProtectedListField(field);
@@ -131,7 +131,7 @@ namespace LihuatLib.Mechanisms
                 {
                     if ((line.opcode == OpCodes.Stfld || line.opcode == OpCodes.Stsfld
                         || (line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda)
-                            && (DynamicWriteCatalogue.AddressResult(method.ReturnType) || line.operand is FieldInfo owned && GeneratedIntegrity.Owns(owned)))
+                            && (DynamicWriteCatalogue.AddressResult(method.ReturnType) || line.operand is FieldInfo owned && PublicApiFields.IsProtectedOwnedField(owned)))
                         && line.operand is FieldInfo field && Sensitive(field))
                         fields.Add(field);
                     if (line.operand is not MethodBase called || line.opcode != OpCodes.Call && line.opcode != OpCodes.Callvirt

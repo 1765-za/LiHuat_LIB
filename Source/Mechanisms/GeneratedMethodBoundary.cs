@@ -58,12 +58,12 @@ namespace LihuatLib.Mechanisms
             {
                 if (!DynamicWriteCatalogue.TryPolicy(dynamicMethod, out FieldInfo[] fields, out bool authority)) return method;
                 return copies.GetValue(method, _ => new ProtectedCopy(GeneratedWriteGate.Build(method,
-                    authority || fields.Any(GeneratedIntegrity.Owns)))).Method;
+                    authority || fields.Any(PublicApiFields.IsAlwaysProtectedOwnedField)))).Method;
             }
             method = MethodIdentity.Declaration(method);
             if (!GeneratedMethodCatalogue.TryGet(method, out var policy, true)) return method;
             return policy.EntryRequired ? copies.GetValue(method, _ => new ProtectedCopy(GeneratedWriteGate.Build(GeneratedMethodBody.For(method),
-                    policy.Authority || policy.Fields.Any(GeneratedIntegrity.Owns)))).Method : GeneratedMethodBody.For(method);
+                    policy.Authority || policy.Fields.Any(PublicApiFields.IsAlwaysProtectedOwnedField)))).Method : GeneratedMethodBody.For(method);
         }
 
         internal static DynamicMethod InvocationBody(MethodInfo method) => PawnCollectionCalls.Body(method)

@@ -7,20 +7,29 @@ namespace LihuatLib
 {
     public sealed class LibraryMod : Mod
     {
+        public const int NuclearModeMaxModCount = 16;
         public static MechanismSettings Mechanics { get; private set; } = new MechanismSettings();
         public static AnalysisScanner ActiveScanner { get; private set; }
         public static ProtectionInstaller ActiveInstaller { get; private set; }
         public static bool RenderDefenseActive { get; private set; }
         public static bool StrictRenderDefenseActive { get; private set; }
+        public static bool OffscreenRenderDefenseActive { get; private set; }
+        public static bool StrictNativeModeActive { get; private set; }
+        public static bool NuclearModeConfigured { get; private set; }
+        public static bool NuclearModeActive { get; private set; }
+        public static bool NuclearModeSkippedByModLimit { get; private set; }
+        public static int StartupActiveModCount { get; private set; }
         internal static bool UseDualNative => ActiveInstaller == ProtectionInstaller.Native && Mechanisms.NativePePrescan.Enabled;
         internal static long ActiveAnalysisCacheRevision { get; private set; }
         private static LibraryMod instance;
+        private Vector2 settingsScroll;
+        private float settingsHeight;
         public LibraryMod(ModContentPack content) : base(content)
         {
             Core.LibraryCapabilities.Enable(Core.LibraryCapability.IlDispatch | Core.LibraryCapability.RuntimeIl);
             instance = this;
             Mechanics = GetSettings<MechanismSettings>();
-            ConfigureStartup(Mechanics);
+            ConfigureStartup(Mechanics, LoadedModManager.RunningModsListForReading?.Count ?? 0);
             Loading.LoadingDiagnostics.Open(LoadedModManager.RunningModsListForReading, Mechanics.MilitaryMode);
             if (Mechanics.MilitaryMode) Mechanics.Apply(GameplayMechanic.All);
             HighMechanismPolicy.Initialize(Mechanics.DisabledHighMechanisms);
@@ -29,8 +38,11 @@ namespace LihuatLib
             if (HighMechanismPolicy.NativeProtection)
             {
                 Mechanisms.StartupHubReclaim.ReclaimCriticalHubs();
-                Mechanisms.RuntimeProtectionBootstrap.Install();
+                Mechanisms.RuntimeProtectionBootstrap.Install(Mechanics.MilitaryMode, NuclearModeActive);
                 Mechanisms.StartupHubReclaim.PinProtectedHubs();
+                Mechanisms.NativeLoadGate.ApplyStartupPolicy(LoadedModManager.RunningModsListForReading, Mechanics);
+                Mechanisms.NativeProcessGate.ApplyStartupPolicy(Mechanics, NuclearModeActive);
+                Mechanisms.NuclearModeBoundary.InitializeAndSweep(LoadedModManager.RunningModsListForReading, Mechanics);
             }
             else
             {
@@ -38,13 +50,20 @@ namespace LihuatLib
             }
             Patches.AnalysisLoadingPatch.Install();
         }
-        internal static void ConfigureStartup(MechanismSettings settings)
+        internal static void ConfigureStartup(MechanismSettings settings, int activeModCount = -1)
         {
             ActiveScanner = settings.Scanner;
             ActiveInstaller = settings.Installer;
             ActiveAnalysisCacheRevision = settings.AnalysisCacheRevision;
             RenderDefenseActive = settings.MilitaryMode && settings.RenderDefense;
             StrictRenderDefenseActive = RenderDefenseActive && settings.StrictRenderDefense;
+            OffscreenRenderDefenseActive = RenderDefenseActive && settings.OffscreenRenderDefense;
+            StrictNativeModeActive = settings.MilitaryMode && settings.StrictNativeMode;
+            int count = activeModCount >= 0 ? activeModCount : (LoadedModManager.RunningModsListForReading?.Count ?? 0);
+            if (count > 0) StartupActiveModCount = count;
+            NuclearModeConfigured = settings.MilitaryMode && settings.NuclearMode;
+            NuclearModeActive = NuclearModeConfigured && StartupActiveModCount > 0 && StartupActiveModCount <= NuclearModeMaxModCount;
+            NuclearModeSkippedByModLimit = NuclearModeConfigured && StartupActiveModCount > NuclearModeMaxModCount;
             LihuatLib.Mechanisms.NativePePrescan.Enabled = settings.MilitaryMode && ActiveScanner == AnalysisScanner.Native;
         }
         public override string SettingsCategory() => Content.Name;
@@ -65,6 +84,29 @@ namespace LihuatLib
         {
             if (Mechanics.StrictRenderDefense == enabled) return;
             Mechanics.SelectStrictRenderDefense(enabled);
+            instance?.WriteSettings();
+        }
+        internal static void SelectOffscreenRenderDefense(bool enabled)
+        {
+            if (Mechanics.OffscreenRenderDefense == enabled) return;
+            Mechanics.SelectOffscreenRenderDefense(enabled);
+            instance?.WriteSettings();
+        }
+        internal static void SelectStrictNativeMode(bool enabled)
+        {
+            if (Mechanics.StrictNativeMode == enabled) return;
+            Mechanics.SelectStrictNativeMode(enabled);
+            instance?.WriteSettings();
+        }
+        internal static void SelectNuclearMode(bool enabled)
+        {
+            if (Mechanics.NuclearMode == enabled) return;
+            Mechanics.SelectNuclearMode(enabled);
+            instance?.WriteSettings();
+        }
+        internal static void SetNuclearWhitelistEntry(string packageId, bool allowed)
+        {
+            if (!Mechanics.SetNuclearWhitelistEntry(packageId, allowed)) return;
             instance?.WriteSettings();
         }
         internal void SelectScanner(AnalysisScanner scanner)
@@ -92,8 +134,10 @@ namespace LihuatLib
         }
         public override void DoSettingsWindowContents(Rect rect)
         {
-            var listing = new Listing_Standard();
-            listing.Begin(rect);
+            var content = new Rect(0f, 0f, rect.width - 18f, Mathf.Max(rect.height, settingsHeight));
+            Widgets.BeginScrollView(rect, ref settingsScroll, content);
+            var listing = new Listing_Standard { maxOneColumn = true };
+            listing.Begin(content);
             try
             {
                 SelectMilitaryMode(MilitaryModeSettings.Draw(listing, Mechanics.MilitaryMode));
@@ -114,7 +158,12 @@ namespace LihuatLib
                 else if (listing.ButtonText("Lihuat_CharactersTitle".Translate()))
                     CharacterManagerWindow.OpenFromSettings();
             }
-            finally { listing.End(); }
+            finally
+            {
+                settingsHeight = listing.CurHeight;
+                listing.End();
+                Widgets.EndScrollView();
+            }
         }
     }
 }

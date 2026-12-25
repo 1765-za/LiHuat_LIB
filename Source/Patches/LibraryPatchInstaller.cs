@@ -14,6 +14,7 @@ namespace LihuatLib.Patches
             if (LibraryCapabilities.Has(LibraryCapability.WorldArts))
                 InstallStep("WorldArtBoundary", WorldArts.WorldArtBoundary.Install, failures);
             if (LibraryPreparation.Required) Patch(failures, typeof(PreparationProgressPatch));
+            if (Mechanisms.NuclearModeBoundary.Active) Patch(failures, typeof(NuclearSaveProtectionPatch));
             if (LibraryCapabilities.Has(LibraryCapability.IlDispatch))
                 InstallStep("FixedPawnGenerationPatch", FixedPawnGenerationPatch.Install, failures);
             if (LibraryCapabilities.Has(LibraryCapability.Lifecycle))

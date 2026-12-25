@@ -114,7 +114,8 @@ namespace LihuatLib.Mechanisms
             && type.Assembly != typeof(System.Xml.XmlReader).Assembly && type.Assembly != typeof(System.Xml.Linq.XElement).Assembly
             && type.Assembly != typeof(UnityEngine.Mathf).Assembly && type.Assembly != typeof(Harmony).Assembly
             && !typeof(UnityEngine.Object).IsAssignableFrom(type) && !typeof(Delegate).IsAssignableFrom(type)
-            && !InfrastructureAssemblies.Contains(type.Assembly);
+            && !InfrastructureAssemblies.Contains(type.Assembly)
+            && !NuclearModeBoundary.IsNeutralized(type.Assembly);
 
         public static bool Numeric(Type type) => type == typeof(float) || type == typeof(double) || type == typeof(int)
             || type == typeof(long) || type == typeof(short) || type == typeof(byte) || type == typeof(uint) || type == typeof(ulong);

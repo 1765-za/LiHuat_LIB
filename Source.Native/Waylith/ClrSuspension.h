@@ -5,6 +5,7 @@ namespace lihuat {
 bool BeginCodeWrite();
 bool CodeWriteActive();
 void EndCodeWrite();
+bool EnsureProfilerRequestsInstalled();
 class CodeWriteScope {
     bool entered;
 public:

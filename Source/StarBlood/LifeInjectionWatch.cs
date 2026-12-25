@@ -24,9 +24,9 @@ namespace LihuatLib.StarBlood
             nextDeepCheck = -1;
         }
 
-        public int Inspect(StarBloodSubject record, bool force, System.Action<string> report, System.Action<Pawn, System.Type> detached)
+        public int Inspect(StarBloodSubject record, System.Reflection.Assembly ownerAssembly, bool force, System.Action<string> report, System.Action<Pawn, System.Type> detached)
         {
-            if (!StarBloodRules.Enabled(record) || OperationScope.MedicalFor(record.Pawn) || OperationScope.Terminates(record.Pawn)) return 0;
+            if (!StarBloodRules.Enabled(record) || OperationScope.MedicalForOwner(record.Pawn, ownerAssembly) || OperationScope.TerminatesFor(record.Pawn, ownerAssembly)) return 0;
             if (pawn != record.Pawn || baseline == null) Initialize(record.Pawn);
             int now = record.Now;
             if (!force && now < nextDeepCheck && baseline.RootsMatch()) return 0;

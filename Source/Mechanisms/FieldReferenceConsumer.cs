@@ -83,7 +83,7 @@ namespace LihuatLib.Mechanisms
                     return true;
                 if ((line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda)
                     && line.operand is FieldInfo addressed && GeneratedMethodCatalogue.Sensitive(addressed)
-                    && (GeneratedIntegrity.Owns(addressed)
+                    && (PublicApiFields.IsProtectedOwnedField(addressed)
                         || DynamicWriteCatalogue.AddressResult(method.ReturnType)
                         || IndirectFieldMutation.Writes(code, _ => false, address: candidate => ReferenceEquals(candidate, line))))
                     return true;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Xml;
@@ -10,9 +11,17 @@ namespace LihuatLib.Core
 {
     internal static class ConsumerModDeclaration
     {
+        private static readonly ConcurrentDictionary<string, bool> cache = new(StringComparer.OrdinalIgnoreCase);
+
         internal static bool UsesLibrary(ModContentPack mod)
         {
-            string path = Path.Combine(mod.RootDir, "About", "About.xml");
+            if (mod == null || string.IsNullOrEmpty(mod.RootDir)) return false;
+            return cache.GetOrAdd(mod.RootDir, static rootDir => ReadUsesLibrary(rootDir));
+        }
+
+        private static bool ReadUsesLibrary(string rootDir)
+        {
+            string path = Path.Combine(rootDir, "About", "About.xml");
             if (!File.Exists(path)) return false;
             try
             {
@@ -29,7 +38,7 @@ namespace LihuatLib.Core
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is XmlException)
             {
-                Log.Warning("[LihuatLib] Cannot read consumer declaration for " + mod.PackageId + ": " + error.Message);
+                Log.Warning("[LihuatLib] Cannot read consumer declaration for " + rootDir + ": " + error.Message);
                 return false;
             }
         }

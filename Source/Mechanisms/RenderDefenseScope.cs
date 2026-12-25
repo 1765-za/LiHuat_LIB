@@ -125,6 +125,8 @@ namespace LihuatLib.Mechanisms
         [ThreadStatic] private static Thing activeOuterThing;
         [ThreadStatic] private static bool activeOuterThingUntrusted;
         [ThreadStatic] private static object activeHost;
+        [ThreadStatic] private static Pawn projectionOwner;
+        [ThreadStatic] private static bool projectionOwnerResolved;
         [ThreadStatic] private static bool activeHostIsMap3D;
         [ThreadStatic] private static bool activeHostEscalated;
 
@@ -180,6 +182,17 @@ namespace LihuatLib.Mechanisms
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => activeHost;
+        }
+
+        internal static Pawn ProjectionOwner()
+        {
+            if (activeHost == null) return null;
+            if (!projectionOwnerResolved)
+            {
+                projectionOwnerResolved = true;
+                projectionOwner = ErasureOwnership.Resolve(activeHost);
+            }
+            return projectionOwner;
         }
 
         internal static Map ActiveRenderMap
@@ -374,6 +387,8 @@ namespace LihuatLib.Mechanisms
         {
             var token = new HostToken(true, activeHost, activeHostIsMap3D, activeHostEscalated, suppressDepth, entityDrawDepth);
             activeHost = host;
+            projectionOwner = null;
+            projectionOwnerResolved = false;
             activeHostIsMap3D = isMap3D;
             activeHostEscalated = alreadySuppressed;
             if (!preserveEntityDepth) entityDrawDepth = 0;
@@ -394,6 +409,8 @@ namespace LihuatLib.Mechanisms
         {
             if (!token.Entered) return;
             activeHost = token.PreviousHost;
+            projectionOwner = null;
+            projectionOwnerResolved = false;
             activeHostIsMap3D = token.PreviousIsMap3D;
             activeHostEscalated = token.PreviousEscalated;
             suppressDepth = token.PreviousSuppressDepth;

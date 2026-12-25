@@ -20,7 +20,9 @@ namespace LihuatLib.Mechanisms
         {
             internal readonly bool Trusted;
             internal readonly bool Owned;
-            internal AssemblyTrust(bool trusted, bool owned) { Trusted = trusted; Owned = owned; }
+            internal readonly bool NuclearBlocked;
+            internal AssemblyTrust(bool trusted, bool owned, bool nuclearBlocked)
+            { Trusted = trusted; Owned = owned; NuclearBlocked = nuclearBlocked; }
         }
 
         private static readonly FieldInfo methodBuilderField = DynamicWriteCatalogue.RuntimeGeneratorType == null
@@ -49,6 +51,12 @@ namespace LihuatLib.Mechanisms
                 new[] { typeof(OpCode), typeof(ConstructorInfo) }, null);
             if (emitCtor != null)
                 NativeIlGuards.Guard(emitCtor, AccessTools.Method(typeof(DynamicTypeBoundary), nameof(EmitConstructor)), 0, 1, 2);
+
+            MethodInfo emitType = runtimeGen.GetMethod(nameof(ILGenerator.Emit),
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, null,
+                new[] { typeof(OpCode), typeof(Type) }, null);
+            if (emitType != null)
+                NativeIlGuards.Guard(emitType, AccessTools.Method(typeof(DynamicTypeBoundary), nameof(EmitType)), 0, 1, 2);
 
             MethodInfo emitCallSig = runtimeGen.GetMethod(nameof(ILGenerator.EmitCall),
                 BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, null,
@@ -97,6 +105,8 @@ namespace LihuatLib.Mechanisms
             Assembly asm = mod.Assembly;
             if (asm == null) return true;
             AssemblyTrust trust = trustCache.GetValue(asm, CreateTrust);
+            if (trust.NuclearBlocked)
+                throw new UnauthorizedAccessException("Dynamic IL-stream emission from non-whitelisted assembly is blocked under Nuclear mode.");
             return trust.Trusted;
         }
 
@@ -105,7 +115,8 @@ namespace LihuatLib.Mechanisms
             Assembly creator = DynamicWriteCatalogue.ResolveCreator();
             bool owned = creator != null && InfrastructureAssemblies.Contains(creator);
             bool trusted = owned || creator == typeof(Pawn).Assembly;
-            return new AssemblyTrust(trusted, owned);
+            bool nuclearBlocked = !trusted && NuclearModeBoundary.Active && creator != null && !NuclearModeBoundary.IsWhitelistedAssembly(creator);
+            return new AssemblyTrust(trusted, owned, nuclearBlocked);
         }
 
         internal static bool IsUnbakedBuilder(MemberInfo member)
@@ -151,7 +162,7 @@ namespace LihuatLib.Mechanisms
             }
 
             // Address emission (ldflda / ldsflda)
-            if (GeneratedIntegrity.Owns(field))
+            if (PublicApiFields.IsAlwaysProtectedOwnedField(field))
             {
                 EmitPreDeny(generator, (field.DeclaringType?.FullName ?? "<global>") + "." + field.Name);
                 return true;
@@ -219,6 +230,12 @@ namespace LihuatLib.Mechanisms
                 return false;
             }
 
+            if (pointerLoad && (ScannerSuppressionPolicy.IsProtectedInternalTarget(method) || PatchIntegrity.IsProtectedHub(method)))
+            {
+                EmitPreDeny(generator, "ldftn:" + (method.DeclaringType?.FullName ?? "<global>") + "." + method.Name);
+                return true;
+            }
+
             if (RuntimeAuthorityCalls.Changes(method)
                 || UnsafeFieldMetadata.SensitiveCall(method)
                 || (UnsafeFieldMetadata.Resolve(method) is FieldInfo unsafeField && GeneratedMethodCatalogue.Sensitive(unsafeField)))
@@ -247,6 +264,17 @@ namespace LihuatLib.Mechanisms
                 }
             }
 
+            return true;
+        }
+
+        private static bool EmitType(ILGenerator generator, OpCode opcode, Type type)
+        {
+            if (type == null || IsUnbakedBuilder(type) || ShouldSkip(generator, out _)) return true;
+            if ((opcode == OpCodes.Mkrefany || opcode == OpCodes.Refanyval) && ObjectAddressCalls.MayContainReferences(type))
+            {
+                EmitPreDeny(generator, opcode.Name + ":" + type.FullName);
+                return true;
+            }
             return true;
         }
 

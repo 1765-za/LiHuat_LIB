@@ -20,17 +20,23 @@ namespace LihuatLib.StarBlood
         public static long RestoredDeathState { get; internal set; }
 
         internal static LifeAnchor Find(Pawn pawn) => StarBloodRegistry.For(pawn)?.Anchor;
-        internal static bool Authorized(Pawn pawn) => Repairing
-            || OperationScope.Transferring || OperationScope.Rebirthing || OperationScope.Terminates(pawn);
+        internal static bool Authorized(Pawn pawn) => Authorized(pawn, Find(pawn));
+        private static bool Authorized(Pawn pawn, LifeAnchor anchor)
+        {
+            if (Repairing) return true;
+            Assembly owner = anchor?.OwnerAssembly;
+            return OperationScope.TransferringFor(owner) || OperationScope.RebirthingFor(owner)
+                || OperationScope.TerminatesFor(pawn, owner);
+        }
         public static bool Protects(Pawn pawn)
         {
             LifeAnchor anchor = Find(pawn);
-            return anchor?.Subject.ContinuityEnabled == true && !Authorized(pawn) && !WoundEvidence.Lethal(pawn);
+            return anchor?.Subject.ContinuityEnabled == true && !Authorized(pawn, anchor) && !WoundEvidence.Lethal(pawn);
         }
         internal static bool TracksMovement(Pawn pawn)
         {
             LifeAnchor anchor = Find(pawn);
-            return anchor?.Subject.ContinuityEnabled == true && !Authorized(pawn)
+            return anchor?.Subject.ContinuityEnabled == true && !Authorized(pawn, anchor)
                 && (!PawnLife.Dead(pawn) || !WoundEvidence.Lethal(pawn));
         }
         public static bool BlocksRemoval(Thing thing, bool movementAllowed = false)
@@ -46,7 +52,7 @@ namespace LihuatLib.StarBlood
         {
             if (Repairing || field == null || target == null || !StarBloodRegistry.CouldBeSubject(target)) return false;
             LifeAnchor anchor = LihuatGame.Current?.Subjects.Find(target)?.Anchor;
-            if (anchor == null || !anchor.Subject.ContinuityEnabled || Authorized(anchor.Pawn)) return false;
+            if (anchor == null || !anchor.Subject.ContinuityEnabled || Authorized(anchor.Pawn, anchor)) return false;
             if (MapTransfer.HandoffAllowsWrite(anchor.Pawn, field, target, value)) return false;
             if (!anchor.Rejects(field, target, value)) return false;
             anchor.Dirty = true;
@@ -81,15 +87,17 @@ namespace LihuatLib.StarBlood
             LifeAnchor anchor = Find(pawn);
             if (anchor != null && !anchor.StructureIntact) anchor.Update();
         }
-        internal static void AcceptTransfers()
+        internal static void AcceptTransfers(Assembly scopeOwner)
         {
-            if (!Repairing) LihuatGame.Current?.Subjects.AcceptTransfers();
+            if (!Repairing) LihuatGame.Current?.Subjects.AcceptTransfers(scopeOwner);
         }
         internal static void PrepareArrival(Pawn pawn)
         {
-            if (pawn.Spawned || !OperationScope.Transferring && !OperationScope.Rebirthing && !MapTransfer.InHandoff(pawn))
+            LifeAnchor anchor = Find(pawn);
+            Assembly owner = anchor?.OwnerAssembly;
+            if (pawn.Spawned || !OperationScope.TransferringFor(owner) && !OperationScope.RebirthingFor(owner) && !MapTransfer.InHandoff(pawn))
                 throw new InvalidOperationException("Arrival requires a detached pawn in a lifecycle transfer.");
-            Find(pawn)?.PrepareArrival();
+            anchor?.PrepareArrival();
         }
         internal static void AcceptHandoff(Pawn pawn) => Find(pawn)?.AcceptLocation();
         public readonly struct MoveScope : IDisposable
@@ -116,7 +124,7 @@ namespace LihuatLib.StarBlood
                 if (!MapTransfer.HandoffAllowsCell(pawn, cell)) return false;
                 scope = new MoveScope(pawn); return true;
             }
-            if (anchor == null || !anchor.Subject.ContinuityEnabled || Authorized(pawn))
+            if (anchor == null || !anchor.Subject.ContinuityEnabled || Authorized(pawn, anchor))
             {
                 if (Domains.DomainCoordinator.AnyActiveConfinement && LihuatGame.Current?.Domains.Contains(pawn) == true) scope = new MoveScope(pawn);
                 return true;

@@ -15,6 +15,8 @@ namespace LihuatLib.Mechanisms
             MethodInfo save = typeof(RetainedGameComponents).GetMethod(nameof(RetainedGameComponents.Maintain));
             foreach (string name in new[] { "FillComponents", "ExposeSmallComponents" })
                 NativeIlGuards.Guard(typeof(Game).GetMethod(name, Methods), save, 0);
+            MethodInfo rootPlayUpdate = typeof(Root_Play).GetMethod(nameof(Root_Play.Update), Methods | BindingFlags.DeclaredOnly);
+            if (rootPlayUpdate != null) NativeIlGuards.RetainEntries(new[] { rootPlayUpdate });
         }
         private static void BeforeDispatch() => RetainedGameComponents.Maintain(Current.Game);
     }

@@ -104,6 +104,7 @@ namespace LihuatLib.Mechanisms
         internal static bool IsExternalAssembly(Assembly assembly) => assembly != null
             && !assembly.IsDynamic
             && !InfrastructureAssemblies.Contains(assembly)
+            && !NuclearModeBoundary.IsNeutralized(assembly)
             && assembly != typeof(Pawn).Assembly
             && !OriginalGameMetadata.IsReplica(assembly.ManifestModule)
             && !LifePlatformAssemblies.Contains(assembly)
@@ -209,7 +210,9 @@ namespace LihuatLib.Mechanisms
 
         private static void ScanRetirementSynchronously(Assembly assembly)
         {
-            if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly) || assembly == typeof(Pawn).Assembly) return;
+            if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly)
+                || NuclearModeBoundary.IsNeutralized(assembly)
+                || assembly == typeof(Pawn).Assembly) return;
             if (!candidates.TryGetValue(assembly, out var methods)) candidates.Add(assembly, methods = new());
             bool complete = true;
             Action unavailable = () => complete = false;
@@ -514,7 +517,9 @@ namespace LihuatLib.Mechanisms
             IEnumerable<Assembly> assemblies = retry ? incompleteCandidates.ToArray() : AppDomain.CurrentDomain.GetAssemblies();
             foreach (Assembly assembly in assemblies)
             {
-                if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly) || assembly == typeof(Pawn).Assembly) continue;
+                if (assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly)
+                    || NuclearModeBoundary.IsNeutralized(assembly)
+                    || assembly == typeof(Pawn).Assembly) continue;
                 if (!candidates.TryGetValue(assembly, out var methods)) candidates.Add(assembly, methods = new());
                 else if (!retry) continue;
                 bool complete = true;

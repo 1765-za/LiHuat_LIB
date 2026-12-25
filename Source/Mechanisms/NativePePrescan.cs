@@ -232,9 +232,17 @@ namespace LihuatLib.Mechanisms
                 try
                 {
                     if (NativeModule.Handle == IntPtr.Zero) NativeModule.Preload();
-                    if (NativeModule.Handle == IntPtr.Zero || NativeModule.Authority == 0)
+                    if (NativeModule.Handle == IntPtr.Zero)
                     {
                         bindFailed = true;
+                        return false;
+                    }
+                    if (NativeModule.Authority == 0)
+                    {
+                        // Pre-seal Claim may have been squatted; authority will be recovered when
+                        // EnsureAuthority()/VerifyAndSealAuthority() runs. Only latch bindFailed permanently
+                        // if authority is already sealed and still zero.
+                        if (NativeModule.AuthoritySealed) bindFailed = true;
                         return false;
                     }
                     startCall = NativeModule.Bind<StartCall>("LihuatNative_PePrescan_Start");

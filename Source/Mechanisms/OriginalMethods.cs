@@ -5,6 +5,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
 using Verse;
 
@@ -23,8 +25,10 @@ namespace LihuatLib.Mechanisms
 
         private static readonly Dictionary<Tuple<MethodInfo, byte>, DynamicMethod> methods = new Dictionary<Tuple<MethodInfo, byte>, DynamicMethod>();
         private static readonly Dictionary<DynamicMethod, MethodInfo> publications = new();
+        private static readonly Dictionary<MethodInfo, MethodInfo> consumerPublications = new();
         private static readonly Dictionary<Tuple<MethodInfo, byte>, DynamicMethod> virtualWrappers = new Dictionary<Tuple<MethodInfo, byte>, DynamicMethod>();
         private static readonly List<VirtualRoute> virtualRoutes = new List<VirtualRoute>();
+        private static AccessTools.FieldRef<Pawn_HealthTracker, Pawn> healthOwner;
         private static readonly HashSet<string> terminalNames = new HashSet<string>
         {
             "Kill", "SetDead", "Destroy", "DeSpawn", "Discard", "DeSpawnOrDeselect", "MakeCorpse",
@@ -58,23 +62,104 @@ namespace LihuatLib.Mechanisms
             "Contains", "RemovePawn", "RemoveFromWorldPawns", "RemoveComponentsOnDespawned", "NotifyRemoved", "NotifyAdded", "DeregisterThing", "DeregisterInCell"
         };
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static T Create<T>(MethodInfo method, bool deathGraph = false) where T : Delegate =>
-            Publish<T>(method, Clone(method, deathGraph ? (byte)1 : (byte)0));
-        public static T CreateBehavior<T>(MethodInfo method) where T : Delegate => Publish<T>(method, Clone(method, 2));
-        public static T CreateSpawn<T>(MethodInfo method) where T : Delegate => Publish<T>(method, Clone(method, 3));
+            Publish<T>(method, Clone(method, deathGraph ? (byte)1 : (byte)0), Core.InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static T CreateBehavior<T>(MethodInfo method) where T : Delegate =>
+            Publish<T>(method, Clone(method, 2), Core.InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static T CreateSpawn<T>(MethodInfo method) where T : Delegate =>
+            Publish<T>(method, Clone(method, 3), Core.InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static T CreateTransfer<T>(MethodInfo method) where T : Delegate =>
-            Publish<T>(method, method.IsVirtual ? VirtualWrapper(method, 4) : Clone(method, 4));
-        public static T CreateInjury<T>(MethodInfo method) where T : Delegate => Publish<T>(method, Clone(method, 5));
+            Publish<T>(method, method.IsVirtual ? VirtualWrapper(method, 4) : Clone(method, 4), Core.InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static T CreateInjury<T>(MethodInfo method) where T : Delegate =>
+            Publish<T>(method, Clone(method, 5), Core.InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()));
 
-        private static T Publish<T>(MethodInfo original, DynamicMethod body) where T : Delegate
+        private static T Publish<T>(MethodInfo original, DynamicMethod body, bool isInfrastructure) where T : Delegate
         {
             original = MethodIdentity.Declaration(original);
             lock (methods)
             {
                 if (!publications.TryGetValue(body, out MethodInfo published))
                     publications.Add(body, published = ReverseLifecycle.Wrap(body, original));
+                if (!isInfrastructure && ProtectedDamageEntry(original))
+                {
+                    if (!consumerPublications.TryGetValue(published, out MethodInfo guarded))
+                        consumerPublications.Add(published, guarded = GuardForConsumer(published, original));
+                    published = guarded;
+                }
                 return (T)published.CreateDelegate(typeof(T));
             }
+        }
+
+        private static bool ProtectedDamageEntry(MethodInfo method) =>
+            method.DeclaringType == typeof(Pawn_HealthTracker) && method.Name == nameof(Pawn_HealthTracker.AddHediff)
+            || method.DeclaringType == typeof(HediffSet) && method.Name == nameof(HediffSet.AddDirect)
+            || method.DeclaringType == typeof(Thing) && method.Name == nameof(Thing.TakeDamage)
+            || method.DeclaringType == typeof(DamageWorker_AddInjury) && method.Name == "FinalizeAndAddInjury";
+
+        private static AccessTools.FieldRef<Pawn_HealthTracker, Pawn> HealthOwner()
+        {
+            AccessTools.FieldRef<Pawn_HealthTracker, Pawn> current = Volatile.Read(ref healthOwner);
+            if (current != null) return current;
+            AccessTools.FieldRef<Pawn_HealthTracker, Pawn> created = AccessTools.FieldRefAccess<Pawn_HealthTracker, Pawn>("pawn");
+            return Interlocked.CompareExchange(ref healthOwner, created, null) ?? created;
+        }
+
+        private static bool ShouldRouteGuardedHealth(Pawn_HealthTracker health)
+        {
+            Pawn pawn = health != null ? HealthOwner()(health) : null;
+            return pawn != null && StarBlood.StarBloodRegistry.For(pawn) != null;
+        }
+
+        private static bool ShouldRouteGuardedSet(HediffSet set) =>
+            set?.pawn != null && StarBlood.StarBloodRegistry.For(set.pawn) != null;
+
+        private static bool ShouldRouteGuardedThing(Thing thing) =>
+            thing is Pawn pawn && StarBlood.StarBloodRegistry.For(pawn) != null;
+
+        private static bool ShouldRouteGuardedPawn(Pawn pawn) =>
+            pawn != null && StarBlood.StarBloodRegistry.For(pawn) != null;
+
+        private static DynamicMethod GuardForConsumer(MethodInfo published, MethodInfo original)
+        {
+            Type[] parameters = Parameters(original);
+            DynamicMethod wrapper = new DynamicMethod("LihuatConsumerGuard_" + original.DeclaringType.Name + "_" + original.Name,
+                original.ReturnType, parameters, original.Module, true);
+            ILGenerator il = wrapper.GetILGenerator();
+            Label rawPath = il.DefineLabel();
+            if (original.DeclaringType == typeof(Pawn_HealthTracker))
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, AccessTools.Method(typeof(OriginalMethods), nameof(ShouldRouteGuardedHealth)));
+            }
+            else if (original.DeclaringType == typeof(HediffSet))
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, AccessTools.Method(typeof(OriginalMethods), nameof(ShouldRouteGuardedSet)));
+            }
+            else if (original.DeclaringType == typeof(Thing))
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, AccessTools.Method(typeof(OriginalMethods), nameof(ShouldRouteGuardedThing)));
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Call, AccessTools.Method(typeof(OriginalMethods), nameof(ShouldRouteGuardedPawn)));
+            }
+            il.Emit(OpCodes.Brfalse, rawPath);
+            for (int i = 0; i < parameters.Length; i++) il.Emit(OpCodes.Ldarg, (short)i);
+            il.Emit(original.IsVirtual && !original.DeclaringType.IsValueType ? OpCodes.Callvirt : OpCodes.Call, original);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(rawPath);
+            for (int i = 0; i < parameters.Length; i++) il.Emit(OpCodes.Ldarg, (short)i);
+            il.Emit(OpCodes.Call, published);
+            il.Emit(OpCodes.Ret);
+            return wrapper;
         }
 
         private static bool InjuryEntry(MethodInfo method) =>

@@ -144,7 +144,7 @@ namespace LihuatLib.Mechanisms
                             && line.operand is MethodBase authority && RuntimeAuthorityCalls.Changes(authority)) entry.ChangesAuthority = true;
                         if ((line.opcode == OpCodes.Stfld || line.opcode == OpCodes.Stsfld
                             || (line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda)
-                                && (method.ReturnType.IsByRef || line.operand is FieldInfo owned && GeneratedIntegrity.Owns(owned)))
+                                && (method.ReturnType.IsByRef || line.operand is FieldInfo owned && PublicApiFields.IsProtectedOwnedField(owned)))
                             && line.operand is FieldInfo field && GeneratedMethodCatalogue.Sensitive(field)) entry.Fields.Add(field);
                         if ((line.opcode == OpCodes.Call || line.opcode == OpCodes.Callvirt) && line.operand is MethodInfo call)
                         {

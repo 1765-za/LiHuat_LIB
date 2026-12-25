@@ -17,6 +17,7 @@ namespace LihuatLib.Mechanisms
         private static ReleaseBody release;
         private static ReadStatus read;
         private static readonly ConcurrentDictionary<MethodInfo, MethodBody> sources = new();
+        private static readonly ConcurrentDictionary<MethodInfo, MethodBase> detachedProviders = new();
 
         private static void Initialize()
         {
@@ -62,7 +63,11 @@ namespace LihuatLib.Mechanisms
             MethodBase providerOwner = null;
             try
             {
-                if (first) providerOwner = Integrations.HarmonyPatchOwnership.DetachProvider(method);
+                if (first)
+                {
+                    providerOwner = Integrations.HarmonyPatchOwnership.DetachProvider(method);
+                    if (providerOwner != null) detachedProviders[method] = providerOwner;
+                }
                 RuntimeBodyBoundary.Track(method);
                 Register(method, next, old);
                 registered = true; attempted = true;
@@ -109,12 +114,41 @@ namespace LihuatLib.Mechanisms
             if (result != 1) throw new InvalidOperationException("Generic native publication was rejected: " + result);
         }
 
+        internal static void Revert(MethodInfo method, byte[] currentBody)
+        {
+            Core.LibraryCapabilities.RequirePublicationThread();
+            Initialize();
+            method = GenericMethodIdentity.Definition(method);
+            if (!sources.TryGetValue(method, out MethodBody source)) return;
+            detachedProviders.TryGetValue(method, out MethodBase providerOwner);
+            byte[] old = source.GetILAsByteArray();
+            byte[] current = currentBody != null ? Code(currentBody) : null;
+            bool revertedBody = false;
+            try
+            {
+                Register(method, old, current);
+                RuntimeMethodBodies.Revert(method);
+                revertedBody = true;
+                Release(method);
+            }
+            catch
+            {
+                if (!revertedBody && current != null)
+                {
+                    try { Register(method, current, null); } catch { }
+                }
+                throw;
+            }
+            Integrations.HarmonyPatchOwnership.Restore(method, providerOwner);
+        }
+
         internal static void Release(MethodInfo method)
         {
             method = GenericMethodIdentity.Definition(method);
             if (release(NativeModule.Authority, method.MethodHandle.Value) != 1)
                 throw new InvalidOperationException("Generic native publication could not be released.");
             sources.TryRemove(method, out _);
+            detachedProviders.TryRemove(method, out _);
             RuntimeBodyBoundary.Release(method);
         }
     }

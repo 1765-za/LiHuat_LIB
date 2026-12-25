@@ -85,6 +85,10 @@ namespace LihuatLib
                 Log.Warning("[LihuatLib.Startup] Optional compatibility scope encountered error (non-fatal): " + error.Message);
             }
             VerifyPostBootstrapInvariants(coreFailures, optionalFailures);
+            Mechanisms.NuclearModeBoundary.SweepLoadedAssemblies();
+            Mechanisms.NativeLoadGate.DrainBlockedLoads();
+            Mechanisms.NativeProcessGate.DrainBlockedLaunches();
+            Mechanisms.NativeCounterDefense.AuditAndRepair(force: true);
             ScopeCompleted = scopeCompleted;
             IsolatedFailureCount = coreFailures.Count;
             OptionalFailureCount = optionalFailures.Count;
@@ -131,6 +135,11 @@ namespace LihuatLib
                 + " defMethods=" + Loading.DefinitionMutationBoundary.ProtectedMethods
                 + " defWorkers=" + Loading.DefinitionMutationBoundary.LastWorkers
                 + " scannerSuppress=[" + Mechanisms.ScannerSuppressionRegistry.FormatSummary() + "]"
+                + " nativeDefense=[" + Mechanisms.NativeCounterDefense.FormatSummary() + "]"
+                + " nativeLoadGate=[mode=" + Mechanisms.NativeLoadGate.ActiveMode + " blocked=" + Mechanisms.NativeLoadGate.BlockedCount + "]"
+                + " processGate=[mode=" + Mechanisms.NativeProcessGate.ActiveMode + " nativeBlocked=" + Mechanisms.NativeProcessGate.BlockedCount + " managedBlocked=" + Loading.ProcessLaunchBoundary.BlockedStarts + "]"
+                + " xmlGuard=[" + Loading.DefinitionXmlProtection.FormatSummary() + "]"
+                + " nuclear=" + Mechanisms.NuclearModeBoundary.FormatSummary()
                 + " stw=" + Mechanisms.NativeEntryBackend.FormatCallStats()
                 + " " + Mechanisms.NativeRuntime.FormatReplaceBatchStats()
                 + (Mechanisms.NativeIlGuards.ManagedCount > 0 ? " reason=" + Mechanisms.NativeIlGuards.LastFailure : "");
@@ -147,6 +156,7 @@ namespace LihuatLib
                     ? "Lihuat_LoadingMechanismCache" : "Lihuat_PreparingMechanisms", showExtraUIInfo: false));
             else
             {
+                LongEventHandler.ExecuteWhenFinished(() => Mechanisms.NativeCounterDefense.AuditAndRepair(force: true));
                 Mechanisms.NativePePrescan.Release();
                 Mechanisms.StartupMetadataIndex.Clear();
             }

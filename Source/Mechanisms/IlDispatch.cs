@@ -28,13 +28,17 @@ namespace LihuatLib.Mechanisms
         public static IlRegistration Register(MethodInfo method, string owner, string key, int order, Func<MethodInfo, DynamicMethod> build, bool bypassDeveloper = false)
         {
             LibraryCapabilities.Require(LibraryCapability.IlDispatch);
-            if (!InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()))
+            Assembly caller = Assembly.GetCallingAssembly();
+            bool isInfrastructure = InfrastructureAssemblies.IsCaller(caller);
+            if (!isInfrastructure && !ConsumerAssemblies.ContainsUnobserved(caller))
                 throw new InvalidOperationException("Register the consuming assembly before declaring IL handlers.");
             if (method == null) throw new ArgumentNullException(nameof(method));
+            if (!isInfrastructure && CodePublicationAuthority.IsProtectedTarget(method))
+                throw new UnauthorizedAccessException("Library consumers cannot attach IL handlers to protected infrastructure methods: " + method);
             if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(key) || owner.Contains(":") || key.Contains(":"))
                 throw new ArgumentException("An IL handler needs separate non-empty owner and key values without colons.");
             string identity = owner + ":" + key;
-            NativeIlGuards.RegisterLayer(method, identity, order, build);
+            NativeIlGuards.RegisterLayer(method, identity, order, build, consumerLayer: !isInfrastructure);
             return new IlRegistration(method, identity, order);
         }
     }

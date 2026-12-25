@@ -10,6 +10,7 @@ namespace LihuatLib.Core
         public string Id;
         public int Order;
         public Func<StatDef, Pawn, float?> Maximum;
+        internal bool Sealed;
     }
     public sealed class StatLimitChannel
     {
@@ -18,6 +19,7 @@ namespace LihuatLib.Core
         {
             LibraryCapabilities.RequirePublicationThread();
             if (handler == null || string.IsNullOrWhiteSpace(handler.Id) || handler.Maximum == null) throw new ArgumentException("Stat limit registration requires an identity and query.");
+            handler.Sealed = true;
             handlers.Register(handler);
         }
         public void Unregister(string id) { LibraryCapabilities.RequirePublicationThread(); handlers.Remove(id); }

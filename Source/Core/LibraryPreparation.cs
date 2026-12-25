@@ -105,6 +105,7 @@ namespace LihuatLib.Core
                     reportedFailure = true;
                     yield break;
                 }
+                NativeCounterDefense.AuditAndRepair(force: true);
                 Progress.Finish();
                 totalWatch.Stop();
                 TotalElapsedMilliseconds = totalWatch.Elapsed.TotalMilliseconds;
@@ -122,6 +123,7 @@ namespace LihuatLib.Core
                     + " hediffRejected=" + HediffMutationGuard.Rejected
                     + " prepInstallFailures=0"
                     + " nativeEntries=" + NativeIlGuards.NativeCount
+                    + " nativeDefense=[" + NativeCounterDefense.FormatSummary() + "]"
                     + " stw=" + NativeEntryBackend.FormatCallStats()
                     + " " + NativeRuntime.FormatReplaceBatchStats());
             }

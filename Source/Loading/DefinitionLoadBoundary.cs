@@ -34,6 +34,7 @@ namespace LihuatLib.Loading
         private static DefinitionRegistry registry;
         private static Action<XmlDocument, Dictionary<XmlNode, LoadableXmlAsset>, bool> parse;
         private static Action constructors;
+        private static bool mutationBoundaryInstalled;
         [ThreadStatic] private static bool parsing;
         internal static DefinitionRegistry Registry => registry;
 
@@ -50,11 +51,15 @@ namespace LihuatLib.Loading
             constructors = IndependentIl.Clone(startup, (method, _) => method.DeclaringType == typeof(GenTypes)
                 && method.Name == nameof(GenTypes.AllTypesWithAttribute) ? AccessTools.Method(typeof(DefinitionLoadBoundary), nameof(StartupTypes)) : method).CreateDelegate<Action>();
             var controls = new Dictionary<MethodInfo, DynamicMethod>();
-            foreach (string name in new[] { nameof(LoadedModManager.LoadModXML), nameof(LoadedModManager.CombineIntoUnifiedXML), nameof(LoadedModManager.ApplyPatches) })
+            foreach (string name in new[] { nameof(LoadedModManager.LoadModXML), nameof(LoadedModManager.CombineIntoUnifiedXML) })
             {
                 MethodInfo method = AccessTools.Method(typeof(LoadedModManager), name);
                 controls.Add(method, IndependentIl.Clone(method));
             }
+            MethodInfo applyPatches = AccessTools.Method(typeof(LoadedModManager), nameof(LoadedModManager.ApplyPatches));
+            controls.Add(applyPatches, Forward(applyPatches, nameof(ApplyPatches)));
+            MethodInfo clearPatches = AccessTools.Method(typeof(LoadedModManager), nameof(LoadedModManager.ClearCachedPatches));
+            controls.Add(clearPatches, Forward(clearPatches, nameof(ClearPatches)));
             foreach (MethodInfo method in new[] {
                 AccessTools.Method(typeof(ModContentPack), nameof(ModContentPack.LoadDefs)),
                 AccessTools.Method(typeof(DirectXmlLoader), nameof(DirectXmlLoader.XmlAssetsInModFolder)) })
@@ -82,7 +87,17 @@ namespace LihuatLib.Loading
             MethodInfo readXml = AccessTools.Method(typeof(LoadedModManager), nameof(LoadedModManager.LoadModXML));
             NativeIlGuards.RegisterLayer(readXml, typeof(LoadingInitializationCallbacks).FullName, NativeIlGuards.ScopeOrder,
                 body => BeforeRead(readXml, body));
-            DefinitionMutationBoundary.Install(session.KnownTypes);
+            mutationBoundaryInstalled = false;
+        }
+        internal static void InstallMutationBoundary()
+        {
+            if (mutationBoundaryInstalled || registration == null) return;
+            mutationBoundaryInstalled = true;
+            using (var scope = NativeIlGuards.InstallScope())
+            {
+                DefinitionMutationBoundary.Install(registration.KnownTypes);
+                scope.Commit();
+            }
         }
         private static DynamicMethod BeforeRead(MethodInfo original, MethodInfo body)
         {
@@ -95,6 +110,7 @@ namespace LihuatLib.Loading
         }
         private static void PrepareRead(bool hotReload)
         {
+            InstallMutationBoundary();
             LoadingInitializationCallbacks.BeforeXml(hotReload);
             RefreshTypes(registration.RefreshTypes());
             registration.Restore();
@@ -109,12 +125,21 @@ namespace LihuatLib.Loading
             il.Emit(OpCodes.Ret);
             return result;
         }
+        private static void ApplyPatches(XmlDocument document, Dictionary<XmlNode, LoadableXmlAsset> assets)
+            => DefinitionXmlProtection.ApplyPatches(document, assets);
+        private static void ClearPatches()
+            => DefinitionXmlProtection.ClearCachedPatches();
         private static void Parse(XmlDocument document, Dictionary<XmlNode, LoadableXmlAsset> assets, bool hotReload)
         {
             bool previous = parsing;
             parsing = true;
             registry.BeginParse();
-            try { registration.Restore(); parse(document, assets, hotReload); }
+            try
+            {
+                registration.Restore();
+                DefinitionXmlProtection.EnforcePreParseIntegrity(document, assets);
+                parse(document, assets, hotReload);
+            }
             finally { registry.EndParse(); parsing = previous; registry.CapturePacks(registration.Packs); }
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -162,12 +187,14 @@ namespace LihuatLib.Loading
             if (type == typeof(LibraryBootstrap)) return 2;
             if (assembly == typeof(LibraryBootstrap).Assembly) return 3;
             if (Core.InfrastructureAssemblies.ContainsUnobserved(assembly)) return 4;
-            return 5;
+            if (Core.ConsumerAssemblies.ContainsUnobserved(assembly)) return 5;
+            return 6;
         }
         internal static void RefreshTypes(Type[] added)
         {
             if (registry == null || added.Length == 0) return;
             LoadingQueryBoundary.AddTypes(added);
+            if (!mutationBoundaryInstalled) return;
             using (var scope = NativeIlGuards.InstallScope())
             {
                 DefinitionMutationBoundary.Install(added);
@@ -180,8 +207,13 @@ namespace LihuatLib.Loading
             Core.LibraryCapabilities.TransitionToMainStartupThread();
             RefreshTypes(registration.RefreshTypes());
             registry.CapturePacks(registration.Packs);
+            NuclearModeBoundary.SweepLoadedAssemblies();
             try { constructors(); }
-            finally { registration.DetachWatcher(); }
+            finally
+            {
+                registration.DetachWatcher();
+                DefinitionCollectionBoundary.UninstallCollectionHooks();
+            }
         }
     }
 }

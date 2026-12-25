@@ -29,6 +29,8 @@ namespace LihuatLib.Mechanisms
         FieldWriteTamper,
         UnauthorizedInternalInvoke,
         DynamicEmissionTamper,
+        NativeEntryHijack,
+        NativeObjectEscape,
     }
 
     internal readonly struct SuppressionRecordSnapshot
@@ -131,6 +133,8 @@ namespace LihuatLib.Mechanisms
             typeof(DynamicTypeBoundary),
             typeof(DynamicTypeGuard),
             typeof(MarshalAccessBoundary),
+            typeof(PointerAccessProtection),
+            typeof(NativeCounterDefense),
             typeof(LateAssemblyLoadBoundary),
             typeof(PreArmingDelegateAudit),
             typeof(DynamicWritePolicy),
@@ -614,6 +618,8 @@ namespace LihuatLib.Mechanisms
             TamperKind.InfrastructureDetour => SuppressionThreshold,
             TamperKind.RuntimeBodyTamper => SuppressionThreshold,
             TamperKind.ExecutableWriteTamper => SuppressionThreshold,
+            TamperKind.NativeEntryHijack => SuppressionThreshold,
+            TamperKind.NativeObjectEscape => SuppressionThreshold,
             // Ordinary Harmony patch conflicts are already rejected at the specific patch site;
             // do not escalate normal gameplay patch collisions to assembly-wide scanner suppression.
             TamperKind.PatchRejected => 0,

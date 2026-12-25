@@ -55,6 +55,7 @@ namespace LihuatLib
         {
             Integrations.MonoModAssemblyIntegration.Pump();
             Mechanisms.NativeRuntime.FlushCompiled();
+            Mechanisms.NativeCounterDefense.Pump();
             Mechanisms.LifeRetirementGuard.DrainLoadedAssemblies();
             if (LibraryCapabilities.NeedsAnalysis) Mechanisms.LifeAnalysisCoordinator.Shared?.Pump();
             if (LibraryCapabilities.Has(LibraryCapability.HediffProtection)) Mechanisms.HediffMutationGuard.Update();
@@ -77,7 +78,11 @@ namespace LihuatLib
             Effects.SyncHint();
             Presence.Initialize();
             Admission.CompleteLoad();
+            if (Loading.DefinitionCollectionBoundary.PendingCollectionHookCount > 0)
+                Loading.DefinitionCollectionBoundary.UninstallCollectionHooks();
+            Mechanisms.NuclearModeBoundary.NotifyGameLoaded();
             Mechanisms.NativeRuntime.FlushCompiled();
+            Mechanisms.NativeCounterDefense.AuditAndRepair(force: true);
             Mechanisms.LifeRetirementGuard.DrainLoadedAssemblies();
             if (LibraryCapabilities.Has(LibraryCapability.Domains)) InitializeDomains();
             else Domains.SyncHints();

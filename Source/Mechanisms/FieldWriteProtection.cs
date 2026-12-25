@@ -67,6 +67,8 @@ namespace LihuatLib.Mechanisms
         }
         internal static FieldAddressDecision EvaluateAddress(FieldInfo field, object target)
         {
+            if (PublicApiFields.IsSealableHandlerField(field) && !PublicApiFields.IsAllowedWriteTarget(field, target))
+                return FieldAddressDecision.Deny;
             if (target != null && MarshalAccessBoundary.IsProtectedListField(field) && MarshalAccessBoundary.IsProtectedList(target))
                 return FieldAddressDecision.Deny;
             if (target is Verse.Hediff hediff && PinnedHediffs.Contains(hediff))
@@ -108,6 +110,7 @@ namespace LihuatLib.Mechanisms
             if (field == null) return true;
             if (GeneratedIntegrity.Owns(field))
             {
+                if (PublicApiFields.IsAllowedWriteTarget(field, target)) return true;
                 // Stage 2-3 still allows RimWorld host (DefOfHelper / DirectXmlToObject) to bind DefOf and XML fields,
                 // while rejecting any external mod reflection write immediately before Stage 4 arms full lockout.
                 bool denyEarly = (field.IsStatic && !field.DeclaringType.IsDefined(typeof(RimWorld.DefOf), false))

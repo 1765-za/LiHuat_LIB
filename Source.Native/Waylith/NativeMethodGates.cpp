@@ -185,7 +185,8 @@ extern "C" __declspec(dllexport) int __cdecl LihuatNative_RemoveMethodGates(uint
 }
 
 struct MethodGateStatus { uint32_t state, count, mask, failure; uint64_t allowed, rejected; };
-extern "C" __declspec(dllexport) int __cdecl LihuatNative_MethodGateStatus(MethodGateStatus* status, uint32_t bytes) {
+extern "C" __declspec(dllexport) int __cdecl LihuatNative_MethodGateStatus(uint64_t authority, MethodGateStatus* status, uint32_t bytes) {
+    if (!lihuat::Authorized(authority)) return 0;
     if (bytes != sizeof(MethodGateStatus) || !lihuat::NativeOutputAllowed(status, bytes)) return 0;
     Shared lock;
     uint32_t state = phase.load(std::memory_order_acquire);

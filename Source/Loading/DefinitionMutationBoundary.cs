@@ -125,7 +125,9 @@ namespace LihuatLib.Loading
                 Assembly asm = type.Assembly;
                 if (!assemblyAllowed.TryGetValue(asm, out bool allowed))
                 {
-                    allowed = asm != gameAssembly && asm != harmonyAssembly && !InfrastructureAssemblies.Contains(asm);
+                    allowed = asm != gameAssembly && asm != harmonyAssembly
+                        && !InfrastructureAssemblies.Contains(asm)
+                        && !NuclearModeBoundary.IsNeutralized(asm);
                     assemblyAllowed[asm] = allowed;
                 }
                 if (!allowed) continue;

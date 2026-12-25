@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using RimWorld;
 using Verse;
 
@@ -8,6 +9,7 @@ namespace LihuatLib.Api
     public sealed class ExtensionContext : IDisposable
     {
         private readonly ExtensionHost host;
+        private readonly Assembly ownerAssembly;
         private readonly Dictionary<string, ExtensionRegistration> registrations = new(StringComparer.Ordinal);
         public string Id { get; }
         public LibraryCapability Capabilities { get; }
@@ -16,7 +18,7 @@ namespace LihuatLib.Api
         public bool IsDisposed { get; private set; }
 
         internal ExtensionContext(ExtensionHost host, ExtensionDefinition definition)
-        { this.host = host; Id = definition.Id; Capabilities = definition.Capabilities; }
+        { this.host = host; ownerAssembly = definition.OwnerAssembly; Id = definition.Id; Capabilities = definition.Capabilities; }
 
         public string Qualify(string key) { LibraryApi.ValidateKey(key); return Id + "/" + key; }
         public Domains.DomainCoordinator Domains { get { Require(LibraryCapability.Domains); return host.Library.Domains; } }
@@ -39,7 +41,7 @@ namespace LihuatLib.Api
             RequireWrite(LibraryCapability.Lifecycle);
             ArgumentNullException.ThrowIfNull(callbacks);
             LifecycleHandler handler = callbacks.Copy(Qualify(key));
-            return Publish("lifecycle/" + key, handler.Id, () => host.Library.Lifecycle.Register(handler),
+            return Publish("lifecycle/" + key, handler.Id, () => host.Library.Lifecycle.RegisterForOwner(handler, ownerAssembly),
                 () => host.Library.Lifecycle.Unregister(handler));
         }
 
@@ -48,7 +50,7 @@ namespace LihuatLib.Api
             RequireWrite(LibraryCapability.Combat);
             ArgumentNullException.ThrowIfNull(amount);
             var handler = new DamagePreparationHandler { Id = Qualify(key), Order = order, Amount = amount };
-            return Publish("damage/" + key, handler.Id, () => host.Library.DamagePreparation.Register(handler),
+            return Publish("damage/" + key, handler.Id, () => host.Library.DamagePreparation.RegisterForOwner(handler, ownerAssembly),
                 () => host.Library.DamagePreparation.Unregister(handler));
         }
 

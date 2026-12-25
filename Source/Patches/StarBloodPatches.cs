@@ -32,7 +32,7 @@ namespace LihuatLib.Patches
             foreach (DamageDef def in DefDatabase<DamageDef>.AllDefsListForReading)
             {
                 MethodInfo method = AccessTools.Method(def.workerClass, "Apply", new[] { typeof(DamageInfo), typeof(Thing) });
-                if (method?.GetMethodBody() != null && seen.Add(method)) yield return method;
+                if (method?.GetMethodBody() != null && !Mechanisms.NuclearModeBoundary.IsNeutralized(method.DeclaringType?.Assembly) && seen.Add(method)) yield return method;
             }
         }
         [DispatchPriority(int.MaxValue)]

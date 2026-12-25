@@ -32,8 +32,8 @@ namespace LihuatLib.Api
                 if (registered.Id == id) throw new InvalidOperationException("Extension already registered: " + id);
             capabilities = LibraryCapabilities.Expand(capabilities);
             LibraryCapabilities.Enable(capabilities);
-            InfrastructureAssemblies.Register(typeof(T).Assembly);
-            definitions.Register(new ExtensionDefinition(id, order, capabilities, () => new T()));
+            ConsumerAssemblies.Register(typeof(T).Assembly);
+            definitions.Register(new ExtensionDefinition(id, order, capabilities, typeof(T).Assembly, () => new T()));
         }
 
         internal static void ValidateKey(string key)
@@ -45,5 +45,5 @@ namespace LihuatLib.Api
         }
     }
 
-    internal sealed record ExtensionDefinition(string Id, int Order, LibraryCapability Capabilities, Func<ILibraryExtension> Create);
+    internal sealed record ExtensionDefinition(string Id, int Order, LibraryCapability Capabilities, Assembly OwnerAssembly, Func<ILibraryExtension> Create);
 }

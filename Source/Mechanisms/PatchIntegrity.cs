@@ -168,6 +168,21 @@ namespace LihuatLib.Mechanisms
         private static bool AllowDetour(MethodBase method, MethodBase replacement)
         {
             if (!Configuration.HighMechanismPolicy.NativeProtection) return true;
+            if (NuclearModeBoundary.Active)
+            {
+                Assembly replAsm = replacement?.Module?.Assembly;
+                if (replAsm != null && !NuclearModeBoundary.IsWhitelistedAssembly(replAsm))
+                {
+                    RejectedDetours++;
+                    return false;
+                }
+                Assembly caller = ScannerSuppressionRegistry.FindExternalCaller(out _);
+                if (caller != null && !NuclearModeBoundary.IsWhitelistedAssembly(caller))
+                {
+                    RejectedDetours++;
+                    return false;
+                }
+            }
             if (!ProtectedDestination(method) || HarmonyBodyPublication.AuthorizedDefault(method, replacement)) return true;
             RejectedDetours++;
             ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.InfrastructureDetour, method);
@@ -261,7 +276,7 @@ namespace LihuatLib.Mechanisms
                 }
             }
             ScannerSuppressionRegistry.HarmonyRequester(declared);
-            if (ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies
+            if (((ScannerSuppressionRegistry.IsActive && ScannerSuppressionRegistry.HasSuppressedAssemblies) || NuclearModeBoundary.Active)
                 && StripSuppressedPatches(declared, patchInfo)
                 && CountPatches(patchInfo) == 0
                 && Harmony.GetPatchInfo(original) == null)
@@ -316,21 +331,22 @@ namespace LihuatLib.Mechanisms
 
         private static bool StripSuppressedPatches(MethodBase declared, PatchInfo info)
         {
-            // Scope suppression strictly to protected infrastructure and runtime/patching hubs;
-            // never strip ordinary RimWorld gameplay patches even when LihuatLib/Traveler also guards that method.
-            if (!IsProtectedInfrastructureDestination(declared)) return false;
+            bool nuclear = NuclearModeBoundary.Active;
+            // Outside Nuclear Mode, scope suppression strictly to protected infrastructure and runtime/patching hubs;
+            // inside Nuclear Mode, strip ALL non-whitelisted Harmony patches across every target method.
+            if (!nuclear && !IsProtectedInfrastructureDestination(declared)) return false;
             bool stripped = false;
-            info.prefixes = FilterSuppressed(declared, info.prefixes, ref stripped);
-            info.postfixes = FilterSuppressed(declared, info.postfixes, ref stripped);
-            info.transpilers = FilterSuppressed(declared, info.transpilers, ref stripped);
-            info.finalizers = FilterSuppressed(declared, info.finalizers, ref stripped);
-            info.innerprefixes = FilterSuppressed(declared, info.innerprefixes, ref stripped);
-            info.innerpostfixes = FilterSuppressed(declared, info.innerpostfixes, ref stripped);
-            info.innerfinalizers = FilterSuppressed(declared, info.innerfinalizers, ref stripped);
+            info.prefixes = FilterSuppressed(declared, info.prefixes, nuclear, ref stripped);
+            info.postfixes = FilterSuppressed(declared, info.postfixes, nuclear, ref stripped);
+            info.transpilers = FilterSuppressed(declared, info.transpilers, nuclear, ref stripped);
+            info.finalizers = FilterSuppressed(declared, info.finalizers, nuclear, ref stripped);
+            info.innerprefixes = FilterSuppressed(declared, info.innerprefixes, nuclear, ref stripped);
+            info.innerpostfixes = FilterSuppressed(declared, info.innerpostfixes, nuclear, ref stripped);
+            info.innerfinalizers = FilterSuppressed(declared, info.innerfinalizers, nuclear, ref stripped);
             return stripped;
         }
 
-        private static Patch[] FilterSuppressed(MethodBase original, Patch[] incoming, ref bool stripped)
+        private static Patch[] FilterSuppressed(MethodBase original, Patch[] incoming, bool nuclear, ref bool stripped)
         {
             if (incoming == null || incoming.Length == 0) return incoming;
             List<Patch> kept = null;
@@ -338,9 +354,10 @@ namespace LihuatLib.Mechanisms
             {
                 Patch patch = incoming[i];
                 Assembly ownerAsm = patch?.PatchMethod?.Module?.Assembly;
-                bool block = ownerAsm != null && ScannerSuppressionRegistry.IsSuppressed(ownerAsm)
+                bool nuclearBlock = nuclear && ownerAsm != null && !NuclearModeBoundary.IsWhitelistedAssembly(ownerAsm);
+                bool suppressBlock = !nuclearBlock && ownerAsm != null && ScannerSuppressionRegistry.IsSuppressed(ownerAsm)
                     && (original?.Module.Assembly != ownerAsm || IsProtectedInfrastructureDestination(MethodIdentity.Declaration(original)));
-                if (block)
+                if (nuclearBlock || suppressBlock)
                 {
                     if (kept == null)
                     {
@@ -349,8 +366,8 @@ namespace LihuatLib.Mechanisms
                     }
                     stripped = true;
                     Rejected++;
-                    ScannerSuppressionRegistry.RecordSuppressedOperation(ownerAsm, "HarmonyPatch", original);
-                    Note(original, patch, "suppress");
+                    ScannerSuppressionRegistry.RecordSuppressedOperation(ownerAsm, nuclearBlock ? "NuclearHarmonyBlock" : "HarmonyPatch", original);
+                    Note(original, patch, nuclearBlock ? "nuclear-block" : "suppress");
                 }
                 else if (kept != null)
                 {

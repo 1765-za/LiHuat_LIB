@@ -95,6 +95,7 @@ namespace LihuatLib.Mechanisms
                     foreach (var candidate in catalog.Guards)
                     {
                         MethodInfo method = candidate.Key;
+                        if (NuclearModeBoundary.IsNeutralized(method?.DeclaringType?.Assembly)) continue;
                         try
                         {
                             if (!installed.TryGetValue(method, out int id))

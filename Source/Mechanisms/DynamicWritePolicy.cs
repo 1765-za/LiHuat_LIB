@@ -23,7 +23,7 @@ namespace LihuatLib.Mechanisms
         {
             if (changesAuthority) return false;
             foreach (FieldInfo field in fields)
-                if (GeneratedIntegrity.Owns(field) || field.IsStatic && !FieldWriteProtection.AllowsAddress(field, null)) return false;
+                if (PublicApiFields.IsAlwaysProtectedOwnedField(field) || field.IsStatic && !FieldWriteProtection.AllowsAddress(field, null)) return false;
             return AllowsTarget(Original?.Target);
         }
         internal bool AllowsTarget(object target) => TargetDecision(target) == AddressDecision.Allow;
@@ -55,6 +55,7 @@ namespace LihuatLib.Mechanisms
         internal static bool AllowsNativeTarget(object target)
         {
             if (target == null) return true;
+            if (PublicApiFields.IsSealedHandler(target)) return false;
             if (target is Hediff hediff && PinnedHediffs.Contains(hediff)) return false;
             if (target is HediffSet set && set.hediffs != null && PinnedHediffs.OwnerOf(set.hediffs) != null) return false;
             if (MarshalAccessBoundary.IsProtectedList(target)) return false;
@@ -74,7 +75,7 @@ namespace LihuatLib.Mechanisms
                 foreach (object argument in arguments) if (!policy.AllowsTarget(argument)) { allowed = false; break; }
             if (allowed) return;
             Denied();
-            if (authority || Array.Exists(writes, f => GeneratedIntegrity.Owns(f)))
+            if (authority || Array.Exists(writes, f => PublicApiFields.IsAlwaysProtectedOwnedField(f)))
                 ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.DynamicEmissionTamper, method);
             throw new UnauthorizedAccessException("Generated mutation of protected state was rejected.");
         }

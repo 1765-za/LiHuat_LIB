@@ -30,7 +30,7 @@ namespace LihuatLib.Presentation
             var viewport = new Rect(0f, 45f, rect.width, rect.height - 95f);
             var content = new Rect(0f, 0f, viewport.width - 18f, Mathf.Max(viewport.height, contentHeight));
             Widgets.BeginScrollView(viewport, ref scroll, content);
-            var listing = new Listing_Standard();
+            var listing = new Listing_Standard { maxOneColumn = true };
             listing.Begin(content);
             try
             {
@@ -57,6 +57,9 @@ namespace LihuatLib.Presentation
             {
                 draft = GameplayMechanic.All;
                 owner.SelectMilitaryMode(false);
+                LibraryMod.SelectOffscreenRenderDefense(false);
+                LibraryMod.SelectStrictNativeMode(false);
+                LibraryMod.SelectNuclearMode(false);
             }
             if (Widgets.ButtonText(new Rect(rect.width - 180f, rect.height - 35f, 180f, 35f), "Lihuat_MechanismsApply".Translate()))
             {

@@ -40,6 +40,7 @@ namespace LihuatLib.StarBlood
         private readonly LifeCounterWatch counters;
         private readonly LifeDeathQuarantine quarantine;
         public StarBloodSubject Subject { get; private set; }
+        internal Assembly OwnerAssembly { get; private set; }
         internal LifeAnchor Anchor { get; private set; }
         internal int Now => Subject?.Now ?? 0;
         private readonly Action<string> report;
@@ -76,17 +77,19 @@ namespace LihuatLib.StarBlood
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Initialize(StarBloodSubject subject)
         {
-            if (!InfrastructureAssemblies.IsCaller(Assembly.GetCallingAssembly()))
+            Assembly caller = InfrastructureAssemblies.ResolveInfrastructureCaller(Assembly.GetCallingAssembly());
+            if (caller == null)
                 throw new InvalidOperationException("StarBlood initialization requires infrastructure authority.");
             if (subject != null) LibraryCapabilities.Require(LibraryCapability.StarBlood);
             if (Subject != null) StarBloodRegistry.Remove(Subject.Pawn, this);
             Subject = subject;
+            OwnerAssembly = subject != null ? caller : null;
             Anchor = null;
             tickCallback = null;
             lastTickFaultLog = int.MinValue;
             Pawn pawn = subject?.Pawn;
             if (pawn == null || !Configuration.HighMechanismPolicy.Maintenance) return;
-            Anchor = new LifeAnchor(subject);
+            Anchor = new LifeAnchor(subject, OwnerAssembly);
             StarBloodRegistry.Register(this);
             LifeRetirementGuard.Discover();
             EnsureMarker(pawn);
@@ -132,7 +135,7 @@ namespace LihuatLib.StarBlood
             if (Subject == null || !Configuration.HighMechanismPolicy.Maintenance) return;
             StarBloodRegistry.Remove(Subject.Pawn, this);
             Subject.State.DeveloperDeathPawnId = null;
-            Anchor = new LifeAnchor(Subject);
+            Anchor = new LifeAnchor(Subject, OwnerAssembly);
             StarBloodRegistry.Register(this);
         }
 
@@ -192,14 +195,14 @@ namespace LihuatLib.StarBlood
         {
             if (!Configuration.HighMechanismPolicy.ScannedProtection) return;
             evidence.BindDeferred(work, owner,
-            Enabled(FindSubject(owner)) && !OperationScope.Terminates(owner) && !OperationScope.Transferring
-                && !OperationScope.Rebirthing && !OperationScope.MedicalFor(owner));
+            Enabled(FindSubject(owner)) && !OperationScope.TerminatesFor(owner, OwnerAssembly) && !OperationScope.TransferringFor(OwnerAssembly)
+                && !OperationScope.RebirthingFor(OwnerAssembly) && !OperationScope.MedicalForOwner(owner, OwnerAssembly));
         }
 
         public void EnsureMarker(Pawn pawn)
         {
             if (!Configuration.HighMechanismPolicy.Maintenance || repairingMarker || pawn?.health?.hediffSet == null || FindSubject(pawn) == null
-                || Subject?.State.DeveloperRemovedMarker == true || OperationScope.Terminates(pawn) || PawnLife.Dead(pawn)) return;
+                || Subject?.State.DeveloperRemovedMarker == true || OperationScope.TerminatesFor(pawn, OwnerAssembly) || PawnLife.Dead(pawn)) return;
             repairingMarker = true;
             try
             {
@@ -255,7 +258,7 @@ namespace LihuatLib.StarBlood
             StarBloodSubject record = FindSubject(target);
             if (Restoring || record == null || (!force && active.Count > 0)) return 0;
             Restoring = true;
-            try { return injections.Inspect(record, force, report, detached); }
+            try { return injections.Inspect(record, OwnerAssembly, force, report, detached); }
             finally { Restoring = false; }
         }
 
@@ -263,7 +266,7 @@ namespace LihuatLib.StarBlood
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.ScannedProtection) return null;
             StarBloodSubject record = FindSubject(target);
-            if (!validHit || !Enabled(record) || OperationScope.MedicalFor(target) || Restoring || source == null
+            if (!validHit || !Enabled(record) || OperationScope.MedicalForOwner(target, OwnerAssembly) || Restoring || source == null
                 || source == target || !source.HostileTo(target) || record.State.InspectedSources.Contains(source.ThingID)
                 || !pending.Add(source.ThingID)) return null;
             EnsureMarker(target);
@@ -281,7 +284,7 @@ namespace LihuatLib.StarBlood
         public bool BeforeDeath(Pawn target)
         {
             if (!LihuatLib.Configuration.HighMechanismPolicy.ScannedProtection) return false;
-            if (Restoring || OperationScope.Terminates(target) || OperationScope.MedicalFor(target)
+            if (Restoring || OperationScope.TerminatesFor(target, OwnerAssembly) || OperationScope.MedicalForOwner(target, OwnerAssembly)
                 || !Enabled(FindSubject(target))) return false;
             if (WoundEvidence.Lethal(target)) return false;
             EnsureMarker(target);

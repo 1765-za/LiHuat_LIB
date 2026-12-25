@@ -172,7 +172,7 @@ namespace LihuatLib.Mechanisms
             if (member is MethodBase method)
                 return PatchIntegrity.IsProtectedHub(method) || IsProtectedInternalTarget(method);
             if (member is FieldInfo field)
-                return GeneratedIntegrity.Owns(field);
+                return PublicApiFields.IsAlwaysProtectedOwnedField(field);
             return false;
         }
 

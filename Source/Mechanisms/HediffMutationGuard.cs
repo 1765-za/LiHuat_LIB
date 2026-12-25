@@ -81,6 +81,7 @@ namespace LihuatLib.Mechanisms
         internal static void ScanAssemblySynchronously(Assembly assembly)
         {
             if (assembly == null || assembly.IsDynamic || InfrastructureAssemblies.Contains(assembly)
+                || NuclearModeBoundary.IsNeutralized(assembly)
                 || assembly == typeof(Pawn).Assembly) return;
             if (!Configuration.HighMechanismPolicy.ScannedProtection || !LibraryCapabilities.Has(LibraryCapability.HediffProtection))
                 return;
@@ -127,6 +128,7 @@ namespace LihuatLib.Mechanisms
                     {
                         MethodInfo method = edge.Caller;
                         if (method.Module.Assembly != typeof(Pawn).Assembly && !InfrastructureAssemblies.Contains(method.Module.Assembly)
+                            && !NuclearModeBoundary.IsNeutralized(method.Module.Assembly)
                             && MatchesExternalScope(method) && selected.Add(method))
                             pending.Enqueue(method);
                     }
@@ -134,7 +136,8 @@ namespace LihuatLib.Mechanisms
             }
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
-                if (assembly.IsDynamic || !examined.Add(assembly) || InfrastructureAssemblies.Contains(assembly)) continue;
+                if (assembly.IsDynamic || !examined.Add(assembly) || InfrastructureAssemblies.Contains(assembly)
+                    || NuclearModeBoundary.IsNeutralized(assembly)) continue;
                 if (assembly == typeof(Pawn).Assembly)
                 {
                     foreach (Type type in new[] { typeof(HediffSet), typeof(Pawn_HealthTracker) })
@@ -192,6 +195,7 @@ namespace LihuatLib.Mechanisms
                 {
                     MethodInfo method = edge.Caller;
                     if (method.Module.Assembly != typeof(Pawn).Assembly && !InfrastructureAssemblies.Contains(method.Module.Assembly)
+                        && !NuclearModeBoundary.IsNeutralized(method.Module.Assembly)
                         && !PatchProvenance.IsReplacement(method) && selected.Add(method)) pending.Enqueue(method);
                 }
         }

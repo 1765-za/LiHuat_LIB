@@ -49,6 +49,7 @@ namespace LihuatLib.Loading
         private readonly string executable = Environment.ProcessPath;
         private readonly string workingDirectory = Environment.CurrentDirectory;
         private readonly string[] arguments = Environment.GetCommandLineArgs();
+        private readonly Dictionary<string, string> baselineSensitiveEnv = ProcessLaunchBoundary.StartupSensitiveEnvironment;
         private string[] accepted = CurrentSelection();
         private EditScope edit;
         private int openEditors, deniedWrites, deniedRestarts;
@@ -200,6 +201,12 @@ namespace LihuatLib.Loading
         }
         internal ProcessStartInfo ValidateStartInfo(ProcessStartInfo info)
         {
+            if (info == null || info.UseShellExecute)
+            {
+                restartAccepted = false;
+                journal?.Write("restart.arguments.rejected");
+                throw new InvalidOperationException("The restart context differs from the accepted game session.");
+            }
             int start = Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
             string[] expected = arguments.Skip(start).Where(value => !value.StartsWith("-WaitForExitingPid", StringComparison.OrdinalIgnoreCase))
                 .Append("-WaitForExitingPid=" + Environment.ProcessId).ToArray();
@@ -210,6 +217,17 @@ namespace LihuatLib.Loading
                 restartAccepted = false;
                 journal?.Write("restart.arguments.rejected");
                 throw new InvalidOperationException("The restart context differs from the accepted game session.");
+            }
+            if (!ProcessLaunchBoundary.SanitizeRestartEnvironment(info, baselineSensitiveEnv, out _, out List<string> sanitizedKeys))
+            {
+                restartAccepted = false;
+                journal?.Write("restart.environment.rejected", json => LoadingJournal.Strings(json, "keys", sanitizedKeys ?? new List<string>()));
+                throw new InvalidOperationException("The restart environment differs from the accepted game session.");
+            }
+            if (sanitizedKeys != null && sanitizedKeys.Count > 0)
+            {
+                journal?.Write("restart.environment.sanitized", json => LoadingJournal.Strings(json, "keys", sanitizedKeys));
+                try { Log.Warning("[LihuatLib.Restart] Sanitized injected CLR environment variables before restart: " + string.Join(",", sanitizedKeys)); } catch { }
             }
             journal?.Write("restart.launch.accepted", json =>
             {

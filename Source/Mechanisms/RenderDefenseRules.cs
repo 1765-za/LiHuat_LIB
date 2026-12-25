@@ -359,9 +359,21 @@ namespace LihuatLib.Mechanisms
             return true;
         }
 
+        private static bool BlocksDetachedProjection()
+        {
+            if (!RenderDefenseScope.HasUntrustedHost || RenderDefenseScope.IsSuppressed) return false;
+            Pawn pawn = RenderDefenseScope.ProjectionOwner();
+            if (pawn == null) return false;
+            if (!IsHardSuppressedPawn(pawn) && ((!PawnLife.Dead(pawn) && !pawn.Destroyed)
+                || RenderDefenseScope.IsAllowedCorpse(pawn) || RenderDefenseScope.IsAllowedPortrait(pawn))) return false;
+            RenderDefenseRegistry.RecordBlockedOffscreenDraw();
+            return true;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool AllowsEngine3DSubmission()
         {
+            if (LibraryMod.OffscreenRenderDefenseActive && BlocksDetachedProjection()) return false;
             if (!RenderDefenseScope.HasActiveEngine3DGuard) return true;
             if (RenderDefenseScope.IsSuppressed)
             {
@@ -395,6 +407,7 @@ namespace LihuatLib.Mechanisms
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool AllowsEngine2DSubmission()
         {
+            if (LibraryMod.OffscreenRenderDefenseActive && BlocksDetachedProjection()) return false;
             if (!RenderDefenseScope.IsSuppressed) return true;
             RenderDefenseRegistry.RecordBlockedSuppressedHostDraw();
             return false;

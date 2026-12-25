@@ -6,17 +6,33 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using LihuatLib.Core;
 using LihuatLib.StarBlood;
+using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace LihuatLib.Mechanisms
 {
     /// <summary>
-    /// Guards CollectionsMarshal and MemoryMarshal primitives plus direct List&lt;T&gt;._items / _size
-    /// backing-field access for protected pawn/hediff/component/game/map collections, with zero overhead
-    /// on unrelated primitive or utility collections.
+    /// Guards CollectionsMarshal and MemoryMarshal primitives plus direct List/HashSet/Dictionary
+    /// backing storage for protected pawn/hediff/component/game/map/world collections, with zero
+    /// overhead on unrelated primitive or utility collections.
     /// </summary>
     public static class MarshalAccessBoundary
     {
+        private static readonly FieldInfo listsByDefField =
+            typeof(ListerThings).GetField("listsByDef", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo pawnsInFactionSpawnedField =
+            typeof(MapPawns).GetField("pawnsInFactionSpawned", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo allPawnsResultField =
+            typeof(MapPawns).GetField("allPawnsResult", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly Type factionDictionaryType =
+            typeof(MapPawns).GetNestedType("FactionDictionary", BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo factionDictPawnListField =
+            factionDictionaryType?.GetField("pawnList", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo factionDictNullPawnsField =
+            factionDictionaryType?.GetField("nullFactionPawns", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        private static readonly FieldInfo compsByTypeField =
+            typeof(ThingWithComps).GetField("compsByType", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
         private static long blocked;
         public static long Blocked => Interlocked.Read(ref blocked);
 
@@ -37,8 +53,8 @@ namespace LihuatLib.Mechanisms
             });
             foreach (string name in new[]
             {
-                nameof(AsSpan), nameof(SetCount), nameof(GetArrayDataReference),
-                nameof(CreateSpan), nameof(GetReference), nameof(CastSpan), nameof(AsBytes)
+                nameof(AsSpan), nameof(SetCount), nameof(GetValueRefOrNullRef), nameof(GetValueRefOrAddDefault),
+                nameof(GetArrayDataReference), nameof(CreateSpan), nameof(GetReference), nameof(CastSpan), nameof(AsBytes)
             })
             {
                 GenericBodyPublication.Protect(typeof(MarshalAccessBoundary).GetMethod(name, flags));
@@ -56,6 +72,20 @@ namespace LihuatLib.Mechanisms
                 || type.IsAssignableFrom(typeof(ThingComp))
                 || type.IsAssignableFrom(typeof(GameComponent))
                 || type.IsAssignableFrom(typeof(Pawn));
+        }
+
+        internal static bool MayBeProtectedDictionary(Type keyType, Type valueType)
+        {
+            if (keyType == null || valueType == null) return false;
+            if (InfrastructureAssemblies.Contains(keyType.Assembly) || InfrastructureAssemblies.Contains(valueType.Assembly))
+                return true;
+            if (keyType == typeof(ThingDef) && valueType == typeof(List<Thing>)) return true;
+            if (keyType == typeof(Faction) && valueType == typeof(List<Pawn>)) return true;
+            if (keyType == typeof(Type) && (valueType == typeof(ThingComp[]) || valueType == typeof(ThingComp)
+                || typeof(ThingComp).IsAssignableFrom(valueType))) return true;
+            if (valueType == typeof(Pawn) || valueType == typeof(Thing) || valueType == typeof(Hediff)
+                || valueType == typeof(ThingComp) || valueType == typeof(ThingComp[])) return true;
+            return false;
         }
 
         internal static bool IsProtectedListField(FieldInfo field)
@@ -78,13 +108,24 @@ namespace LihuatLib.Mechanisms
                 if (!method.IsGenericMethod) return null;
                 Type[] types = method.GetGenericArguments();
                 ParameterInfo[] parameters = method.GetParameters();
-                if (types.Length != 1 || !MayBeProtectedListElement(types[0])) return null;
-                if (method.Name == nameof(CollectionsMarshal.AsSpan) && parameters.Length == 1)
-                    return typeof(MarshalAccessBoundary).GetMethod(nameof(AsSpan), BindingFlags.Public | BindingFlags.Static)
-                        .MakeGenericMethod(types);
-                if (method.Name == nameof(CollectionsMarshal.SetCount) && parameters.Length == 2)
-                    return typeof(MarshalAccessBoundary).GetMethod(nameof(SetCount), BindingFlags.Public | BindingFlags.Static)
-                        .MakeGenericMethod(types);
+                if (types.Length == 1 && MayBeProtectedListElement(types[0]))
+                {
+                    if (method.Name == nameof(CollectionsMarshal.AsSpan) && parameters.Length == 1)
+                        return typeof(MarshalAccessBoundary).GetMethod(nameof(AsSpan), BindingFlags.Public | BindingFlags.Static)
+                            .MakeGenericMethod(types);
+                    if (method.Name == nameof(CollectionsMarshal.SetCount) && parameters.Length == 2)
+                        return typeof(MarshalAccessBoundary).GetMethod(nameof(SetCount), BindingFlags.Public | BindingFlags.Static)
+                            .MakeGenericMethod(types);
+                }
+                if (types.Length == 2 && MayBeProtectedDictionary(types[0], types[1]))
+                {
+                    if (method.Name == nameof(CollectionsMarshal.GetValueRefOrNullRef) && parameters.Length == 2)
+                        return typeof(MarshalAccessBoundary).GetMethod(nameof(GetValueRefOrNullRef), BindingFlags.Public | BindingFlags.Static)
+                            .MakeGenericMethod(types);
+                    if (method.Name == nameof(CollectionsMarshal.GetValueRefOrAddDefault) && parameters.Length == 3)
+                        return typeof(MarshalAccessBoundary).GetMethod(nameof(GetValueRefOrAddDefault), BindingFlags.Public | BindingFlags.Static)
+                            .MakeGenericMethod(types);
+                }
                 return null;
             }
             if (declaring == typeof(MemoryMarshal))
@@ -139,6 +180,99 @@ namespace LihuatLib.Mechanisms
             return null;
         }
 
+        internal static bool IsProtectedCollection(object candidate)
+        {
+            if (candidate == null) return false;
+            if (IsProtectedList(candidate)) return true;
+            if (candidate is HashSet<Pawn> || candidate is HashSet<IAttackTarget>)
+                return MapRegistryMutation.IsEngineCollection(candidate);
+            if (factionDictionaryType != null && factionDictionaryType.IsInstanceOfType(candidate)
+                && pawnsInFactionSpawnedField != null)
+            {
+                List<Map> maps = Find.Maps;
+                if (maps != null)
+                {
+                    for (int i = 0; i < maps.Count; i++)
+                    {
+                        Map map = maps[i];
+                        if (map == null || map.Disposed || map.mapPawns == null) continue;
+                        if (ReferenceEquals(pawnsInFactionSpawnedField.GetValue(map.mapPawns), candidate)) return true;
+                    }
+                }
+            }
+            if (IsProtectedDictionary(candidate)) return true;
+            Type type = candidate.GetType();
+            if (!type.IsGenericType) return false;
+            Type def = type.GetGenericTypeDefinition();
+            if (def == typeof(HashSet<>) || def == typeof(Dictionary<,>))
+            {
+                Type[] args = type.GetGenericArguments();
+                for (int i = 0; i < args.Length; i++)
+                    if (InfrastructureAssemblies.Contains(args[i].Assembly)) return true;
+            }
+            return false;
+        }
+
+        internal static bool IsProtectedDictionary(object candidate)
+        {
+            if (candidate == null) return false;
+            if (candidate is Dictionary<ThingDef, List<Thing>> byDef && listsByDefField != null)
+            {
+                List<Map> maps = Find.Maps;
+                if (maps != null)
+                {
+                    for (int i = 0; i < maps.Count; i++)
+                    {
+                        Map map = maps[i];
+                        if (map == null || map.Disposed || map.listerThings == null) continue;
+                        if (ReferenceEquals(listsByDefField.GetValue(map.listerThings), byDef)) return true;
+                    }
+                }
+                return false;
+            }
+            if (candidate is Dictionary<Faction, List<Pawn>> byFaction
+                && pawnsInFactionSpawnedField != null && factionDictPawnListField != null)
+            {
+                List<Map> maps = Find.Maps;
+                if (maps != null)
+                {
+                    for (int i = 0; i < maps.Count; i++)
+                    {
+                        Map map = maps[i];
+                        if (map == null || map.Disposed || map.mapPawns == null) continue;
+                        object factionDict = pawnsInFactionSpawnedField.GetValue(map.mapPawns);
+                        if (factionDict != null && ReferenceEquals(factionDictPawnListField.GetValue(factionDict), byFaction))
+                            return true;
+                    }
+                }
+                return false;
+            }
+            if (candidate is Dictionary<Type, ThingComp[]> compsDict && compsByTypeField != null)
+            {
+                LihuatGame game = LihuatGame.Current;
+                if (game != null && game.Subjects.HasSubjects)
+                {
+                    var engines = game.Subjects.ActiveEngines;
+                    for (int i = 0; i < engines.Count; i++)
+                    {
+                        Pawn pawn = engines[i].Subject.Pawn;
+                        if (pawn != null && PawnContinuity.Protects(pawn)
+                            && ReferenceEquals(compsByTypeField.GetValue(pawn), compsDict))
+                            return true;
+                    }
+                }
+                return false;
+            }
+            Type type = candidate.GetType();
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            {
+                Type[] args = type.GetGenericArguments();
+                if (InfrastructureAssemblies.Contains(args[0].Assembly) || InfrastructureAssemblies.Contains(args[1].Assembly))
+                    return true;
+            }
+            return false;
+        }
+
         internal static bool IsProtectedList(object candidate)
         {
             if (candidate == null) return false;
@@ -149,7 +283,25 @@ namespace LihuatLib.Mechanisms
             if (candidate is List<GameComponent> gameComps)
                 return Current.Game != null && ReferenceEquals(Current.Game.components, gameComps);
             if (candidate is List<Thing> || candidate is List<Pawn>)
-                return MapRegistryMutation.IsEngineCollection(candidate);
+            {
+                if (MapRegistryMutation.IsEngineCollection(candidate)) return true;
+                if (candidate is List<Pawn> pawnList && pawnsInFactionSpawnedField != null && factionDictNullPawnsField != null)
+                {
+                    List<Map> maps = Find.Maps;
+                    if (maps != null)
+                    {
+                        for (int i = 0; i < maps.Count; i++)
+                        {
+                            Map map = maps[i];
+                            if (map == null || map.Disposed || map.mapPawns == null) continue;
+                            object factionDict = pawnsInFactionSpawnedField.GetValue(map.mapPawns);
+                            if (factionDict != null && ReferenceEquals(factionDictNullPawnsField.GetValue(factionDict), pawnList))
+                                return true;
+                        }
+                    }
+                }
+                return false;
+            }
             Type type = candidate.GetType();
             return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>)
                 && InfrastructureAssemblies.Contains(type.GetGenericArguments()[0].Assembly);
@@ -157,7 +309,8 @@ namespace LihuatLib.Mechanisms
 
         internal static bool IsProtectedBackingArray(Array array)
         {
-            if (array == null) return false;
+            // Empty lists of the same element type can share a single backing array.
+            if (array == null || array.Length == 0) return false;
             Type element = array.GetType().GetElementType();
             if (element != null && InfrastructureAssemblies.Contains(element.Assembly)) return true;
             if (array is Hediff[] hediffArr)
@@ -169,10 +322,10 @@ namespace LihuatLib.Mechanisms
                 List<GameComponent> comps = Current.Game?.components;
                 return comps != null && ReferenceEquals(ListItems(comps), gameCompArr);
             }
-            if (array is Thing[] thingArr)
-                return OwnsMapThingBackingArray(thingArr);
             if (array is Pawn[] pawnArr)
                 return OwnsMapPawnBackingArray(pawnArr);
+            if (array is Thing[] thingArr)
+                return OwnsMapThingBackingArray(thingArr);
             return false;
         }
 
@@ -214,9 +367,15 @@ namespace LihuatLib.Mechanisms
             for (int i = 0; i < engines.Count; i++)
             {
                 Pawn pawn = engines[i].Subject.Pawn;
-                List<ThingComp> list = pawn?.AllComps;
-                if (list != null && ReferenceEquals(ListItems(list), array) && PawnContinuity.Protects(pawn))
+                if (pawn == null || !PawnContinuity.Protects(pawn)) continue;
+                List<ThingComp> list = pawn.AllComps;
+                if (list != null && ReferenceEquals(ListItems(list), array))
                     return true;
+                if (compsByTypeField?.GetValue(pawn) is Dictionary<Type, ThingComp[]> compsDict)
+                {
+                    foreach (ThingComp[] bucket in compsDict.Values)
+                        if (ReferenceEquals(bucket, array)) return true;
+                }
             }
             return false;
         }
@@ -248,7 +407,8 @@ namespace LihuatLib.Mechanisms
                 Map map = maps[i];
                 if (map == null || map.Disposed || map.mapPawns == null) continue;
                 if (map.mapPawns.AllPawnsSpawned is List<Pawn> spawned && ReferenceEquals(ListItems(spawned), array)) return true;
-                if (map.mapPawns.AllPawns is List<Pawn> allPawns && ReferenceEquals(ListItems(allPawns), array)) return true;
+                // AllPawns rebuilds its result and traverses holders on the main thread.
+                if (allPawnsResultField.GetValue(map.mapPawns) is List<Pawn> allPawns && ReferenceEquals(ListItems(allPawns), array)) return true;
             }
             return false;
         }
@@ -371,6 +531,32 @@ namespace LihuatLib.Mechanisms
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        public static ref TValue GetValueRefOrNullRef<TKey, TValue>(Dictionary<TKey, TValue> dictionary, TKey key)
+            where TKey : notnull
+        {
+            if (dictionary != null && IsProtectedDictionary(dictionary))
+            {
+                Interlocked.Increment(ref blocked);
+                ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.FieldWriteTamper);
+                throw new UnauthorizedAccessException("CollectionsMarshal.GetValueRefOrNullRef on protected dictionary was rejected.");
+            }
+            return ref CollectionsMarshal.GetValueRefOrNullRef(dictionary, key);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static ref TValue GetValueRefOrAddDefault<TKey, TValue>(Dictionary<TKey, TValue> dictionary, TKey key, out bool exists)
+            where TKey : notnull
+        {
+            if (dictionary != null && IsProtectedDictionary(dictionary))
+            {
+                Interlocked.Increment(ref blocked);
+                ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.FieldWriteTamper);
+                throw new UnauthorizedAccessException("CollectionsMarshal.GetValueRefOrAddDefault on protected dictionary was rejected.");
+            }
+            return ref CollectionsMarshal.GetValueRefOrAddDefault(dictionary, key, out exists);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static ref T GetArrayDataReference<T>(T[] array)
         {
             if (array != null && IsProtectedBackingArray(array))
@@ -412,7 +598,7 @@ namespace LihuatLib.Mechanisms
                         throw new UnauthorizedAccessException("MemoryMarshal.CreateSpan on protected backing array was rejected.");
                     }
                 }
-                else if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+                else if (RuntimeHelpers.IsReferenceOrContainsReferences<T>() || ObjectAddressCalls.MayContainReferences(typeof(T)))
                 {
                     ObjectAddressBoundary.RequireValueTypeReference(ref reference);
                 }
@@ -436,7 +622,9 @@ namespace LihuatLib.Mechanisms
             where TFrom : struct where TTo : struct
         {
             if (RuntimeHelpers.IsReferenceOrContainsReferences<TFrom>()
-                || RuntimeHelpers.IsReferenceOrContainsReferences<TTo>())
+                || RuntimeHelpers.IsReferenceOrContainsReferences<TTo>()
+                || ObjectAddressCalls.MayContainReferences(typeof(TFrom))
+                || ObjectAddressCalls.MayContainReferences(typeof(TTo)))
             {
                 Interlocked.Increment(ref blocked);
                 throw new UnauthorizedAccessException("MemoryMarshal.Cast with managed reference types was rejected.");
@@ -447,7 +635,7 @@ namespace LihuatLib.Mechanisms
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static Span<byte> AsBytes<T>(Span<T> span) where T : struct
         {
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>() || ObjectAddressCalls.MayContainReferences(typeof(T)))
             {
                 Interlocked.Increment(ref blocked);
                 throw new UnauthorizedAccessException("MemoryMarshal.AsBytes with managed reference types was rejected.");

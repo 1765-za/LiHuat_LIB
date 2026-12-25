@@ -11,7 +11,7 @@ namespace LihuatLib.Integrations
         internal static void Install()
         {
             Type adapter = AccessTools.TypeByName("RiftPiercer.MissingPartCompatibilityPatch");
-            if (adapter == null) return;
+            if (adapter == null || Mechanisms.NuclearModeBoundary.IsNeutralized(adapter.Assembly)) return;
             string[] names = { "AddHediffHediff_Prefix", "AddHediffDef_Prefix", "HediffSetAddDirect_Prefix", "HediffMissingPartPostAdd_Prefix" };
             string[] prefixes = { nameof(HediffPrefix), nameof(DefinitionPrefix), nameof(DirectPrefix), nameof(AddedPrefix) };
             var targets = new MethodInfo[names.Length];

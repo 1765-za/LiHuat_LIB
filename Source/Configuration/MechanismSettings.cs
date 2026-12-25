@@ -1,5 +1,6 @@
 using Verse;
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -17,16 +18,70 @@ namespace LihuatLib.Configuration
         private bool militaryMode;
         private bool renderDefense;
         private bool strictRenderDefense;
+        private bool offscreenRenderDefense;
+        private bool strictNativeMode;
+        private bool nuclearMode;
+        private List<string> nuclearWhitelist = new();
         private bool developerExemption;
         public bool MilitaryMode => militaryMode;
         public bool RenderDefense => renderDefense;
         public bool StrictRenderDefense => strictRenderDefense;
+        public bool OffscreenRenderDefense => offscreenRenderDefense;
+        public bool StrictNativeMode => strictNativeMode;
+        public bool NuclearMode => nuclearMode;
+        public IReadOnlyList<string> NuclearWhitelist => nuclearWhitelist ?? (IReadOnlyList<string>)Array.Empty<string>();
         public bool DeveloperExemption => developerExemption;
         public HighMechanism DisabledHighMechanisms => militaryMode ? HighMechanism.None
             : HighMechanism.Native | HighMechanism.Scanning | HighMechanism.Maintenance;
         internal void SelectMilitaryMode(bool value) => militaryMode = value;
         internal void SelectRenderDefense(bool value) => renderDefense = value;
         internal void SelectStrictRenderDefense(bool value) => strictRenderDefense = value;
+        internal void SelectOffscreenRenderDefense(bool value) => offscreenRenderDefense = value;
+        internal void SelectStrictNativeMode(bool value) => strictNativeMode = value;
+        internal void SelectNuclearMode(bool value) => nuclearMode = value;
+        internal bool IsNuclearWhitelistedPackage(string packageId)
+        {
+            if (string.IsNullOrWhiteSpace(packageId) || nuclearWhitelist == null) return false;
+            string normalized = NormalizePackageId(packageId);
+            for (int i = 0; i < nuclearWhitelist.Count; i++)
+                if (string.Equals(nuclearWhitelist[i], normalized, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        internal bool SetNuclearWhitelistEntry(string packageId, bool allowed)
+        {
+            if (string.IsNullOrWhiteSpace(packageId)) return false;
+            nuclearWhitelist ??= new List<string>();
+            string normalized = NormalizePackageId(packageId);
+            int idx = -1;
+            for (int i = 0; i < nuclearWhitelist.Count; i++)
+            {
+                if (string.Equals(nuclearWhitelist[i], normalized, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+            }
+            if (allowed)
+            {
+                if (idx >= 0) return false;
+                nuclearWhitelist.Add(normalized);
+                return true;
+            }
+            if (idx < 0) return false;
+            nuclearWhitelist.RemoveAt(idx);
+            return true;
+        }
+        internal void LoadNuclearWhitelist(IEnumerable<string> entries)
+        {
+            nuclearWhitelist = new List<string>();
+            if (entries == null) return;
+            foreach (string item in entries)
+                SetNuclearWhitelistEntry(item, true);
+        }
+        internal static string NormalizePackageId(string packageId)
+        {
+            if (string.IsNullOrWhiteSpace(packageId)) return string.Empty;
+            string trimmed = packageId.Trim().ToLowerInvariant();
+            int suffix = trimmed.IndexOf("_steam", StringComparison.Ordinal);
+            if (suffix > 0 && suffix + 6 == trimmed.Length) trimmed = trimmed.Substring(0, suffix);
+            return trimmed;
+        }
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal bool SelectDeveloperExemption(bool value)
         {
@@ -75,6 +130,11 @@ namespace LihuatLib.Configuration
             Scribe_Values.Look(ref militaryMode, "militaryMode", false);
             Scribe_Values.Look(ref renderDefense, "renderDefense", false);
             Scribe_Values.Look(ref strictRenderDefense, "strictRenderDefense", false);
+            Scribe_Values.Look(ref offscreenRenderDefense, "offscreenRenderDefense", false);
+            Scribe_Values.Look(ref strictNativeMode, "strictNativeMode", false);
+            Scribe_Values.Look(ref nuclearMode, "nuclearMode", false);
+            Scribe_Collections.Look(ref nuclearWhitelist, "nuclearWhitelist", LookMode.Value);
+            nuclearWhitelist ??= new List<string>();
             bool exemption = developerExemption;
             Scribe_Values.Look(ref exemption, "developerExemption", false);
             if (Core.ScribeReadContext.LoadingValues(this)) developerExemption = exemption;

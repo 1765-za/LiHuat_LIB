@@ -34,6 +34,9 @@ namespace LihuatLib.Core
         private static long blockedEngineSubmissions;
         private static long blockedCrossMapDraws;
         private static long blockedProxyDraws;
+        private static long blockedOffscreenDraws;
+        private static long blockedDesktopRequests;
+        private static long offscreenWindowBaseline;
         private static long restoredSubmapBarEntries;
         private static long restoredSubmapJumps;
         private static long restoredSubmapSelections;
@@ -53,6 +56,10 @@ namespace LihuatLib.Core
         public static long BlockedEngineSubmissions => Interlocked.Read(ref blockedEngineSubmissions);
         public static long BlockedCrossMapDraws => Interlocked.Read(ref blockedCrossMapDraws);
         public static long BlockedProxyDraws => Interlocked.Read(ref blockedProxyDraws);
+        public static long BlockedOffscreenDraws => Interlocked.Read(ref blockedOffscreenDraws);
+        public static long BlockedDesktopRequests => Interlocked.Read(ref blockedDesktopRequests);
+        public static long BlockedOffscreenWindows => Mechanisms.OffscreenRenderDefense.BlockedWindows - Interlocked.Read(ref offscreenWindowBaseline);
+        public static bool OffscreenWindowObserverActive => Mechanisms.OffscreenRenderDefense.Watching;
         public static long RestoredSubmapBarEntries => Interlocked.Read(ref restoredSubmapBarEntries);
         public static long RestoredSubmapJumps => Interlocked.Read(ref restoredSubmapJumps);
         public static long RestoredSubmapSelections => Interlocked.Read(ref restoredSubmapSelections);
@@ -195,6 +202,9 @@ namespace LihuatLib.Core
             Interlocked.Exchange(ref blockedEngineSubmissions, 0L);
             Interlocked.Exchange(ref blockedCrossMapDraws, 0L);
             Interlocked.Exchange(ref blockedProxyDraws, 0L);
+            Interlocked.Exchange(ref blockedOffscreenDraws, 0L);
+            Interlocked.Exchange(ref blockedDesktopRequests, 0L);
+            Interlocked.Exchange(ref offscreenWindowBaseline, Mechanisms.OffscreenRenderDefense.BlockedWindows);
             Interlocked.Exchange(ref restoredSubmapBarEntries, 0L);
             Interlocked.Exchange(ref restoredSubmapJumps, 0L);
             Interlocked.Exchange(ref restoredSubmapSelections, 0L);
@@ -230,6 +240,12 @@ namespace LihuatLib.Core
 
         internal static void RecordBlockedCrossMapDraw() => Interlocked.Increment(ref blockedCrossMapDraws);
         internal static void RecordBlockedProxyDraw() => Interlocked.Increment(ref blockedProxyDraws);
+        internal static void RecordBlockedDesktopRequest() => Interlocked.Increment(ref blockedDesktopRequests);
+        internal static void RecordBlockedOffscreenDraw()
+        {
+            Interlocked.Increment(ref blockedOffscreenDraws);
+            Interlocked.Increment(ref blockedEngineSubmissions);
+        }
         internal static void RecordRestoredSubmapBarEntry() => Interlocked.Increment(ref restoredSubmapBarEntries);
         internal static void RecordRestoredSubmapJump() => Interlocked.Increment(ref restoredSubmapJumps);
         internal static void RecordRestoredSubmapSelection() => Interlocked.Increment(ref restoredSubmapSelections);

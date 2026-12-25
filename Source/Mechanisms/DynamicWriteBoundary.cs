@@ -19,6 +19,8 @@ namespace LihuatLib.Mechanisms
                 AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitField)), 0, 1, 2);
             NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.Emit), new[] { typeof(OpCode), typeof(MethodInfo) }),
                 AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitCall)), 0, 1, 2);
+            NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.Emit), new[] { typeof(OpCode), typeof(Type) }),
+                AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitType)), 0, 1, 2);
             NativeIlGuards.Guard(AccessTools.Method(DynamicWriteCatalogue.GeneratorType, nameof(ILGenerator.EmitCall),
                 new[] { typeof(OpCode), typeof(MethodInfo), typeof(Type[]) }),
                 AccessTools.Method(typeof(DynamicWriteBoundary), nameof(EmitCallSignature)), 0, 1, 2, 3);
@@ -42,6 +44,19 @@ namespace LihuatLib.Mechanisms
             LateAssemblyLoadBoundary.Install();
             NativeIlGuards.OnScopeCommitted(() => DynamicWriteCatalogue.Ready = true);
         }
+        private static bool EmitType(ILGenerator generator, OpCode opcode, Type type)
+        {
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && type != null
+                && (opcode == OpCodes.Mkrefany || opcode == OpCodes.Refanyval)
+                && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
+                && !DynamicWriteCatalogue.For(generator).Trusted
+                && ObjectAddressCalls.MayContainReferences(type))
+            {
+                ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.NativeObjectEscape, detail: "Emit:" + opcode.Name + ":" + type.FullName);
+                throw new UnauthorizedAccessException("Dynamic emission of " + opcode.Name + " on reference-bearing type was rejected: " + type.FullName);
+            }
+            return true;
+        }
         private static bool EmitField(ILGenerator generator, OpCode opcode, FieldInfo field)
         {
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
@@ -61,7 +76,7 @@ namespace LihuatLib.Mechanisms
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && field != null
                 && (opcode == OpCodes.Ldflda || opcode == OpCodes.Ldsflda)
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
-                && (GeneratedIntegrity.Owns(field) || DynamicWriteCatalogue.ReturnsReference(generator))
+                && (PublicApiFields.IsProtectedOwnedField(field) || DynamicWriteCatalogue.ReturnsReference(generator))
                 && GeneratedMethodCatalogue.Sensitive(field)
                 && !DynamicWriteCatalogue.For(generator).Trusted)
             {
@@ -86,13 +101,28 @@ namespace LihuatLib.Mechanisms
                 && !DynamicWriteCatalogue.For(generator).Trusted)
                 ScannerSuppressionBoundary.RequireDynamicEmission(method);
             DynamicWriteCatalogue.ObserveCall(generator, opcode, method);
-            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && opcode == OpCodes.Call
+            bool pointerLoad = opcode == OpCodes.Ldftn || opcode == OpCodes.Ldvirtftn;
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && (opcode == OpCodes.Call || pointerLoad)
                 && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
                 && !DynamicWriteCatalogue.For(generator).Trusted
                 && (ObjectAddressCalls.Replacement(method) ?? MarshalAccessBoundary.Replacement(method)) is MethodInfo address)
             {
-                generator.Emit(OpCodes.Call, address);
+                generator.Emit(pointerLoad ? OpCodes.Ldftn : OpCodes.Call, address);
                 return false;
+            }
+            if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && method != null
+                && pointerLoad
+                && DynamicWriteCatalogue.GeneratorType.IsInstanceOfType(generator)
+                && !DynamicWriteCatalogue.For(generator).Trusted
+                && (ScannerSuppressionPolicy.IsProtectedInternalTarget(method) || PatchIntegrity.IsProtectedHub(method)))
+            {
+                Assembly caller = ScannerSuppressionRegistry.FindExternalCaller(out HarmonyCallContext hctx);
+                if (caller != null && hctx != HarmonyCallContext.PatchCompilation)
+                {
+                    ScannerSuppressionRegistry.RecordViolation(caller, TamperKind.NativeEntryHijack, method, "DynamicLdftn");
+                    throw new UnauthorizedAccessException("Dynamic ldftn targeting protected infrastructure or hub method was rejected: "
+                        + (method.DeclaringType?.FullName ?? "<global>") + "." + method.Name);
+                }
             }
             if (DynamicWriteCatalogue.Ready && !DynamicWriteCatalogue.Building && method != null
                 && (opcode == OpCodes.Call || opcode == OpCodes.Callvirt)

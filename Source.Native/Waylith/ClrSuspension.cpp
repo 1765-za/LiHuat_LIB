@@ -10,6 +10,7 @@
 #pragma warning(pop)
 #include "ClrSuspension.h"
 #include "ClrProfilerRequests.h"
+#include "NativeAuthority.h"
 #include "NativeMemoryOwnership.h"
 
 namespace {
@@ -56,7 +57,11 @@ public:
         if (owned) return S_OK;
         ICorProfilerInfo10* info = nullptr;
         HRESULT hr = runtime->QueryInterface(__uuidof(ICorProfilerInfo10), reinterpret_cast<void**>(&info));
-        if (SUCCEEDED(hr) && lihuat::NativeProtectionEnabled() && !lihuat::InstallProfilerRequests(info)) { info->Release(); info = nullptr; hr = E_FAIL; }
+        // Defer ProfilerRequests installation when HighMechanisms has not been configured yet
+        // (e.g. early profiler attach for squatter authority recovery), so Normal mode never
+        // erroneously installs ProfilerRequests before ConfigureHighMechanisms selects the mode.
+        if (SUCCEEDED(hr) && lihuat::HighMechanismsConfigured() && lihuat::NativeProtectionEnabled()
+            && !lihuat::InstallProfilerRequests(info)) { info->Release(); info = nullptr; hr = E_FAIL; }
         if (SUCCEEDED(hr)) {
             ICorProfilerInfo10* expected = nullptr;
             if (information.compare_exchange_strong(expected, info, std::memory_order_acq_rel)) {
@@ -138,12 +143,29 @@ bool lihuat::CodeWriteActive() { return depth != 0; }
 
 namespace lihuat {
 ICorProfilerInfo10* AcquireProfilerInformation() {
-    AcquireSRWLockShared(&writers);
+    // Reentrancy guard: threads currently inside BeginCodeWrite() (depth != 0) ALREADY hold
+    // `writers` exclusively. Acquiring SRWLOCK shared on the same thread would self-deadlock.
+    const bool alreadyLocked = (depth != 0);
+    if (!alreadyLocked) AcquireSRWLockShared(&writers);
     auto info = information.load(std::memory_order_acquire);
     if (info) info->AddRef();
-    ReleaseSRWLockShared(&writers);
+    if (!alreadyLocked) ReleaseSRWLockShared(&writers);
     return info;
 }
+
+bool EnsureProfilerRequestsInstalled() {
+    if (!HighMechanismsConfigured() || !NativeProtectionEnabled()) return true;
+    ICorProfilerInfo10* info = AcquireProfilerInformation();
+    if (!info) return true; // Profiler not yet attached; Profiler::Initialize will install upon attach.
+    bool ok = InstallProfilerRequests(info);
+    info->Release();
+    return ok;
+}
+}
+
+extern "C" __declspec(dllexport) int __cdecl LihuatNative_EnsureProfilerRequests(uint64_t authority) {
+    if (!lihuat::Authorized(authority)) return -10;
+    return lihuat::EnsureProfilerRequestsInstalled() ? 1 : 0;
 }
 
 extern "C" __declspec(dllexport) int __cdecl LihuatNative_SuspensionReady() {
@@ -156,7 +178,8 @@ extern "C" __declspec(dllexport) uint32_t __cdecl LihuatNative_ProfilerRole() {
     return role.load(std::memory_order_acquire);
 }
 struct SuspensionStatus { uint64_t windows, failures; int32_t result; uint32_t ready; };
-extern "C" __declspec(dllexport) int __cdecl LihuatNative_SuspensionStatus(SuspensionStatus* status, uint32_t bytes) {
+extern "C" __declspec(dllexport) int __cdecl LihuatNative_SuspensionStatus(uint64_t authority, SuspensionStatus* status, uint32_t bytes) {
+    if (!lihuat::Authorized(authority)) return 0;
     if (bytes != sizeof(SuspensionStatus) || !lihuat::NativeOutputAllowed(status, bytes)) return 0;
     *status = {windows.load(), failed.load(), lastResult.load(), information.load() ? 1u : 0u};
     return 1;

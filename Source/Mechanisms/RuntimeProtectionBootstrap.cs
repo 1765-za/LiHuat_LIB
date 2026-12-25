@@ -4,8 +4,15 @@ namespace LihuatLib.Mechanisms
     {
         private static bool installed;
         internal static void Install()
+            => Install(LibraryMod.Mechanics.MilitaryMode, LibraryMod.NuclearModeActive);
+
+        internal static void Install(bool militaryMode, bool nuclearMode = false)
         {
-            if (installed) return;
+            if (installed)
+            {
+                Loading.ProcessLaunchBoundary.EnsureInstalled(militaryMode, nuclearMode);
+                return;
+            }
             PatchIntegrity.Install();
             using (var scope = NativeIlGuards.InstallScope())
             {
@@ -13,8 +20,10 @@ namespace LihuatLib.Mechanisms
                 ExecutableWriteProtection.Install();
                 FieldWriteProtection.Prepare();
                 DynamicWriteBoundary.Install();
+                NativeCounterDefense.Install();
                 ScannerSuppressionBoundary.Install();
                 StartupLifecycleBoundary.Install();
+                Loading.ProcessLaunchBoundary.Install(militaryMode, nuclearMode);
                 scope.Commit();
             }
             RuntimeBodyBoundary.MarkCommitted();

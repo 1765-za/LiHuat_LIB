@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <atomic>
 #include "ClrJitSlot.h"
+#include "NativeAuthority.h"
 #include "NativeMemoryOwnership.h"
 #include "NativeWriteScope.h"
 
@@ -30,22 +31,26 @@ bool Publish() {
     if (!nativeWrite) return false;
     if (Read(compilerObject) != compilerSlot) { failures.fetch_add(1); return false; }
     if (Read(compilerSlot) == control) return true;
-    DWORD protection = 0, ignored = 0;
-    if (!VirtualProtect(compilerSlot, sizeof(void*), PAGE_READWRITE, &protection)) { failures.fetch_add(1); return false; }
     bool changed = false;
     void* previous = nullptr;
-    for (int attempt = 0; attempt != 4; ++attempt) {
-        previous = Read(compilerSlot);
-        if (previous == control) break;
-        if (InterlockedCompareExchangePointer(compilerSlot, control, previous) == previous) { changed = true; break; }
-        contentions.fetch_add(1, std::memory_order_relaxed);
+    bool restored = false;
+    {
+        lihuat::PageProtectGuard pageLock;
+        DWORD protection = 0, ignored = 0;
+        if (!VirtualProtect(compilerSlot, sizeof(void*), PAGE_READWRITE, &protection)) { failures.fetch_add(1); return false; }
+        for (int attempt = 0; attempt != 4; ++attempt) {
+            previous = Read(compilerSlot);
+            if (previous == control) break;
+            if (InterlockedCompareExchangePointer(compilerSlot, control, previous) == previous) { changed = true; break; }
+            contentions.fetch_add(1, std::memory_order_relaxed);
+        }
+        restored = VirtualProtect(compilerSlot, sizeof(void*), protection, &ignored) != 0;
+        if (!restored) {
+            if (changed) InterlockedCompareExchangePointer(compilerSlot, previous, control);
+            VirtualProtect(compilerSlot, sizeof(void*), protection, &ignored);
+        }
     }
-    bool restored = VirtualProtect(compilerSlot, sizeof(void*), protection, &ignored) != 0;
-    if (!restored) {
-        if (changed) InterlockedCompareExchangePointer(compilerSlot, previous, control);
-        VirtualProtect(compilerSlot, sizeof(void*), protection, &ignored);
-        failures.fetch_add(1); return false;
-    }
+    if (!restored) { failures.fetch_add(1); return false; }
     if (changed) {
         displaced.store(previous, std::memory_order_relaxed);
         publications.fetch_add(1, std::memory_order_relaxed);
@@ -89,7 +94,8 @@ bool lihuat::CompilationSlotOverlaps(const void* address, size_t length) {
     return overlaps(compilerSlot) || overlaps(compilerObject);
 }
 
-extern "C" __declspec(dllexport) int __cdecl LihuatNative_JitSlotStatus(lihuat::JitSlotStatus* status, uint32_t bytes) {
+extern "C" __declspec(dllexport) int __cdecl LihuatNative_JitSlotStatus(uint64_t authority, lihuat::JitSlotStatus* status, uint32_t bytes) {
+    if (!lihuat::Authorized(authority)) return 0;
     if (bytes != sizeof(lihuat::JitSlotStatus) || !lihuat::NativeOutputAllowed(status, bytes)) return 0;
     bool ready = prepared.load(std::memory_order_acquire);
     *status = {ready ? compilerSlot : nullptr, ready ? Read(compilerSlot) : nullptr,

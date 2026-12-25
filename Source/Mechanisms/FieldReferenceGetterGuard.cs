@@ -56,6 +56,7 @@ namespace LihuatLib.Mechanisms
             Dictionary<int, FieldTokenInfo> fieldTokenCache, HashSet<MethodBase> harmonyPatched)
         {
             method = NativeIlGuards.Definition(method);
+            if (NuclearModeBoundary.IsNeutralized(method.Module.Assembly)) return true;
             bool registered = installed.TryGetValue(method, out string readyPolicy);
             if (readyPolicy == policyKey || !LifeIlReader.HasMetadataBody(method)) return true;
             if (registered || DynamicWriteCatalogue.AddressResult(method.ReturnType)) return false;
@@ -75,6 +76,7 @@ namespace LihuatLib.Mechanisms
             Dictionary<long, (object Member, Exception Error)> memberCache = null)
         {
             method = NativeIlGuards.Definition(method);
+            if (NuclearModeBoundary.IsNeutralized(method.Module.Assembly)) return true;
             bool registered = installed.TryGetValue(method, out string readyPolicy);
             if (readyPolicy == policyKey || !LifeIlReader.HasMetadataBody(method)) return true;
             bool returned = DynamicWriteCatalogue.AddressResult(method.ReturnType);
@@ -355,7 +357,7 @@ namespace LihuatLib.Mechanisms
                 }
                 else if ((line.opcode == OpCodes.Ldflda || line.opcode == OpCodes.Ldsflda)
                     && line.operand is FieldInfo field && GeneratedMethodCatalogue.Sensitive(field)
-                    && (GeneratedIntegrity.Owns(field)
+                    && (PublicApiFields.IsProtectedOwnedField(field)
                         || DynamicWriteCatalogue.AddressResult(original.ReturnType)
                         || IndirectFieldMutation.Writes(code, _ => false, address: candidate => ReferenceEquals(candidate, line))))
                 {

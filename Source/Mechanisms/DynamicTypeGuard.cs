@@ -132,7 +132,7 @@ namespace LihuatLib.Mechanisms
         {
             FieldSlot slot = GetSlot(slotIndex);
             FieldInfo field = slot.Field;
-            if (!DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field))
+            if (!DynamicWritePolicy.AllowsNativeFields(PublicApiFields.IsAlwaysProtectedOwnedField(field))
                 || !DynamicWritePolicy.AllowsNativeTarget(target)
                 || !FieldWriteProtection.AllowsAddress(field, target))
             {
@@ -145,7 +145,7 @@ namespace LihuatLib.Mechanisms
         {
             FieldSlot slot = GetSlot(slotIndex);
             FieldInfo field = slot.Field;
-            if (!DynamicWritePolicy.AllowsNativeFields(GeneratedIntegrity.Owns(field))
+            if (!DynamicWritePolicy.AllowsNativeFields(PublicApiFields.IsAlwaysProtectedOwnedField(field))
                 || !FieldWriteProtection.AllowsAddress(field, null))
             {
                 DeniedField(field);
@@ -157,7 +157,7 @@ namespace LihuatLib.Mechanisms
         {
             FieldSlot slot = GetSlot(slotIndex);
             FieldInfo field = slot.Field;
-            if (GeneratedIntegrity.Owns(field)) DeniedField(field);
+            if (PublicApiFields.IsAlwaysProtectedOwnedField(field)) DeniedField(field);
             if (target == null) throw new NullReferenceException();
             bool targetBlocked = !DynamicWritePolicy.AllowsNativeTarget(target);
             FieldWriteProtection.FieldAddressDecision decision = FieldWriteProtection.EvaluateAddress(field, target);
@@ -271,7 +271,7 @@ namespace LihuatLib.Mechanisms
         private static void DeniedField(FieldInfo field)
         {
             DynamicWritePolicy.Denied();
-            if (GeneratedIntegrity.Owns(field))
+            if (PublicApiFields.IsProtectedOwnedField(field))
                 ScannerSuppressionRegistry.RecordCallerViolation(TamperKind.DynamicEmissionTamper, field);
             throw new UnauthorizedAccessException("Dynamic type mutation of protected state was rejected: "
                 + (field.DeclaringType?.FullName ?? "<global>") + "." + field.Name);

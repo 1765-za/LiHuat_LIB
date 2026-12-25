@@ -11,9 +11,14 @@ namespace LihuatLib.StarBlood
     {
         private static readonly FieldInfo[] fields = FindFields();
         private static readonly HashSet<FieldInfo> roots = new HashSet<FieldInfo>(fields);
+        private static readonly FieldInfo compsField = typeof(ThingWithComps).GetField("comps", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo compsByTypeCountField = typeof(ThingWithComps).GetField("compsByTypeCount", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo compsByTypeLastField = typeof(ThingWithComps).GetField("compsByTypeLast", BindingFlags.Instance | BindingFlags.NonPublic);
         private static Func<Pawn, object[], bool> matches;
         private readonly object[] originals = new object[fields.Length];
         private readonly PawnOwnedStructures owned;
+        private readonly List<ThingComp> compsList;
+        private readonly ThingComp[] compsSnapshot;
         internal IEnumerable<object> Owners => owned.Nodes;
         internal static bool IsRoot(FieldInfo field) => roots.Contains(field) || IsComponentRoot(field) || IsHolderCache(field);
         internal static bool IsHolderCache(FieldInfo field) => field.DeclaringType == typeof(Thing)
@@ -24,9 +29,31 @@ namespace LihuatLib.StarBlood
         {
             for (int i = 0; i < fields.Length; i++) originals[i] = fields[i].GetValue(pawn);
             owned = new PawnOwnedStructures(pawn, originals);
-            if (pawn.AllComps.Count != 0) owned.Nodes.Add(pawn.AllComps);
+            compsList = compsField?.GetValue(pawn) as List<ThingComp>;
+            if (compsList != null && compsList.Count != 0)
+            {
+                compsSnapshot = compsList.ToArray();
+                owned.Nodes.Add(compsList);
+            }
         }
-        internal bool Intact(Pawn pawn) => Matches()(pawn, originals) && owned.Intact;
+        internal bool Intact(Pawn pawn) => Matches()(pawn, originals) && owned.Intact && CompsIntact(pawn);
+
+        private bool CompsIntact(Pawn pawn)
+        {
+            if (compsSnapshot == null || compsSnapshot.Length == 0 || compsField == null) return true;
+            var current = compsField.GetValue(pawn) as List<ThingComp>;
+            if (!ReferenceEquals(current, compsList) || current.Count < compsSnapshot.Length) return false;
+            for (int i = 0; i < compsSnapshot.Length; i++)
+                if (!ContainsRef(current, compsSnapshot[i])) return false;
+            return true;
+        }
+
+        private static bool ContainsRef(List<ThingComp> list, ThingComp item)
+        {
+            for (int i = 0; i < list.Count; i++)
+                if (ReferenceEquals(list[i], item)) return true;
+            return false;
+        }
 
         private static Func<Pawn, object[], bool> Matches()
         {
@@ -46,6 +73,31 @@ namespace LihuatLib.StarBlood
             for (int i = 0; i < fields.Length; i++)
                 if (originals[i] != null && !ReferenceEquals(fields[i].GetValue(pawn), originals[i])) fields[i].SetValue(pawn, originals[i]);
             owned.Restore();
+            if (compsSnapshot != null && compsSnapshot.Length > 0 && compsList != null && compsField != null)
+            {
+                bool compsMutated = false;
+                if (!ReferenceEquals(compsField.GetValue(pawn), compsList))
+                {
+                    compsField.SetValue(pawn, compsList);
+                    compsMutated = true;
+                }
+                for (int i = 0; i < compsSnapshot.Length; i++)
+                {
+                    ThingComp comp = compsSnapshot[i];
+                    if (comp == null) continue;
+                    if (!ReferenceEquals(comp.parent, pawn)) comp.parent = pawn;
+                    if (!ContainsRef(compsList, comp))
+                    {
+                        compsList.Add(comp);
+                        compsMutated = true;
+                    }
+                }
+                if (compsMutated)
+                {
+                    compsByTypeCountField?.SetValue(pawn, -1);
+                    compsByTypeLastField?.SetValue(pawn, null);
+                }
+            }
         }
         private static FieldInfo[] FindFields()
         {

@@ -33,6 +33,7 @@ namespace LihuatLib.Mechanisms
             {
                 if (!factory.IsStatic || factory.Name != nameof(PawnFlyer.MakeFlyer)
                     || factory.ContainsGenericParameters || !typeof(Thing).IsAssignableFrom(factory.ReturnType)
+                    || NuclearModeBoundary.IsNeutralized(factory.DeclaringType?.Assembly)
                     || !factories.Add(factory))
                     continue;
                 ParameterInfo[] parameters = factory.GetParameters();
@@ -81,7 +82,8 @@ namespace LihuatLib.Mechanisms
             foreach (string name in new[] { "RespawnPawn", nameof(PawnFlyer.SpawnSetup), "Tick", "TickInterval", "get_DrawPos", "DrawAt", nameof(PawnFlyer.DynamicDrawPhaseAt) })
             {
                 MethodInfo method = NativeIlGuards.Definition(AccessTools.Method(type, name));
-                if (method?.GetMethodBody() == null || !root.IsAssignableFrom(method.DeclaringType) || !methods.Add(method)) continue;
+                if (method?.GetMethodBody() == null || !root.IsAssignableFrom(method.DeclaringType)
+                    || NuclearModeBoundary.IsNeutralized(method.DeclaringType?.Assembly) || !methods.Add(method)) continue;
                 if (name == "RespawnPawn")
                     NativeIlGuards.Scoped(method, AccessTools.Method(typeof(PawnFlightRules), nameof(PawnFlightRules.BeginLanding)), new[] { 0 },
                         AccessTools.Method(typeof(PawnFlightRules), nameof(PawnFlightRules.End)), Array.Empty<int>());

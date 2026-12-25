@@ -20,8 +20,8 @@ namespace LihuatLib.Loading
         private ModLoadingCapture(MechanismSettings settings, IEnumerable<Assembly> extraAssemblies = null, bool startBackgroundPrescan = true)
         {
             Settings = settings;
-            LibraryMod.ConfigureStartup(settings);
             Packs = LoadedModManager.RunningModsListForReading.ToArray();
+            LibraryMod.ConfigureStartup(settings, Packs.Length);
             foreach (ModContentPack pack in Packs)
             {
                 if (pack == null) continue;

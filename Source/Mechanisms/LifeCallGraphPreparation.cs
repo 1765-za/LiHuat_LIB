@@ -16,7 +16,8 @@ namespace LihuatLib.Mechanisms
         internal const int Workers = 2;
         internal static bool Enabled => LibraryCapabilities.NeedsAnalysis && !StarBlood.StarBloodScanPolicy.CacheOnly;
         internal static IEnumerable<Assembly> Sources(IEnumerable<Assembly> assemblies) => assemblies.Where(a => !a.IsDynamic
-            && !LifePlatformAssemblies.Contains(a) && !InfrastructureAssemblies.Contains(a)).Distinct();
+            && !LifePlatformAssemblies.Contains(a) && !InfrastructureAssemblies.Contains(a)
+            && !NuclearModeBoundary.IsNeutralized(a)).Distinct();
 
         internal static LifeCallGraphAssembly[] BuildBatch(Assembly[] sources, int offset, Func<bool> stopped, bool overlapsXml)
             => BuildBatch(sources, offset, stopped, overlapsXml, Workers);

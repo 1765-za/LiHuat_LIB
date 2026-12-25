@@ -81,7 +81,7 @@ namespace LihuatLib.Mechanisms
                 fields = policy.Fields; authority = policy.Authority;
             }
             return publications.GetValue(info, original => Build(original is DynamicMethod ? original : GeneratedMethodBody.For(original),
-                authority || fields.Any(GeneratedIntegrity.Owns))).Address;
+                authority || fields.Any(PublicApiFields.IsAlwaysProtectedOwnedField))).Address;
         }
 
         private static Publication Build(MethodInfo original, bool ownsFields)

@@ -476,7 +476,11 @@ namespace LihuatLib.Mechanisms
                 {
                     IntPtr control = CoreClrEntryAddress.CompileControl(method);
                     if (entry.Applied) NativeEntryBackend.Publish(method.MethodHandle.Value, previous, expected, control);
-                    else NativeEntryBackend.Register(method.MethodHandle.Value, CoreClrEntryAddress.Precode(method), previous, expected, control);
+                    else
+                    {
+                        NativeEntryBackend.Register(method.MethodHandle.Value, CoreClrEntryAddress.Precode(method), previous, expected, control);
+                        NativeCounterDefense.TrackVTable(method);
+                    }
                     entry.Applied = true;
                 }
                 catch
